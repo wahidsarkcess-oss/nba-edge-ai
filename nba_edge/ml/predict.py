@@ -1,0 +1,221 @@
+"""Advanced prediction engine (Phase 3 Module 6).
+
+Pre-game features are produced by appending a placeholder game (no box score) after each
+team's latest stored game and running the exact same feature code used for training.
+
+Outputs: calibrated home/away win probabilities, individual model probabilities, model
+disagreement, projected home/away scores, total and margin with intervals estimated from
+genuine out-of-sample residuals, lineup information (if the model uses it) and an
+uncertainty assessment.
+
+Confidence is derived from the calibrated probability only and is *downgraded* (never
+upgraded) when models disagree or lineup information is incomplete. Agreement between
+models is reported as a descriptive statistic; it is not evidence of correctness.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from nba_edge.features import load_team_games
+from nba_edge.ml import registry
+from nba_edge.ml.config import TrainingConfig
+from nba_edge.ml.ensemble import summarize_game
+from nba_edge.ml.evaluation import residual_quantiles, score_interval, wilson_interval
+from nba_edge.ml.matchups import build_matchups
+from nba_edge.ml.pregame import add_placeholder_games
+from nba_edge.ml.training import elo_kwargs
+
+INTERVAL_LEVEL = 0.8
+CONFIDENCE_LEVELS = ("toss-up", "lean", "moderate", "strong")
+
+
+class NoModelError(RuntimeError):
+    pass
+
+
+def confidence_level(p_home: float, spread: float, lineup_complete: bool) -> tuple[str, list[str]]:
+    """Level from calibrated probability; downgraded for disagreement / incomplete lineups."""
+    c = max(p_home, 1 - p_home)
+    idx = 0 if c < 0.55 else 1 if c < 0.65 else 2 if c < 0.75 else 3
+    reasons = []
+    if spread > 0.08 and idx > 0:
+        idx -= 1
+        reasons.append(f"models disagree (σ={spread:.3f})")
+    if not lineup_complete and idx > 0:
+        idx -= 1
+        reasons.append("lineup information incomplete")
+    return CONFIDENCE_LEVELS[idx], reasons
+
+
+def _residuals(meta: dict) -> dict:
+    q = meta.get("residual_quantiles") or {}
+    if q.get("home"):
+        return q
+    preds = registry.load_test_predictions(meta["version"])  # versions saved before intervals existed
+    if preds.empty:
+        return {}
+    q = residual_quantiles(preds["home_pts"], preds["away_pts"], preds["pred_home_pts"], preds["pred_away_pts"])
+    q["source"] = f"held-out test season {meta['split']['test_season']}"
+    return q
+
+
+def _reliability(meta: dict, confidence: float) -> dict | None:
+    preds = registry.load_test_predictions(meta["version"])
+    if preds.empty:
+        return None
+    conf = np.maximum(preds["p_ensemble"], 1 - preds["p_ensemble"])
+    sub = preds[(conf >= confidence - 0.05) & (conf <= confidence + 0.05)]
+    if sub.empty:
+        return None
+    correct = int(((sub["p_ensemble"] >= 0.5) == (sub["home_win"] == 1)).sum())
+    lo, hi = wilson_interval(correct, len(sub))
+    season = meta["split"]["test_season"] or meta["split"]["validation_season"]
+    return {"games": int(len(sub)), "correct": correct, "accuracy": correct / len(sub), "ci_low": lo, "ci_high": hi,
+            "band": [confidence - 0.05, confidence + 0.05], "test_season": season}
+
+
+def _score(bundle: dict, X: pd.DataFrame) -> dict:
+    out = {}
+    for target, models in bundle["regressors"].items():
+        per = {n: float(r.predict(X)[0]) for n, r in models.items()}
+        w = bundle["score_weights"][target]
+        out[target] = {"models": per, "ensemble": float(sum(per[n] * w.get(n, 0) for n in per))}
+    return out
+
+
+def _evaluate(bundle: dict, X: pd.DataFrame) -> tuple[dict, dict, dict]:
+    probs = {name: float(mdl.predict_proba_home(X)[0]) for name, mdl in bundle["classifiers"].items()}
+    return probs, summarize_game(probs, bundle["class_weights"]), _score(bundle, X)
+
+
+def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, version: str | None = None,
+                    db_path: Path | None = None, tg: pd.DataFrame | None = None,
+                    statuses: pd.DataFrame | None = None) -> dict:
+    if home_team_id == away_team_id:
+        raise ValueError("Home and away teams must be different.")
+    kind = None
+    if version is None:
+        version, kind = registry.deployment_version()
+    meta = registry.load_metadata(version)
+    bundle = registry.load_bundle(version)
+    if meta is None or bundle is None:
+        raise NoModelError("No trained model is available. Train one in the Model Training Center.")
+    kind = kind or meta.get("kind", "research")
+    cfg = TrainingConfig.from_dict(meta["config"])
+    tg = load_team_games(db_path) if tg is None else tg
+    aug = add_placeholder_games(tg, [(home_team_id, away_team_id, game_date)])
+    m, _ = build_matchups(aug, elo_kwargs=elo_kwargs(cfg))
+    row = m[m["game_id"] == "PRED000000"].reset_index(drop=True)
+    if row.empty:
+        raise ValueError("Could not build matchup features for this game.")
+
+    lineup = _lineup_block(cfg, home_team_id, away_team_id, game_date, db_path, tg, statuses)
+    if lineup["uses_lineup"]:
+        for side in ("home", "away"):
+            for k, v in lineup["headline"][side].items():
+                row[f"{side}_{k}"] = v
+        row["lineup_missing_value_diff"] = row["home_lineup_missing_value"] - row["away_lineup_missing_value"]
+        row["lineup_available_value_diff"] = row["home_lineup_available_value"] - row["away_lineup_available_value"]
+    X = row[bundle["feature_columns"]]
+    probs, summary, scores = _evaluate(bundle, X)
+
+    scenarios = {}
+    if lineup["uses_lineup"]:
+        for name, vals in lineup["scenarios"].items():
+            Xs = X.copy()
+            for side in ("home", "away"):
+                for k, v in vals[side].items():
+                    Xs[f"{side}_{k}"] = v
+            Xs["lineup_missing_value_diff"] = Xs["home_lineup_missing_value"] - Xs["away_lineup_missing_value"]
+            Xs["lineup_available_value_diff"] = Xs["home_lineup_available_value"] - Xs["away_lineup_available_value"]
+            _, s2, sc2 = _evaluate(bundle, Xs)
+            scenarios[name] = {"home_win_prob": s2["home_win_prob"], "pred_home_pts": sc2["home_pts"]["ensemble"],
+                               "pred_away_pts": sc2["away_pts"]["ensemble"]}
+        if "no_absences" in scenarios:
+            base = scenarios["no_absences"]
+            lineup["estimated_effect"] = {
+                "home_win_prob": summary["home_win_prob"] - base["home_win_prob"],
+                "margin": (scores["home_pts"]["ensemble"] - scores["away_pts"]["ensemble"])
+                - (base["pred_home_pts"] - base["pred_away_pts"]),
+            }
+
+    hp, ap = scores["home_pts"]["ensemble"], scores["away_pts"]["ensemble"]
+    q = _residuals(meta)
+    intervals = {}
+    if q:
+        for key, point in (("home", hp), ("away", ap), ("total", hp + ap), ("margin", hp - ap)):
+            intervals[key] = score_interval(point, q[key], INTERVAL_LEVEL)
+    level, downgrades = confidence_level(summary["home_win_prob"], summary["model_spread"], lineup["complete"])
+    r = row.iloc[0]
+    return {
+        "version": meta["version"], "model_kind": kind,
+        "home_team": r["home_team"], "away_team": r["away_team"], "game_date": game_date,
+        "home_team_id": int(home_team_id), "away_team_id": int(away_team_id),
+        "model_probs": probs, "weights": bundle["class_weights"], **summary,
+        "confidence_level": level, "confidence_downgrades": downgrades,
+        "pred_home_pts": hp, "pred_away_pts": ap, "pred_total": hp + ap, "pred_margin": hp - ap,
+        "intervals": intervals, "interval_level": INTERVAL_LEVEL,
+        "interval_source": q.get("source") if q else None, "interval_n": q.get("n") if q else None,
+        "score_models": scores, "reliability": _reliability(meta, summary["confidence"]),
+        "lineup": {k: v for k, v in lineup.items() if k not in ("headline", "scenarios")},
+        "lineup_scenarios": scenarios,
+        "data_through": str(pd.to_datetime(tg["game_date"]).max().date()),
+        "inputs": {"home_elo": r["home_elo_pre"], "away_elo": r["away_elo_pre"],
+                   "elo_home_prob": r["elo_home_prob"], "home_net_rtg_l10": r["home_net_rtg_l10"],
+                   "away_net_rtg_l10": r["away_net_rtg_l10"], "home_rest_days": r["home_rest_days"],
+                   "away_rest_days": r["away_rest_days"],
+                   "home_games_played_season": r["home_games_played_season"],
+                   "away_games_played_season": r["away_games_played_season"]},
+    }
+
+
+def _lineup_block(cfg, home_id, away_id, game_date, db_path, tg, statuses) -> dict:
+    from nba_edge.ml.lineup import TEAM_COLS, expected_lineup, lineup_values_from_statuses, load_player_rows
+    from nba_edge.players.availability import current_statuses
+    block = {"uses_lineup": bool(cfg.lineup_features), "complete": False, "notes": [], "teams": {}}
+    try:
+        pg = load_player_rows(db_path)
+    except Exception:
+        pg = pd.DataFrame()
+    if pg.empty:
+        block["notes"].append("No player data stored; lineup information unavailable.")
+        if cfg.lineup_features:
+            raise ValueError("This model needs player data; import player game logs first.")
+        return block
+    st = current_statuses(db_path, as_of=game_date) if statuses is None else statuses
+    headline, sit, none = {}, {}, {}
+    complete = True
+    for side, tid in (("home", home_id), ("away", away_id)):
+        lu = expected_lineup(int(tid), game_date, db_path, tg=tg, pg=pg)
+        v = lineup_values_from_statuses(lu, st, ("out",))
+        v_sit = lineup_values_from_statuses(lu, st, ("out", "doubtful", "questionable"))
+        v_none = lineup_values_from_statuses(lu, st, ())
+        headline[side] = {k: v[k] for k in TEAM_COLS}
+        sit[side] = {k: v_sit[k] for k in TEAM_COLS}
+        none[side] = {k: v_none[k] for k in TEAM_COLS}
+        complete &= v["complete"]
+        players = v["players"][["player_name", "expected_minutes", "expected_value", "rotation", "status"]]
+        block["teams"][side] = {"players": players.to_dict(orient="records"),
+                                "uncertain_rotation_players": v["uncertain_rotation_players"],
+                                "out": players.loc[players["status"] == "out", "player_name"].tolist(),
+                                "season_of_data": lu["season_of_data"].iloc[0] if len(lu) else None}
+    from nba_edge.players.availability import injury_freshness
+    fresh = injury_freshness(db_path)
+    block["injury_freshness"] = fresh
+    if statuses is None and fresh["stale"]:
+        complete = False
+        block["notes"].append(fresh["message"])
+    block["complete"] = bool(complete) and cfg.lineup_features
+    if not cfg.lineup_features:
+        block["notes"].append("The active model does not use lineup features; absences are not reflected.")
+    if not complete:
+        block["notes"].append("Lineup information incomplete: some rotation players have no confirmed status "
+                              "(unknown / questionable / doubtful). The headline assumes only confirmed 'out' "
+                              "players miss the game.")
+    block["headline"] = headline
+    block["scenarios"] = {"questionable_and_doubtful_sit": sit, "no_absences": none}
+    return block

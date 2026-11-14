@@ -1,0 +1,27 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Logs and backups
+logs/
+backups/
+
+# All databases, historical data and migration files
+data/
+
+# Model artifacts and generated outputs
+artifacts/
+*.joblib
+*.pkl
+
+# Credentials
+.env
+.env.*
+.streamlit/secrets.toml
+credentials.json
+
+# Git and operating-system files
+.DS_Store
+Thumbs.db

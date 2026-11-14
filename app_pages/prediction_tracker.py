@@ -1,0 +1,65 @@
+import pandas as pd
+import streamlit as st
+
+from nba_edge.tracker import load_predictions, settle
+from nba_edge.ui import data as D
+
+st.caption("Every prediction ever made, in order. Rows are immutable - a repeated prediction adds a new row and "
+           "never overwrites an earlier one. Outcome columns are filled once the final score is available "
+           "(imported games or final fixtures).")
+st.session_state.setdefault("tr_msg", None)
+
+
+def _settle():
+    n = settle()
+    st.session_state.tr_msg = f"Settled {n} prediction(s)." if n else "No newly finished games to settle."
+    D.clear_caches()
+
+
+st.button("Settle finished games", icon=":material/done_all:", on_click=_settle, key="btn_settle")
+if st.session_state.tr_msg:
+    st.info(st.session_state.tr_msg, icon=":material/info:")
+
+p = load_predictions()
+if p.empty:
+    st.info("No predictions recorded yet. Use Daily Games or Predictions to make one.", icon=":material/fact_check:")
+    st.stop()
+
+settled = p[p["settled_at"].notna()]
+with st.container(horizontal=True):
+    st.metric("Predictions", len(p), border=True)
+    st.metric("Games", p["game_id"].nunique(), border=True)
+    st.metric("Settled", len(settled), border=True)
+    st.metric("Pending", len(p) - len(settled), border=True)
+    st.metric("Accuracy (settled)", f"{settled['correct'].mean():.1%}" if len(settled) else "—", border=True)
+
+with st.container(horizontal=True, vertical_alignment="bottom"):
+    status = st.segmented_control("Show", ["All", "Pending", "Settled"], default="All", key="tr_filter")
+    versions = st.multiselect("Model versions", sorted(p["model_version"].unique()), key="tr_versions")
+view = p
+if status == "Pending":
+    view = view[view["settled_at"].isna()]
+elif status == "Settled":
+    view = view[view["settled_at"].notna()]
+if versions:
+    view = view[view["model_version"].isin(versions)]
+
+cols = ["prediction_id", "created_at", "game_id", "game_date", "away_team", "home_team", "home_win_prob",
+        "away_win_prob", "pred_away_pts", "pred_home_pts", "pred_total", "total_lo", "total_hi", "pred_margin",
+        "uncertainty", "lineup_complete", "model_version", "model_kind", "source", "actual_away_pts",
+        "actual_home_pts", "actual_winner", "correct", "settled_at", "settlement_source"]
+st.dataframe(view[cols].sort_values("prediction_id", ascending=False), hide_index=True, width="stretch", height=480,
+             alt="Prediction history",
+             column_config={"created_at": st.column_config.TextColumn("Created (UTC)"),
+                            "settled_at": st.column_config.TextColumn("Settled (UTC)"),
+                            "game_date": st.column_config.TextColumn("Game date (US ET)"),
+                            "home_win_prob": st.column_config.NumberColumn("P(home)", format="%.3f"),
+                            "away_win_prob": st.column_config.NumberColumn("P(away)", format="%.3f"),
+                            **{c: st.column_config.NumberColumn(format="%.0f") for c in
+                               ("pred_away_pts", "pred_home_pts", "pred_total", "total_lo", "total_hi",
+                                "actual_away_pts", "actual_home_pts")},
+                            "pred_margin": st.column_config.NumberColumn("Pred margin", format="%+.1f"),
+                            "lineup_complete": st.column_config.CheckboxColumn("Lineup complete"),
+                            "correct": st.column_config.CheckboxColumn("Correct")})
+st.download_button("Download prediction history (CSV)", view.to_csv(index=False), "prediction_history.csv",
+                   "text/csv", icon=":material/download:", key="dl_tracker")

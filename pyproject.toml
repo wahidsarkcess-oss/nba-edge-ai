@@ -1,0 +1,11 @@
+[project]
+name = "nba-edge-ai"
+version = "0.1.0"
+description = "NBA EDGE AI - historical NBA data platform and analytics dashboard"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning:nba_api.*"]
