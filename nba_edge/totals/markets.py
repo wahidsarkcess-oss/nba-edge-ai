@@ -28,6 +28,7 @@ No-vig probabilities come from ``markets.odds_math.market_summary`` (implied / o
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import UTC, datetime
 from pathlib import Path
@@ -218,6 +219,33 @@ def select_total_lines(game_id: str, prediction_created_at, db_path: Path | None
         if created >= tip:
             decision = {"available": False, "reason": "prediction made at or after tipoff"}
         out["bookmakers"][book] = {"decision": decision, "closing": _entry(chosen["closing"])}
+    return out
+
+
+def snapshot_provenance(snapshot_ids, db_path: Path | None = None) -> dict[int, dict]:
+    """Where each stored snapshot came from (read-only): ingestion record plus the source fields the provider kept
+    in its raw payload (manual CSV: file name, source description, and per-row source URL / collector)."""
+    ids = sorted({int(s) for s in snapshot_ids})
+    if not ids:
+        return {}
+    df = read_sql_ro(f"SELECT snapshot_id, provider, bookmaker, external_event_id, refresh_id, payload_hash, "
+                     f"import_status, created_at_utc, raw_payload FROM odds_snapshots WHERE snapshot_id IN "
+                     f"({','.join('?' * len(ids))})", tuple(ids), db_path=db_path)
+    out = {}
+    for r in df.to_dict(orient="records"):
+        try:
+            payload = json.loads(r.pop("raw_payload") or "{}")
+        except (TypeError, ValueError):
+            payload = {}
+        payload = payload if isinstance(payload, dict) else {}
+        rows = [x for x in payload.get("rows", []) if isinstance(x, dict)
+                and str(x.get("market", "")).strip().lower() in ("total", "totals")]
+        out[int(r["snapshot_id"])] = {
+            **{k: r[k] for k in ("provider", "bookmaker", "external_event_id", "refresh_id", "payload_hash",
+                                 "import_status")}, "stored_at_utc": r["created_at_utc"],
+            "source_file": payload.get("source_file"), "source": payload.get("source"),
+            **{k: sorted({str(x[k]) for x in rows if x.get(k) not in (None, "")}) for k in ("source_url",
+                                                                                          "collected_by")}}
     return out
 
 

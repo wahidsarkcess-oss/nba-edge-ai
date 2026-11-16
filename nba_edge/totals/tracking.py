@@ -7,8 +7,11 @@ Recording
     * every call adds NEW rows; a game may be predicted again (same or other model version) - earlier rows are kept
       (database triggers forbid UPDATE / DELETE);
     * the model artifact is identified by path + sha256 and verified every time it is loaded;
-    * over/under/push probabilities are stored only against a genuine recorded bookmaker total line (read from
-      ``market_quotes`` by snapshot id); otherwise they are NULL.
+    * bookmaker lines are attached automatically at decision time (Phase E3, ``market_evidence``): per allowlisted
+      bookmaker the latest valid, complete, pre-tipoff snapshot observed at or before the prediction and not stale
+      (E1 reader). All bookmakers' evidence is kept separately in ``details_json['market']``; the market_* columns
+      hold the reference bookmaker (REFERENCE_ORDER tie-break) and prob_* are the model's probabilities at exactly
+      that stored line. Without a usable genuine line the market and probability columns are NULL.
 
 Settlement (verified final scores only)
     * sources: imported results (both rows complete: W/L set, >= 235 team minutes, consistent) and the official
@@ -32,7 +35,9 @@ import pandas as pd
 
 from nba_edge.config import PROJECT_ROOT
 from nba_edge.db import get_connection, read_sql
+from nba_edge.markets import config as mcfg
 from nba_edge.totals import evaluation as ev
+from nba_edge.totals import markets as M
 from nba_edge.totals import schema
 from nba_edge.totals.config import FEATURE_VERSION, TotalsConfig, models_dir
 from nba_edge.totals.data import eligible_games
@@ -144,29 +149,49 @@ def _distribution_from_json(text: str) -> TotalDistribution | None:
 
 # ---------------------------------------------------------------- market (genuine recorded lines only)
 
-def market_from_snapshot(game_id: str, snapshot_id: int, created_at=None, db_path: Path | None = None) -> dict:
-    """A complete two-sided bookmaker TOTAL market from one stored odds snapshot. Raises if it is not genuine,
-    complete, consistent, pre-tipoff, mapped to this game and captured at or before the prediction time."""
-    q = read_sql("""SELECT s.snapshot_id, s.game_id, s.bookmaker, s.captured_at_utc, s.pre_tipoff, m.selection, m.line,
-                           m.decimal_odds FROM odds_snapshots s JOIN market_quotes m ON m.snapshot_id = s.snapshot_id
-                    WHERE s.snapshot_id = ? AND m.market_key = 'total'""", (int(snapshot_id),), path=db_path)
-    if q.empty:
-        raise ValueError(f"snapshot {snapshot_id} has no total-market quotes")
-    if set(q["game_id"].dropna()) != {game_id}:
-        raise ValueError(f"snapshot {snapshot_id} is not mapped to game {game_id}")
-    if not (q["pre_tipoff"] == 1).all():
-        raise ValueError(f"snapshot {snapshot_id} was not captured before tipoff")
-    sel = q.set_index("selection")
-    if not {"over", "under"} <= set(sel.index) or sel.index.duplicated().any():
-        raise ValueError(f"snapshot {snapshot_id} lacks a single complete over/under pair")
-    if sel.loc["over", "line"] != sel.loc["under", "line"] or pd.isna(sel.loc["over", "line"]):
-        raise ValueError(f"snapshot {snapshot_id}: over/under lines differ or are missing")
-    cap = q["captured_at_utc"].iloc[0]
-    if created_at is not None and pd.Timestamp(cap) > pd.Timestamp(created_at):
-        raise ValueError(f"snapshot {snapshot_id} was captured after the prediction")
-    return {"line": float(sel.loc["over", "line"]), "bookmaker": q["bookmaker"].iloc[0],
-            "snapshot_id": int(snapshot_id), "over_odds": float(sel.loc["over", "decimal_odds"]),
-            "under_odds": float(sel.loc["under", "decimal_odds"]), "captured_at_utc": cap}
+MARKET_EVIDENCE_VERSION = "e3-1"
+
+
+def market_evidence(game_id: str, created_at: str, projection: float, predictor: TotalsPredictor,
+                    db_path: Path | None = None) -> dict:
+    """Decision-time bookmaker TOTAL lines for one prediction, selected per bookmaker by the E1 reader.
+
+    The reader's clock is the prediction time, so a snapshot is usable only if it is valid and complete, from an
+    allowlisted bookmaker, captured before tipoff, and OBSERVED at or before the prediction (and not stale). Every
+    bookmaker's evidence is kept separately with model probabilities at THAT bookmaker's own line; lines and prices
+    of different bookmakers are never combined. ``reference_bookmaker`` names the one bookmaker whose line goes
+    into the prediction row's market columns (first available in ``market_config.REFERENCE_ORDER``)."""
+    sel = M.select_total_lines(game_id, created_at, db_path, now=created_at)
+    avail = {b: e["decision"] for b, e in sel["bookmakers"].items() if e["decision"]["available"]}
+    prov = M.snapshot_provenance([e["snapshot_id"] for e in avail.values()], db_path)
+    books = []
+    for book, e in sorted(avail.items()):
+        model = predictor.dist.over_under(float(projection), e["line"])
+        books.append({
+            "bookmaker": book, "source_bookmaker": e["source_bookmaker"], "snapshot_id": int(e["snapshot_id"]),
+            "line": e["line"], "over_odds": e["over_odds"], "under_odds": e["under_odds"],
+            "captured_at_utc": e["captured_at_utc"], "observed_at_utc": e["observed_at_utc"],
+            "provenance": prov.get(int(e["snapshot_id"]), {}),
+            "bookmaker_no_vig": {k: e[k] for k in ("implied_over", "implied_under", "overround", "no_vig_over",
+                                                   "no_vig_under")},
+            "model_probabilities": {k: float(v) for k, v in model.items()}})
+    ref = M.reference_line(sel, "decision")
+    ref_name = ref["bookmaker"] if ref else (books[0]["bookmaker"] if books else None)
+    return {"version": MARKET_EVIDENCE_VERSION, "prediction_created_at_utc": sel["prediction_created_at_utc"],
+            "tipoff_utc": sel["tipoff_utc"], "decision_max_age_minutes": mcfg.decision_max_age_minutes(),
+            "rule": "per bookmaker: latest valid pre-tipoff snapshot observed at or before the prediction time and "
+                    "no older than decision_max_age_minutes; model probabilities at each bookmaker's own line",
+            "reference_bookmaker": ref_name,
+            "reference_rule": "first available bookmaker in market_config.REFERENCE_ORDER (tie-break only)",
+            "bookmakers": books,
+            "unavailable": {b: e["decision"]["reason"] for b, e in sel["bookmakers"].items()
+                            if not e["decision"]["available"]},
+            "rejected_snapshots": sel["rejected"]}
+
+
+def _reference_market(evidence: dict) -> dict | None:
+    name = evidence["reference_bookmaker"]
+    return next((b for b in evidence["bookmakers"] if b["bookmaker"] == name), None)
 
 
 # ---------------------------------------------------------------- predicting fixtures
@@ -221,15 +246,10 @@ def predict_fixtures(fixtures: pd.DataFrame, predictor: TotalsPredictor, history
     return preds, skipped
 
 
-def _over_under(predictor: TotalsPredictor, projection: float, line: float | None) -> dict:
-    if line is None:
-        return {"over": None, "under": None, "push": None}
-    return predictor.dist.over_under(projection, line)
-
-
-def record_totals_prediction(pred: dict, predictor: TotalsPredictor, db_path: Path | None = None, now=None,
-                             market_snapshot_id: int | None = None) -> int:
-    """Append one immutable prediction row. ``pred`` comes from ``predict_fixtures``."""
+def record_totals_prediction(pred: dict, predictor: TotalsPredictor, db_path: Path | None = None, now=None) -> int:
+    """Append one immutable prediction row. ``pred`` comes from ``predict_fixtures``. Decision-time bookmaker
+    evidence is attached automatically (``market_evidence``); without a usable genuine line every market and
+    probability column is NULL - the projection is never used as a line."""
     from nba_edge.fixtures import is_predictable
     now = now or _now()
     created = _iso(now)
@@ -243,8 +263,9 @@ def record_totals_prediction(pred: dict, predictor: TotalsPredictor, db_path: Pa
     if not ok:
         raise ValueError(f"{fx['game_id']}: {why}")
     predictor.verify()
-    market = market_from_snapshot(fx["game_id"], market_snapshot_id, created, db_path) if market_snapshot_id else None
-    probs = _over_under(predictor, pr["pred_total"], market["line"] if market else None)
+    evidence = market_evidence(fx["game_id"], created, pr["pred_total"], predictor, db_path)
+    market = _reference_market(evidence)
+    probs = market["model_probabilities"] if market else {"over": None, "under": None, "push": None}
     row = {
         "game_id": fx["game_id"], "game_date": str(cur["game_date"]), "tipoff_utc": cur["tipoff_utc"],
         "home_team_id": int(cur["home_team_id"]), "away_team_id": int(cur["away_team_id"]),
@@ -263,7 +284,8 @@ def record_totals_prediction(pred: dict, predictor: TotalsPredictor, db_path: Pa
         "market_under_odds": market["under_odds"] if market else None,
         "market_captured_at_utc": market["captured_at_utc"] if market else None,
         "prob_over": probs["over"], "prob_under": probs["under"], "prob_push": probs["push"],
-        "details_json": json.dumps({"research_only": True, "fixture_status_at_prediction": cur["status"]}),
+        "details_json": json.dumps({"research_only": True, "fixture_status_at_prediction": cur["status"],
+                                    "market": evidence}, default=str),
     }
     with get_connection(db_path) as conn:
         c = conn.execute(f"INSERT INTO totals_predictions({','.join(row)}) VALUES ({','.join('?' * len(row))})",
@@ -276,7 +298,16 @@ def predict_day(game_date: str, version: str = DEFAULT_VERSION, db_path: Path | 
     predictor = TotalsPredictor(version)
     fx, skipped = predictable_fixtures(game_date, db_path, now)
     preds, skipped2 = predict_fixtures(fx, predictor, load_history(db_path)) if len(fx) else ([], [])
-    ids = [record_totals_prediction(p, predictor, db_path, now) for p in preds] if record else []
+    ids = []
+    for p in preds:
+        if record:
+            ids.append(record_totals_prediction(p, predictor, db_path, now))
+            details = json.loads(read_sql("SELECT details_json FROM totals_predictions WHERE prediction_id=?",
+                                          (ids[-1],), path=db_path)["details_json"].iloc[0])
+            p["market"] = details["market"]
+        else:                                            # dry run: same selection, read-only
+            p["market"] = market_evidence(p["fixture"]["game_id"], _iso(now or _now()),
+                                          p["projection"]["pred_total"], predictor, db_path)
     return {"model_version": version, "predicted": len(preds), "recorded_ids": ids, "skipped": skipped + skipped2,
             "predictions": preds}
 

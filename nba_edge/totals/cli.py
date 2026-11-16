@@ -111,6 +111,15 @@ def main(argv: list[str] | None = None) -> int:
             f, x = p["fixture"], p["projection"]
             print(f"  {f['game_id']} {f['away_team']} @ {f['home_team']}: total {x['pred_total']:.1f} "
                   f"[{x['total_lo']:.0f}-{x['total_hi']:.0f}] home {x['pred_home_pts']:.1f} away {x['pred_away_pts']:.1f}")
+            mk = p.get("market") or {}
+            for b in mk.get("bookmakers", []):
+                ref = " (reference)" if b["bookmaker"] == mk.get("reference_bookmaker") else ""
+                m = b["model_probabilities"]
+                print(f"      {b['bookmaker']}{ref}: line {b['line']} over {b['over_odds']} / under {b['under_odds']} "
+                      f"snapshot {b['snapshot_id']} observed {b['observed_at_utc']} - model P(over) {m['over']:.3f} "
+                      f"P(under) {m['under']:.3f} P(push) {m['push']:.3f}")
+            if not mk.get("bookmakers"):
+                print("      no genuine decision-time bookmaker line - market fields left empty")
         for s in r["skipped"]:
             print(f"  skipped {s['game_id']}: {s['reason']}")
         print(f"recorded {len(r['recorded_ids'])} research prediction(s) with {r['model_version']}"

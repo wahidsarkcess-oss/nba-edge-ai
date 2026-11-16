@@ -23,6 +23,21 @@ def _iso(t):
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+from nba_edge.totals import market_config as _mc  # noqa: E402
+
+_REAL_BOOKMAKERS, _REAL_ORDER = dict(_mc.BOOKMAKERS), tuple(_mc.REFERENCE_ORDER)   # before any monkeypatch
+
+
+@pytest.fixture(autouse=True)
+def synthetic_allowlist(monkeypatch):
+    """Fictional bookmakers, allowlisted for these tests only (no real bookmaker data is used)."""
+    from nba_edge.totals import market_config as mc
+    books = {"Test Book A": ("test book a",), "Test Book B": ("test book b",), "Test Book C": ("test book c",)}
+    monkeypatch.setattr(mc, "BOOKMAKERS", books)
+    monkeypatch.setattr(mc, "_ALIAS", {a: c for c, al in books.items() for a in (c.lower(), *al)})
+    monkeypatch.setattr(mc, "REFERENCE_ORDER", ("Test Book B", "Test Book A", "Test Book C"))
+
+
 @pytest.fixture(scope="session")
 def predictor_version(league_csv, tmp_path_factory):
     """A small synthetic totals model saved like a research version (model + its out-of-sample residuals)."""
@@ -80,9 +95,7 @@ def _pred(gid, predictor, total=220.0, margin=4.0):
 
 
 def _record(db, predictor, gid="G1", now=T0, **kw):
-    snap = kw.pop("market_snapshot_id", None)
-    return tracking.record_totals_prediction(_pred(gid, predictor, **kw), predictor, db, now=now,
-                                             market_snapshot_id=snap)
+    return tracking.record_totals_prediction(_pred(gid, predictor, **kw), predictor, db, now=now)
 
 
 def _final(db, gid, home, away, hs, as_):
@@ -99,19 +112,37 @@ def _results(db, gid, home, away, hs, as_, wl=True, minutes=240):
                          "wl, min, row_hash) VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
 
 
-def _total_market(db, gid, line, over=1.91, under=1.91, captured=T0 - timedelta(minutes=10), lines=None):
+_SNAP = {"n": 0}
+
+
+def _total_market(db, gid, line, over=1.91, under=1.91, captured=T0 - timedelta(minutes=10), lines=None,
+                  book="Test Book A", provider="manual_csv", observed=(), pre_tipoff=None, sides=("over", "under"),
+                  payload=None):
+    """One SYNTHETIC stored snapshot (fictional allowlisted bookmakers only). ``observed`` = later reconfirmations."""
     lo, lu = lines or (line, line)
+    _SNAP["n"] += 1
+    pre = int(captured < TIP) if pre_tipoff is None else pre_tipoff
     with get_connection(db) as conn:
-        sid = conn.execute("""INSERT INTO odds_snapshots(provider, bookmaker, external_event_id, game_id, captured_at_utc,
-                              commence_time_utc, pre_tipoff, raw_payload, payload_hash, import_status, created_at_utc)
-                              VALUES ('manual_csv','Book A',?,?,?,?,?, '{}', ?, 'mapped', ?)""",
-                           (gid, gid, _iso(captured), _iso(TIP), int(captured < TIP), f"h{gid}{line}{captured}",
-                            _iso(captured))).lastrowid
+        rid = conn.execute("INSERT INTO odds_refresh_log(provider, started_at_utc, status) VALUES (?, ?, 'success')",
+                           (provider, _iso(captured))).lastrowid
+        sid = conn.execute("""INSERT INTO odds_snapshots(refresh_id, provider, bookmaker, external_event_id, game_id,
+                              captured_at_utc, commence_time_utc, pre_tipoff, raw_payload, payload_hash, import_status,
+                              created_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?, 'mapped', ?)""",
+                           (rid, provider, book, gid, gid, _iso(captured), _iso(TIP), pre, json.dumps(payload or {}),
+                            f"h{_SNAP['n']}", _iso(captured))).lastrowid
         for sel, ln, odds in (("over", lo, over), ("under", lu, under)):
-            conn.execute("""INSERT INTO market_quotes(snapshot_id, game_id, bookmaker, market_key, market_name, selection,
-                            line, decimal_odds, implied_probability, captured_at_utc, source_event_id)
-                            VALUES (?,?,?, 'total','total',?,?,?,?,?,?)""",
-                         (sid, gid, "Book A", sel, ln, odds, 1 / odds, _iso(captured), gid))
+            if sel in sides:
+                conn.execute("""INSERT INTO market_quotes(snapshot_id, game_id, bookmaker, market_key, market_name,
+                                selection, line, decimal_odds, implied_probability, captured_at_utc, source_event_id)
+                                VALUES (?,?,?, 'total','total',?,?,?,?,?,?)""",
+                             (sid, gid, book, sel, ln, odds, 1 / odds, _iso(captured), gid))
+        conn.execute("INSERT INTO odds_observations(snapshot_id, refresh_id, observed_at_utc, kind) "
+                     "VALUES (?,?,?, 'first_capture')", (sid, rid, _iso(captured)))
+        for t in observed:
+            r2 = conn.execute("INSERT INTO odds_refresh_log(provider, started_at_utc, status) VALUES (?, ?, 'success')",
+                              (provider, _iso(t))).lastrowid
+            conn.execute("INSERT INTO odds_observations(snapshot_id, refresh_id, observed_at_utc, kind) "
+                         "VALUES (?,?,?, 'reconfirmed')", (sid, r2, _iso(t)))
     return sid
 
 
@@ -228,7 +259,8 @@ def test_over_under_push_against_a_genuine_line(tdb, predictor, hs, as_, expecte
     _fixture(tdb, "G1", h, a)
     line = 219.5 if expected else 221.0
     sid = _total_market(tdb, "G1", line)
-    pid = _record(tdb, predictor, total=225.0, market_snapshot_id=sid)
+    pid = _record(tdb, predictor, total=225.0)
+    assert _status(tdb, pid)["market_snapshot_id"] == sid
     p = _status(tdb, pid)
     assert p["market_line"] == line and p["prob_over"] > p["prob_under"]
     assert abs(p["prob_over"] + p["prob_under"] + p["prob_push"] - 1) < 1e-9
@@ -256,16 +288,16 @@ def test_missing_bookmaker_line_gives_no_market_or_bet_result(tdb, predictor):
     assert rep["with_genuine_line"] == 0 and "line_calibration" not in rep
 
 
-def test_invalid_market_snapshots_are_rejected(tdb, predictor):
+def test_invalid_market_snapshots_are_never_attached(tdb, predictor):
     h, a = _teams(tdb)[:2]
     _fixture(tdb, "G1", h, a)
-    late = _total_market(tdb, "G1", 220.5, captured=T0 + timedelta(minutes=30))
-    with pytest.raises(ValueError, match="after the prediction"):
-        _record(tdb, predictor, market_snapshot_id=late)
-    odd = _total_market(tdb, "G1", 220.5, lines=(220.5, 221.5), captured=T0 - timedelta(minutes=20))
-    with pytest.raises(ValueError, match="lines differ"):
-        _record(tdb, predictor, market_snapshot_id=odd)
-    assert read_sql("SELECT COUNT(*) n FROM totals_predictions", path=tdb)["n"].iloc[0] == 0
+    _total_market(tdb, "G1", 220.5, captured=T0 + timedelta(minutes=30))      # after the prediction
+    _total_market(tdb, "G1", 220.5, lines=(220.5, 221.5), captured=T0 - timedelta(minutes=20), book="Test Book B")
+    pid = _record(tdb, predictor)
+    p = _status(tdb, pid)
+    assert pd.isna(p["market_line"]) and pd.isna(p["market_snapshot_id"]) and pd.isna(p["prob_over"])
+    reasons = {r["reason"] for r in json.loads(p["details_json"])["market"]["rejected_snapshots"]}
+    assert reasons == {"timestamp in the future", "mismatched lines"}
 
 
 @pytest.mark.parametrize("status,tip,reason", [
@@ -405,3 +437,260 @@ def test_predict_day_end_to_end(tdb, predictor_version):
     assert r["predicted"] == 1 and len(r["recorded_ids"]) == 1
     row = _status(tdb, r["recorded_ids"][0])
     assert 150 < row["pred_total"] < 300 and row["data_through"] == last
+
+
+# ---------------------------------------------------------------- Phase E3: decision-time bookmaker lines
+# Synthetic snapshots of fictional allowlisted bookmakers only; prediction time T0, tipoff T0 + 8 h.
+
+def _evidence(db, pid):
+    return json.loads(_status(db, pid)["details_json"])["market"]
+
+
+def _g1(db):
+    h, a = _teams(db)[:2]
+    _fixture(db, "G1", h, a)
+    return h, a
+
+
+def _no_market(p):
+    return all(pd.isna(p[c]) for c in ("market_line", "market_bookmaker", "market_snapshot_id", "market_over_odds",
+                                       "market_under_odds", "market_captured_at_utc", "prob_over", "prob_under",
+                                       "prob_push"))
+
+
+def test_e3_one_valid_bookmaker_is_attached_with_exact_line_probabilities(tdb, predictor):
+    from nba_edge.totals import markets as M
+    _g1(tdb)
+    cap = T0 - timedelta(minutes=10)
+    sid = _total_market(tdb, "G1", 221.5, over=1.95, under=1.87, captured=cap)
+    pid = _record(tdb, predictor, total=225.0)
+    p, m = _status(tdb, pid), _evidence(tdb, pid)
+    assert (p["market_line"], p["market_bookmaker"], p["market_snapshot_id"]) == (221.5, "Test Book A", sid)
+    assert (p["market_over_odds"], p["market_under_odds"], p["market_captured_at_utc"]) == (1.95, 1.87, _iso(cap))
+    exp = predictor.dist.over_under(225.0, 221.5)
+    assert (p["prob_over"], p["prob_under"], p["prob_push"]) == pytest.approx((exp["over"], exp["under"], 0.0))
+    assert abs(p["prob_over"] + p["prob_under"] + p["prob_push"] - 1) < 1e-9
+    [b] = m["bookmakers"]
+    assert m["reference_bookmaker"] == "Test Book A" and b["snapshot_id"] == sid
+    assert b["observed_at_utc"] == _iso(cap) and b["captured_at_utc"] == _iso(cap)
+    assert b["model_probabilities"]["over"] == p["prob_over"]
+    nv = M.no_vig_total(1.95, 1.87, 221.5)            # bookmaker no-vig kept separately from the model
+    assert b["bookmaker_no_vig"] == pytest.approx(nv)
+    assert b["bookmaker_no_vig"]["no_vig_over"] != pytest.approx(p["prob_over"])
+    assert m["prediction_created_at_utc"] == _iso(T0) and m["unavailable"] == {} and m["rejected_snapshots"] == []
+
+
+def test_e3_multiple_bookmakers_keep_their_own_lines_and_prices(tdb, predictor):
+    _g1(tdb)
+    sa = _total_market(tdb, "G1", 221.5, book="Test Book A")
+    sb = _total_market(tdb, "G1", 223.0, over=1.87, under=1.95, book="Test Book B", captured=T0 - timedelta(minutes=5))
+    sc = _total_market(tdb, "G1", 220.5, over=1.80, under=2.02, book="Test Book C", captured=T0 - timedelta(minutes=30))
+    pid = _record(tdb, predictor, total=225.0)
+    p, m = _status(tdb, pid), _evidence(tdb, pid)
+    books = {b["bookmaker"]: b for b in m["bookmakers"]}
+    assert {k: (v["snapshot_id"], v["line"], v["over_odds"], v["under_odds"]) for k, v in books.items()} == {
+        "Test Book A": (sa, 221.5, 1.91, 1.91), "Test Book B": (sb, 223.0, 1.87, 1.95),
+        "Test Book C": (sc, 220.5, 1.80, 2.02)}
+    for b in books.values():                          # each bookmaker's probabilities at its OWN line
+        exp = predictor.dist.over_under(225.0, b["line"])
+        assert b["model_probabilities"] == pytest.approx(exp)
+    # the row's market columns are ONE bookmaker (REFERENCE_ORDER tie-break), never a blend
+    assert m["reference_bookmaker"] == "Test Book B"
+    assert (p["market_bookmaker"], p["market_snapshot_id"], p["market_line"]) == ("Test Book B", sb, 223.0)
+    assert (p["market_over_odds"], p["market_under_odds"]) == (1.87, 1.95)
+    assert p["prob_over"] == pytest.approx(books["Test Book B"]["model_probabilities"]["over"])
+    assert p["prob_push"] > 0                          # 223.0 is a whole-number line
+
+
+def test_e3_no_bookmaker_odds_records_prediction_without_market(tdb, predictor):
+    _g1(tdb)
+    pid = _record(tdb, predictor, total=219.0)
+    p, m = _status(tdb, pid), _evidence(tdb, pid)
+    assert p["pred_total"] == 219.0 and _no_market(p)          # the projection is never used as a line
+    assert m["bookmakers"] == [] and m["reference_bookmaker"] is None
+
+
+def test_e3_missing_over_or_under_is_not_attached(tdb, predictor):
+    _g1(tdb)
+    _total_market(tdb, "G1", 221.5, sides=("over",), book="Test Book A")
+    _total_market(tdb, "G1", 221.5, sides=("under",), book="Test Book B")
+    pid = _record(tdb, predictor)
+    m = _evidence(tdb, pid)
+    assert _no_market(_status(tdb, pid)) and m["bookmakers"] == []
+    assert [r["reason"] for r in m["rejected_snapshots"]] == ["incomplete over/under pair"] * 2
+
+
+def test_e3_odds_observed_after_the_prediction_are_never_used(tdb, predictor):
+    _g1(tdb)
+    early = _total_market(tdb, "G1", 220.5, captured=T0 - timedelta(minutes=10))
+    _total_market(tdb, "G1", 223.5, captured=T0 + timedelta(minutes=3))           # newer, but after prediction
+    _total_market(tdb, "G1", 221.0, captured=T0 + timedelta(minutes=2), book="Test Book B")
+    # an older snapshot re-observed only AFTER the prediction does not become current at prediction time
+    _total_market(tdb, "G1", 219.5, captured=T0 - timedelta(minutes=40), book="Test Book C",
+                  observed=(T0 + timedelta(minutes=1),))
+    sc = _total_market(tdb, "G1", 222.5, captured=T0 - timedelta(minutes=20), book="Test Book C")
+    pid = _record(tdb, predictor)
+    p, m = _status(tdb, pid), _evidence(tdb, pid)
+    books = {b["bookmaker"]: b for b in m["bookmakers"]}
+    assert books["Test Book A"]["snapshot_id"] == early and books["Test Book A"]["line"] == 220.5
+    assert books["Test Book C"]["snapshot_id"] == sc
+    assert "Test Book B" not in books and m["unavailable"]["Test Book B"].startswith("Decision-time odds unavailable")
+    assert all(b["observed_at_utc"] <= _iso(T0) for b in books.values())
+    assert p["market_bookmaker"] == "Test Book A"      # B (first in order) had nothing usable at T0
+
+
+def test_e3_odds_captured_at_or_after_tipoff_are_rejected(tdb, predictor):
+    _g1(tdb)
+    _total_market(tdb, "G1", 221.5, pre_tipoff=0)       # ingestion marked it as captured after tipoff
+    pid = _record(tdb, predictor)
+    m = _evidence(tdb, pid)
+    assert _no_market(_status(tdb, pid))
+    assert [r["reason"] for r in m["rejected_snapshots"]] == ["captured at or after tipoff"]
+
+
+def test_e3_stale_snapshot_is_not_used_unless_reconfirmed(tdb, predictor):
+    _g1(tdb)
+    _total_market(tdb, "G1", 221.5, captured=T0 - timedelta(minutes=90))
+    pid = _record(tdb, predictor)
+    m = _evidence(tdb, pid)
+    assert _no_market(_status(tdb, pid)) and "stale" in m["unavailable"]["Test Book A"]
+    # the same price reconfirmed by a refresh 5 minutes before the prediction is current
+    sid = _total_market(tdb, "G1", 222.5, captured=T0 - timedelta(minutes=95), book="Test Book B",
+                        observed=(T0 - timedelta(minutes=5),))
+    p2 = _status(tdb, _record(tdb, predictor, now=T0 + timedelta(seconds=1)))
+    assert p2["market_snapshot_id"] == sid and p2["market_captured_at_utc"] == _iso(T0 - timedelta(minutes=95))
+    b = _evidence(tdb, int(p2["prediction_id"]))["bookmakers"]
+    assert [x["observed_at_utc"] for x in b] == [_iso(T0 - timedelta(minutes=5))]
+
+
+def test_e3_latest_of_several_eligible_snapshots_is_selected(tdb, predictor):
+    _g1(tdb)
+    for mins, line in ((50, 219.5), (30, 220.5)):
+        _total_market(tdb, "G1", line, captured=T0 - timedelta(minutes=mins))
+    last = _total_market(tdb, "G1", 221.5, captured=T0 - timedelta(minutes=5))
+    pid = _record(tdb, predictor)
+    m = _evidence(tdb, pid)
+    assert [b["snapshot_id"] for b in m["bookmakers"]] == [last]
+    assert _status(tdb, pid)["market_line"] == 221.5
+
+
+def test_e3_whole_number_line_push_probability_and_settlement(tdb, predictor):
+    h, a = _g1(tdb)
+    _total_market(tdb, "G1", 222.0)
+    pid = _record(tdb, predictor, total=222.0)
+    p = _status(tdb, pid)
+    exp = predictor.dist.over_under(222.0, 222.0)
+    assert p["prob_push"] > 0 and p["prob_push"] == pytest.approx(exp["push"])
+    assert abs(p["prob_over"] + p["prob_under"] + p["prob_push"] - 1) < 1e-9
+    _final(tdb, "G1", h, a, 112, 110)
+    tracking.settle_totals(tdb, AFTER)
+    assert _status(tdb, pid)["market_result"] == "push"
+
+
+@pytest.mark.parametrize("line", [180.5, 205.0, 221.5, 225.0, 260.5])
+def test_e3_probabilities_sum_to_one(tdb, predictor, line):
+    _g1(tdb)
+    _total_market(tdb, "G1", line)
+    p = _status(tdb, _record(tdb, predictor, total=225.0))
+    assert p["market_line"] == line
+    assert abs(p["prob_over"] + p["prob_under"] + p["prob_push"] - 1) < 1e-9
+    assert (p["prob_push"] > 0) == float(line).is_integer()
+
+
+def test_e3_snapshot_and_provenance_are_associated(tdb, predictor):
+    _g1(tdb)
+    payload = {"source_file": "synthetic_totals.csv", "source": "synthetic test source",
+               "rows": [{"market": "total", "source_url": "https://example.invalid/totals", "collected_by": "tester"},
+                        {"market": "moneyline", "source_url": "https://example.invalid/other", "collected_by": "x"}]}
+    sid = _total_market(tdb, "G1", 221.5, payload=payload)
+    pid = _record(tdb, predictor)
+    [b] = _evidence(tdb, pid)["bookmakers"]
+    snap = read_sql("SELECT * FROM odds_snapshots WHERE snapshot_id=?", (sid,), path=tdb).iloc[0]
+    pv = b["provenance"]
+    assert b["snapshot_id"] == sid == _status(tdb, pid)["market_snapshot_id"]
+    assert (pv["provider"], pv["refresh_id"], pv["payload_hash"]) == ("manual_csv", snap["refresh_id"],
+                                                                     snap["payload_hash"])
+    assert (pv["source_file"], pv["source"]) == ("synthetic_totals.csv", "synthetic test source")
+    assert pv["source_url"] == ["https://example.invalid/totals"] and pv["collected_by"] == ["tester"]
+    assert pv["external_event_id"] == "G1" and b["source_bookmaker"] == "Test Book A"
+
+
+def test_e3_unverified_bookmaker_is_not_used(tdb, predictor):
+    _g1(tdb)
+    _total_market(tdb, "G1", 221.5, book="Unlisted Book")
+    pid = _record(tdb, predictor)
+    assert _no_market(_status(tdb, pid))
+    assert [r["reason"] for r in _evidence(tdb, pid)["rejected_snapshots"]] == ["unverified bookmaker"]
+
+
+def test_e3_prediction_with_market_evidence_is_immutable(tdb, predictor):
+    _g1(tdb)
+    _total_market(tdb, "G1", 221.5)
+    pid = _record(tdb, predictor)
+    with get_connection(tdb) as conn:
+        for stmt in ("UPDATE totals_predictions SET market_line = 230.5 WHERE prediction_id = ?",
+                     "UPDATE totals_predictions SET details_json = '{}' WHERE prediction_id = ?",
+                     "UPDATE totals_predictions SET prob_over = 0.9 WHERE prediction_id = ?",
+                     "DELETE FROM totals_predictions WHERE prediction_id = ?"):
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(stmt, (pid,))
+    assert _status(tdb, pid)["market_line"] == 221.5
+
+
+def _digest(db, tables):
+    out = {}
+    with sqlite3.connect(db) as conn:
+        for t in tables:
+            rows = conn.execute(f'SELECT * FROM "{t}" ORDER BY rowid').fetchall()
+            out[t] = hashlib.sha256(repr(rows).encode()).hexdigest()
+    return out
+
+
+def test_e3_winner_records_and_odds_evidence_are_unchanged(tdb, predictor):
+    from nba_edge.tracker import record_prediction, settle_detailed
+    h, a = _g1(tdb)
+    record_prediction({"version": "v004_test", "model_kind": "production", "game_date": "2031-01-10",
+                       "home_team_id": h[0], "away_team_id": a[0], "home_team": h[1], "away_team": a[1],
+                       "home_win_prob": 0.6, "away_win_prob": 0.4, "pred_home_pts": 112.0, "pred_away_pts": 106.0,
+                       "pred_total": 218.0, "pred_margin": 6.0, "intervals": {},
+                       "lineup": {"complete": False, "notes": []}}, game_id="G1", db_path=tdb)
+    _total_market(tdb, "G1", 221.5)
+    tables = ("predictions", "market_assessments", "odds_snapshots", "market_quotes", "odds_observations",
+              "odds_refresh_log", "team_games", "fixtures")
+    before = _digest(tdb, tables)
+    _record(tdb, predictor)
+    assert _digest(tdb, tables) == before
+    _final(tdb, "G1", h, a, 110, 104)
+    tracking.settle_totals(tdb, AFTER)
+    assert settle_detailed(tdb)["settled"] == 1
+
+
+def test_e3_predict_day_attaches_market_and_dry_run_writes_nothing(tdb, predictor_version):
+    h, a = _teams(tdb)[:2]
+    last = read_sql("SELECT MAX(game_date) d FROM team_games", path=tdb)["d"].iloc[0]
+    day = (pd.Timestamp(last) + pd.Timedelta(days=3)).strftime("%Y-%m-%d")
+    tip = pd.Timestamp(day, tz="UTC") + pd.Timedelta(hours=23)
+    _fixture(tdb, "GX", h, a, tip=tip.to_pydatetime(), date=day)
+    now = (tip - pd.Timedelta(hours=6)).to_pydatetime()
+    sid = _total_market(tdb, "GX", 221.5, captured=now - timedelta(minutes=10), pre_tipoff=1)
+    import nba_edge.totals.tracking as T
+    orig = T.TotalsPredictor
+    T.TotalsPredictor = lambda v: orig(v, TotalsConfig(min_games_per_season=50))
+    try:
+        dry = T.predict_day(day, predictor_version, tdb, now=now, record=False)
+        assert read_sql("SELECT COUNT(*) n FROM totals_predictions", path=tdb)["n"].iloc[0] == 0
+        assert [b["snapshot_id"] for b in dry["predictions"][0]["market"]["bookmakers"]] == [sid]
+        r = T.predict_day(day, predictor_version, tdb, now=now)
+    finally:
+        T.TotalsPredictor = orig
+    row = _status(tdb, r["recorded_ids"][0])
+    assert row["market_snapshot_id"] == sid and row["market_line"] == 221.5
+    assert r["predictions"][0]["market"]["bookmakers"][0]["snapshot_id"] == sid
+    exp = dry["predictions"][0]["market"]["bookmakers"][0]["model_probabilities"]
+    assert row["prob_over"] == pytest.approx(exp["over"])
+
+
+def test_e3_reference_order_covers_every_allowlisted_bookmaker_once():
+    """The real configuration: the reference tie-break must rank every allowlisted bookmaker, so the reference is
+    never chosen by an implicit fallback."""
+    assert sorted(_REAL_ORDER) == sorted(_REAL_BOOKMAKERS) and len(set(_REAL_ORDER)) == len(_REAL_ORDER)
