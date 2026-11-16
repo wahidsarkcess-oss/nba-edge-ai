@@ -267,12 +267,12 @@ def _finish(report: dict) -> dict:
     return report
 
 
-def _already_imported(sha: str, db_path) -> int | None:
-    ops = read_sql_ro("SELECT run_id, details_json FROM pipeline_operations WHERE operation='totals_odds_import' "
-                      "AND status='success'", db_path=db_path)
+def _already_imported(sha: str, db_path, operation: str = "totals_odds_import", field: str = "file_sha256") -> int | None:
+    ops = read_sql_ro("SELECT run_id, details_json FROM pipeline_operations WHERE operation=? AND status='success'",
+                      (operation,), db_path=db_path)
     for r in ops.itertuples():
         try:
-            if json.loads(r.details_json or "{}").get("file_sha256") == sha:
+            if json.loads(r.details_json or "{}").get(field) == sha:
                 return int(r.run_id)
         except ValueError:
             continue
@@ -343,31 +343,32 @@ def import_csv(data: bytes, source_name: str, report_path: Path, confirm: str, d
             raise
 
 
-def _close_dangling_refresh(db_path, started, error) -> None:
+def _close_dangling_refresh(db_path, started, error, provider: str = PROVIDER) -> None:
     """If ingestion raised mid-way, its snapshot transaction rolled back but its refresh-log row (written first)
     would stay 'running'; record it as failed so the attempt is visible and nothing looks in progress."""
     from nba_edge.db import get_connection
     with get_connection(db_path) as conn:
         conn.execute("UPDATE odds_refresh_log SET status='failed', finished_at_utc=?, error=? WHERE provider=? AND "
                      "status='running' AND started_at_utc >= ?",
-                     (_iso(pd.Timestamp(datetime.now(UTC))), error, PROVIDER, started))
+                     (_iso(pd.Timestamp(datetime.now(UTC))), error, provider, started))
 
 
-def _start_run(db_path, started) -> int:
+def _start_run(db_path, started, job: str = "totals_odds_import") -> int:
     from nba_edge.db import get_connection
     with get_connection(db_path) as conn:
         return int(conn.execute("INSERT INTO pipeline_runs(job, trigger, started_at_utc, status) VALUES "
-                                "('totals_odds_import', 'cli', ?, 'running')", (started,)).lastrowid)
+                                "(?, 'cli', ?, 'running')", (job, started)).lastrowid)
 
 
-def _finish_run(db_path, run_id, started, status, details, error, processed) -> None:
+def _finish_run(db_path, run_id, started, status, details, error, processed, operation: str = "totals_odds_import",
+                source: str = "manual_odds") -> None:
     from nba_edge.db import get_connection
     done = _iso(pd.Timestamp(datetime.now(UTC)))
     with get_connection(db_path) as conn:
         conn.execute("""INSERT INTO pipeline_operations(run_id, seq, operation, source, started_at_utc, completed_at_utc,
                         status, attempts, records_received, records_processed, records_rejected, error, details_json)
-                        VALUES (?, 1, 'totals_odds_import', 'manual_odds', ?, ?, ?, 1, ?, ?, 0, ?, ?)""",
-                     (run_id, started, done, status, details.get("validation_summary", {}).get("rows"), processed,
+                        VALUES (?, 1, ?, ?, ?, ?, ?, 1, ?, ?, 0, ?, ?)""",
+                     (run_id, operation, source, started, done, status, details.get("validation_summary", {}).get("rows"), processed,
                       error, json.dumps(details, default=str)))
         conn.execute("UPDATE pipeline_runs SET completed_at_utc=?, status=?, summary_json=? WHERE run_id=?",
-                     (done, status, json.dumps({"totals_odds_import": {"status": status, "error": error}}), run_id))
+                     (done, status, json.dumps({operation: {"status": status, "error": error}}), run_id))

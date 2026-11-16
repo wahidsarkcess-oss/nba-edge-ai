@@ -104,7 +104,8 @@ class TheOddsApiProvider(OddsProvider):
                                                    "saved response)",
                         requires_credentials=True, supported_markets=("total",), documentation=DOCS)
 
-    def __init__(self, response, retrieved_at_utc, *, source_file: str | None = None, request: dict | None = None):
+    def __init__(self, response, retrieved_at_utc, *, source_file: str | None = None, request: dict | None = None,
+                 capture: dict | None = None):
         if isinstance(response, (bytes, bytearray)):
             self._raw = bytes(response)
         elif isinstance(response, str):
@@ -120,6 +121,7 @@ class TheOddsApiProvider(OddsProvider):
             raise InvalidRetrievalTime(f"retrieval time: {exc}") from exc
         self.source_file = source_file
         self.request = dict(request or {})
+        self.capture = dict(capture) if capture else None    # capture provenance (E5b); credentials never included
         self.rejected: list[dict] = []
         self.row_errors: list[str] = []
 
@@ -214,7 +216,8 @@ class TheOddsApiProvider(OddsProvider):
                              "response_sha256": self.response_sha256, "request": request, "event": event_fields,
                              "bookmaker": {"key": key, "title": b.get("title"), "region": ident["region"],
                                            "last_update": b.get("last_update")},
-                             "market": market, "ignored_markets": ignored},
+                             "market": market, "ignored_markets": ignored,
+                             **({"capture": self.capture} if self.capture else {})},
                 game_id=None, home_team=home[0], away_team=away[0], home_team_id=home[1], away_team_id=away[1],
                 commence_time_utc=_iso(commence), quotes=quotes))
         return out

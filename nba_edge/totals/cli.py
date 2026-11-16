@@ -53,6 +53,16 @@ def main(argv: list[str] | None = None) -> int:
     oi.add_argument("--csv", required=True)
     oi.add_argument("--report", help="validation report from odds-validate (default: <csv>.validation.json)")
     oi.add_argument("--confirm", required=True, help="first 12 hex characters of the CSV's sha256")
+    av = sub.add_parser("odds-api-validate", help="Phase E5b: validate an archived Odds API capture (read-only)")
+    av.add_argument("capture", help="path to <capture_id>.meta.json")
+    av.add_argument("--report", help="where to write the report (default: <capture_id>.validation.json)")
+    av.add_argument("--max-age-minutes", type=float, default=None,
+                    help="maximum provider last_update age (default NBA_EDGE_ODDS_API_MAX_PROVIDER_AGE_MINUTES or 5)")
+    ai = sub.add_parser("odds-api-import", help="Phase E5b: import a validated capture (writes; needs approval)")
+    ai.add_argument("capture", help="path to <capture_id>.meta.json")
+    ai.add_argument("--report", required=True, help="validation report from odds-api-validate")
+    ai.add_argument("--confirm", default=None, help="first 12 hex characters of the raw response sha256")
+    sub.add_parser("odds-api-quota", help="Phase E5b: credit ledger status (read-only)")
     mc_ = sub.add_parser("market-compare", help="Phase E4: decision-time vs closing evidence (dry run unless --apply)")
     mc_.add_argument("--apply", action="store_true", help="insert new immutable comparison rows (requires approval)")
     sub.add_parser("market-report", help="Phase E4: market-comparison coverage report (read-only)")
@@ -97,6 +107,49 @@ def main(argv: list[str] | None = None) -> int:
                                                "duplicates_skipped")}, indent=2))
         return 0
 
+    if args.cmd in ("odds-api-validate", "odds-api-import", "odds-api-quota"):
+        from nba_edge.totals import odds_api_capture as C
+        from nba_edge.totals import odds_quota as Q
+        if args.cmd == "odds-api-quota":
+            try:
+                print(json.dumps(Q.Ledger().status(Q.Budget.from_env()), indent=2))
+            except Q.QuotaError as exc:
+                print(f"quota ledger problem: {exc}")
+                return 3
+            return 0
+        if args.cmd == "odds-api-validate":
+            rep = C.validate_capture(args.capture, max_age_minutes=args.max_age_minutes)
+            print(f"capture {rep['capture_id']}  sha256 {rep['raw_sha256']}  retrieved {rep['retrieved_at_utc']}")
+            for e in rep["file_errors"]:
+                print(f"  FILE ERROR: {e}")
+            for p in rep["pairs"]:
+                tag = "ACCEPT" if p["status"] == "accepted" else "REJECT"
+                age = "?" if p["provider_age_seconds"] is None else f"{p['provider_age_seconds']:.0f}s"
+                print(f"  {tag} {p['event_id'][:14]:14s} {p['identity']:<34s} {p['line']} @ {p['over_odds']}/"
+                      f"{p['under_odds']}  game {p['game_id'] or '-'}  provider age {age}"
+                      + ("" if tag == "ACCEPT" else "  <- " + "; ".join(p["reasons"])))
+            for r in rep["rejected"]:
+                if r["stage"] == "parse":
+                    print(f"  REJECT {str(r['event_id'])[:14]:14s} {r['bookmaker'] or '(event)':<34s} <- {r['reason']}")
+            s = rep["summary"]
+            print(f"\nsummary: {s['events']} event(s), {s['accepted_pairs']} accepted totals market(s), "
+                  f"{s['rejected_items']} rejected item(s); reasons {s['rejection_reasons']}")
+            print(f"quota: headers {rep['quota']['headers']}; estimate {rep['quota']['estimate']}")
+            if rep["already_imported_run_id"]:
+                print(f"note: this capture was already imported (run #{rep['already_imported_run_id']})")
+            out = C.write_report(rep, args.report or C.default_report_path(args.capture))
+            print(f"report: {out}\n" + (f"ELIGIBLE - import after approval with: odds-api-import {args.capture} "
+                                        f"--report {out} --confirm {rep['raw_sha256'][:12]}" if rep["eligible"]
+                                        else "NOT ELIGIBLE - nothing can be imported"))
+            return 0 if rep["eligible"] else 1
+        try:
+            r = C.import_capture(args.capture, args.report, args.confirm)
+        except (C.ImportRefused, RuntimeError) as exc:
+            print(f"import refused: {exc}")
+            return 3
+        print(json.dumps({k: r.get(k) for k in ("status", "run_id", "refresh_id", "snapshots_inserted",
+                                                 "quotes_inserted", "duplicates_skipped")}, indent=2))
+        return 0
     if args.cmd == "migrate":
         from nba_edge.totals import migration
         unit = migration.UNITS[args.unit]

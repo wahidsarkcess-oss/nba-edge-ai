@@ -86,6 +86,24 @@ def no_vig_total(over_odds, under_odds, line) -> dict:
             "overround": s["overround"], "no_vig_over": s["no_vig"]["over"], "no_vig_under": s["no_vig"]["under"]}
 
 
+def check_total_pair(line, over_odds, under_odds) -> tuple[dict | None, str | None]:
+    """Plausibility rules for one complete over/under pair (shared by the reader and the provider validators).
+    Returns ({over_odds, under_odds, no_vig}, None) or (None, reason)."""
+    line = float(line)
+    if not (mc.MIN_LINE <= line <= mc.MAX_LINE) or abs(line / mc.LINE_STEP - round(line / mc.LINE_STEP)) > 1e-9:
+        return None, "implausible line"
+    try:
+        odds = {"over": parse_decimal_odds(over_odds), "under": parse_decimal_odds(under_odds)}
+    except InvalidOdds:
+        return None, "invalid price"
+    if any(o > mc.MAX_DECIMAL_ODDS for o in odds.values()):
+        return None, "invalid price"
+    nv = no_vig_total(odds["over"], odds["under"], line)
+    if not (mc.MIN_OVERROUND <= nv["overround"] <= mc.MAX_OVERROUND):
+        return None, "implausible overround"
+    return {"over_odds": odds["over"], "under_odds": odds["under"], "no_vig": nv}, None
+
+
 # ---------------------------------------------------------------- loading + validation
 
 def _fixture_tipoff(game_id: str, db_path) -> pd.Timestamp | None:
@@ -137,17 +155,10 @@ def _validate_snapshot(d: pd.DataFrame, tipoff: pd.Timestamp, now: pd.Timestamp,
     if float(lo) != float(lu):
         return None, "mismatched lines"
     line = float(lo)
-    if not (mc.MIN_LINE <= line <= mc.MAX_LINE) or abs(line / mc.LINE_STEP - round(line / mc.LINE_STEP)) > 1e-9:
-        return None, "implausible line"
-    try:
-        odds = {s: parse_decimal_odds(sel.loc[s, "decimal_odds"]) for s in ("over", "under")}
-    except InvalidOdds:
-        return None, "invalid price"
-    if any(o > mc.MAX_DECIMAL_ODDS for o in odds.values()):
-        return None, "invalid price"
-    nv = no_vig_total(odds["over"], odds["under"], line)
-    if not (mc.MIN_OVERROUND <= nv["overround"] <= mc.MAX_OVERROUND):
-        return None, "implausible overround"
+    checked, why = check_total_pair(line, sel.loc["over", "decimal_odds"], sel.loc["under", "decimal_odds"])
+    if why:
+        return None, why
+    odds, nv = {"over": checked["over_odds"], "under": checked["under_odds"]}, checked["no_vig"]
     obs = set()
     for o in observed:
         try:
