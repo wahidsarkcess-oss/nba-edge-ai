@@ -370,7 +370,8 @@ def test_comparison_migration_requires_tracking_and_is_additive(league_db, tmp_p
     before = league_db.read_bytes()
     p = migration.plan(league_db, unit=unit)
     assert league_db.read_bytes() == before and p["missing_prerequisites"] == []
-    assert set(p["to_create"]) == set(comparison_schema.TABLES) | set(comparison_schema.TRIGGERS)
+    assert set(p["to_create"]) == (set(comparison_schema.TABLES) | set(comparison_schema.INDEXES)
+                                   | set(comparison_schema.TRIGGERS) | {f"schema_meta:{comparison_schema.SCHEMA_KEY}"})
     r = migration.apply(league_db, backup_dir=tmp_path / "c", log=lambda m: None, unit=unit)
     assert r["new_tables"] == ["totals_market_comparisons"] and r["integrity"] == "ok"
     assert r["backup"].endswith("nba_edge_pre_totals_comparisons_migration.db")
@@ -396,12 +397,12 @@ def test_failed_comparison_migration_rolls_back_completely(league_db, tmp_path, 
     assert read_sql("SELECT COUNT(*) n FROM pipeline_locks", path=league_db)["n"].iloc[0] == 0
     # the verified backup taken before the attempt restores the exact pre-migration state
     restored = tmp_path / "restored.db"
-    with sqlite3.connect(next((tmp_path / "c").glob("*.db"))) as src, sqlite3.connect(restored) as dst:
+    files = sorted(p.name for p in (tmp_path / "c").iterdir())
+    assert files == ["nba_edge_pre_totals_comparisons_migration.db"]       # only the clean, certified backup
+    with sqlite3.connect(tmp_path / "c" / files[0]) as src, sqlite3.connect(restored) as dst:
         src.backup(dst)
-    # the backup is taken while the migration holds the pipeline lock, so its ONLY difference is that lock row
-    # (expires after LOCK_MINUTES; an expired lock is taken over by the next job)
-    rc = sqlite3.connect(restored)
-    assert {**migration._counts(rc), "pipeline_locks": 0} == counts
-    assert rc.execute("SELECT job FROM pipeline_locks").fetchall() == [("totals_migration",)]
+    rc = sqlite3.connect(restored)              # clean restore point: identical counts, no migration lock row
+    assert migration._counts(rc) == counts
+    assert rc.execute("SELECT * FROM pipeline_locks").fetchall() == []
     assert rc.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert "totals_market_comparisons" not in _objects(restored)

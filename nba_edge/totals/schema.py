@@ -22,6 +22,7 @@ import sqlite3
 SCHEMA_KEY = "totals_schema_v1"
 TABLES = ("totals_predictions", "totals_settlements")
 VIEWS = ("totals_prediction_status",)
+INDEXES = ("ix_totals_predictions_game", "ix_totals_predictions_date")
 TRIGGERS = ("trg_totals_predictions_immutable", "trg_totals_predictions_no_delete",
             "trg_totals_settlements_immutable", "trg_totals_settlements_no_delete")
 
