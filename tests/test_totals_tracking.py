@@ -25,6 +25,11 @@ def _iso(t):
 
 from nba_edge.totals import market_config as _mc  # noqa: E402
 
+def K(name):
+    """Bookmaker identity key of a synthetic snapshot stored by this module's helpers."""
+    return f"manual_csv:-:{name}"
+
+
 _REAL_BOOKMAKERS, _REAL_ORDER = dict(_mc.BOOKMAKERS), tuple(_mc.REFERENCE_ORDER)   # before any monkeypatch
 
 
@@ -465,13 +470,13 @@ def test_e3_one_valid_bookmaker_is_attached_with_exact_line_probabilities(tdb, p
     sid = _total_market(tdb, "G1", 221.5, over=1.95, under=1.87, captured=cap)
     pid = _record(tdb, predictor, total=225.0)
     p, m = _status(tdb, pid), _evidence(tdb, pid)
-    assert (p["market_line"], p["market_bookmaker"], p["market_snapshot_id"]) == (221.5, "Test Book A", sid)
+    assert (p["market_line"], p["market_bookmaker"], p["market_snapshot_id"]) == (221.5, K("Test Book A"), sid)
     assert (p["market_over_odds"], p["market_under_odds"], p["market_captured_at_utc"]) == (1.95, 1.87, _iso(cap))
     exp = predictor.dist.over_under(225.0, 221.5)
     assert (p["prob_over"], p["prob_under"], p["prob_push"]) == pytest.approx((exp["over"], exp["under"], 0.0))
     assert abs(p["prob_over"] + p["prob_under"] + p["prob_push"] - 1) < 1e-9
     [b] = m["bookmakers"]
-    assert m["reference_bookmaker"] == "Test Book A" and b["snapshot_id"] == sid
+    assert m["reference_bookmaker"] == K("Test Book A") and b["snapshot_id"] == sid
     assert b["observed_at_utc"] == _iso(cap) and b["captured_at_utc"] == _iso(cap)
     assert b["model_probabilities"]["over"] == p["prob_over"]
     nv = M.no_vig_total(1.95, 1.87, 221.5)            # bookmaker no-vig kept separately from the model
@@ -489,16 +494,16 @@ def test_e3_multiple_bookmakers_keep_their_own_lines_and_prices(tdb, predictor):
     p, m = _status(tdb, pid), _evidence(tdb, pid)
     books = {b["bookmaker"]: b for b in m["bookmakers"]}
     assert {k: (v["snapshot_id"], v["line"], v["over_odds"], v["under_odds"]) for k, v in books.items()} == {
-        "Test Book A": (sa, 221.5, 1.91, 1.91), "Test Book B": (sb, 223.0, 1.87, 1.95),
-        "Test Book C": (sc, 220.5, 1.80, 2.02)}
+        K("Test Book A"): (sa, 221.5, 1.91, 1.91), K("Test Book B"): (sb, 223.0, 1.87, 1.95),
+        K("Test Book C"): (sc, 220.5, 1.80, 2.02)}
     for b in books.values():                          # each bookmaker's probabilities at its OWN line
         exp = predictor.dist.over_under(225.0, b["line"])
         assert b["model_probabilities"] == pytest.approx(exp)
     # the row's market columns are ONE bookmaker (REFERENCE_ORDER tie-break), never a blend
-    assert m["reference_bookmaker"] == "Test Book B"
-    assert (p["market_bookmaker"], p["market_snapshot_id"], p["market_line"]) == ("Test Book B", sb, 223.0)
+    assert m["reference_bookmaker"] == K("Test Book B")
+    assert (p["market_bookmaker"], p["market_snapshot_id"], p["market_line"]) == (K("Test Book B"), sb, 223.0)
     assert (p["market_over_odds"], p["market_under_odds"]) == (1.87, 1.95)
-    assert p["prob_over"] == pytest.approx(books["Test Book B"]["model_probabilities"]["over"])
+    assert p["prob_over"] == pytest.approx(books[K("Test Book B")]["model_probabilities"]["over"])
     assert p["prob_push"] > 0                          # 223.0 is a whole-number line
 
 
@@ -532,11 +537,11 @@ def test_e3_odds_observed_after_the_prediction_are_never_used(tdb, predictor):
     pid = _record(tdb, predictor)
     p, m = _status(tdb, pid), _evidence(tdb, pid)
     books = {b["bookmaker"]: b for b in m["bookmakers"]}
-    assert books["Test Book A"]["snapshot_id"] == early and books["Test Book A"]["line"] == 220.5
-    assert books["Test Book C"]["snapshot_id"] == sc
-    assert "Test Book B" not in books and m["unavailable"]["Test Book B"].startswith("Decision-time odds unavailable")
+    assert books[K("Test Book A")]["snapshot_id"] == early and books[K("Test Book A")]["line"] == 220.5
+    assert books[K("Test Book C")]["snapshot_id"] == sc
+    assert K("Test Book B") not in books and m["unavailable"][K("Test Book B")].startswith("Decision-time odds unavailable")
     assert all(b["observed_at_utc"] <= _iso(T0) for b in books.values())
-    assert p["market_bookmaker"] == "Test Book A"      # B (first in order) had nothing usable at T0
+    assert p["market_bookmaker"] == K("Test Book A")      # B (first in order) had nothing usable at T0
 
 
 def test_e3_odds_captured_at_or_after_tipoff_are_rejected(tdb, predictor):
@@ -553,7 +558,7 @@ def test_e3_stale_snapshot_is_not_used_unless_reconfirmed(tdb, predictor):
     _total_market(tdb, "G1", 221.5, captured=T0 - timedelta(minutes=90))
     pid = _record(tdb, predictor)
     m = _evidence(tdb, pid)
-    assert _no_market(_status(tdb, pid)) and "stale" in m["unavailable"]["Test Book A"]
+    assert _no_market(_status(tdb, pid)) and "stale" in m["unavailable"][K("Test Book A")]
     # the same price reconfirmed by a refresh 5 minutes before the prediction is current
     sid = _total_market(tdb, "G1", 222.5, captured=T0 - timedelta(minutes=95), book="Test Book B",
                         observed=(T0 - timedelta(minutes=5),))

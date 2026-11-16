@@ -17,6 +17,11 @@ from tests.test_totals_tracking import (  # noqa: F401  (fixtures are used by na
     T0, TIP, _digest, _fixture, _iso, _record, _teams, _total_market, predictor, predictor_version,
     synthetic_allowlist, tdb)
 
+def K(name):
+    """Bookmaker identity key of a synthetic snapshot stored by this module's helpers."""
+    return f"manual_csv:-:{name}"
+
+
 NOW = TIP + timedelta(minutes=MC.FINALISE_AFTER_MINUTES + 1)     # comparison time (after the closing window)
 
 
@@ -54,7 +59,7 @@ def test_complete_evidence_per_bookmaker_with_different_lines(cdb, predictor):
     r = MC.generate(cdb, now=NOW, apply=True, log=lambda m: None)
     assert r["inserted"] == 2 and _one(r)["category"] == "complete"
     rows = _rows(cdb).set_index("bookmaker")
-    a, b = rows.loc["Test Book A"], rows.loc["Test Book B"]
+    a, b = rows.loc[K("Test Book A")], rows.loc[K("Test Book B")]
     assert (a["status"], a["decision_snapshot_id"], a["closing_snapshot_id"]) == ("complete", da, ca)
     assert (a["decision_line"], a["closing_line"], a["line_move"]) == (221.5, 223.5, 2.0)
     assert a["over_odds_move"] == pytest.approx(1.90 - 1.95) and a["under_odds_move"] == pytest.approx(1.92 - 1.87)
@@ -72,7 +77,7 @@ def test_complete_evidence_per_bookmaker_with_different_lines(cdb, predictor):
     assert a["no_vig_over_move"] == pytest.approx(nv_c["no_vig_over"] - nv_d["no_vig_over"])
     stored = {x["bookmaker"]: x for x in json.loads(
         read_sql("SELECT details_json FROM totals_predictions", path=cdb)["details_json"].iloc[0])["market"]["bookmakers"]}
-    assert a["model_prob_over_at_decision"] == stored["Test Book A"]["model_probabilities"]["over"]
+    assert a["model_prob_over_at_decision"] == stored[K("Test Book A")]["model_probabilities"]["over"]
     assert a["model_prob_over_at_closing"] == pytest.approx(predictor.dist.over_under(224.0, 223.5)["over"])
     assert a["model_prob_over_at_closing"] != pytest.approx(a["closing_no_vig_over"])
     # whole-number line: push probability and probabilities sum to one
@@ -196,7 +201,7 @@ def test_recorded_decision_evidence_must_still_verify(cdb, predictor, monkeypatc
     monkeypatch.setattr(mc, "BOOKMAKERS", books)
     monkeypatch.setattr(mc, "_ALIAS", {"test book b": "Test Book B"})
     b = _one(MC.plan(cdb, now=NOW))
-    assert b["rows"] == [] and "no longer a valid" in b["decision_not_verified"]["Test Book A"]
+    assert b["rows"] == [] and "no longer a valid" in b["decision_not_verified"][K("Test Book A")]
 
 
 # ---------------------------------------------------------------- provenance, idempotency, immutability

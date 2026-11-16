@@ -168,7 +168,8 @@ def market_evidence(game_id: str, created_at: str, projection: float, predictor:
     for book, e in sorted(avail.items()):
         model = predictor.dist.over_under(float(projection), e["line"])
         books.append({
-            "bookmaker": book, "source_bookmaker": e["source_bookmaker"], "snapshot_id": int(e["snapshot_id"]),
+            "bookmaker": book, "bookmaker_name": e["bookmaker_name"], "provider": e["provider"],
+            "region": e["region"], "source_bookmaker": e["source_bookmaker"], "snapshot_id": int(e["snapshot_id"]),
             "line": e["line"], "over_odds": e["over_odds"], "under_odds": e["under_odds"],
             "captured_at_utc": e["captured_at_utc"], "observed_at_utc": e["observed_at_utc"],
             "provenance": prov.get(int(e["snapshot_id"]), {}),
@@ -182,7 +183,8 @@ def market_evidence(game_id: str, created_at: str, projection: float, predictor:
             "rule": "per bookmaker: latest valid pre-tipoff snapshot observed at or before the prediction time and "
                     "no older than decision_max_age_minutes; model probabilities at each bookmaker's own line",
             "reference_bookmaker": ref_name,
-            "reference_rule": "first available bookmaker in market_config.REFERENCE_ORDER (tie-break only)",
+            "reference_rule": "first available bookmaker in market_config.REFERENCE_ORDER, then identity key "
+                              "(tie-break only); bookmaker = identity 'provider:region:Name'",
             "bookmakers": books,
             "unavailable": {b: e["decision"]["reason"] for b, e in sel["bookmakers"].items()
                             if not e["decision"]["available"]},

@@ -10,6 +10,11 @@ from nba_edge.db import get_connection
 from nba_edge.totals import market_config as mc
 from nba_edge.totals import markets as M
 
+def K(name):
+    """Bookmaker identity key of a synthetic snapshot stored by this module's helpers."""
+    return f"synthetic:-:{name}"
+
+
 TIP = datetime(2031, 3, 1, 0, 30, tzinfo=UTC)
 GAME = "0099900001"
 _REFRESH = {"n": 0}
@@ -78,7 +83,7 @@ def test_valid_pair_and_no_vig(mdb):
     sid = _snap(mdb, TIP - timedelta(hours=3), _pair(221.5, 1.95, 1.87))
     rej, r = _rejected(mdb)
     assert not rej
-    s = r["valid"]["Test Book A"][0]
+    s = r["valid"][K("Test Book A")][0]
     assert s["snapshot_id"] == sid and s["line"] == 221.5 and s["provider"] == "synthetic"
     io, iu = 1 / 1.95, 1 / 1.87
     assert s["overround"] == pytest.approx(io + iu)
@@ -149,10 +154,10 @@ def test_duplicate_observations_do_not_duplicate_candidates(mdb):
     t = TIP - timedelta(hours=2)
     sid = _snap(mdb, TIP - timedelta(hours=3), _pair(), observed=[t, t, t])
     _, r = _rejected(mdb)
-    snaps = r["valid"]["Test Book A"]
+    snaps = r["valid"][K("Test Book A")]
     assert len(snaps) == 1 and snaps[0]["observed"] == sorted({_iso(TIP - timedelta(hours=3)), _iso(t)})
     sel = M.select_total_lines(GAME, TIP - timedelta(hours=1, minutes=50), mdb, now=TIP - timedelta(hours=1))
-    assert sel["bookmakers"]["Test Book A"]["decision"]["snapshot_id"] == sid
+    assert sel["bookmakers"][K("Test Book A")]["decision"]["snapshot_id"] == sid
 
 
 def test_unknown_tipoff_rejects_everything(mdb):
@@ -170,12 +175,12 @@ def test_decision_and_closing_are_selected_separately(mdb):
     s3 = _snap(mdb, TIP - timedelta(minutes=30), _pair(222.5))                     # after the prediction
     created = TIP - timedelta(minutes=60)
     before_tip = M.select_total_lines(GAME, created, mdb, now=TIP - timedelta(minutes=10))
-    a = before_tip["bookmakers"]["Test Book A"]
+    a = before_tip["bookmakers"][K("Test Book A")]
     assert a["decision"]["snapshot_id"] == s2 and a["decision"]["line"] == 220.5
     assert a["decision"]["observed_at_utc"] == _iso(TIP - timedelta(minutes=70))    # re-confirmation counts
     assert not a["closing"]["available"] and "not started" in a["closing"]["reason"]
     after_tip = M.select_total_lines(GAME, created, mdb, now=TIP + timedelta(hours=3))
-    a = after_tip["bookmakers"]["Test Book A"]
+    a = after_tip["bookmakers"][K("Test Book A")]
     assert a["decision"]["snapshot_id"] == s2                                        # unchanged by later odds
     assert a["closing"]["snapshot_id"] == s3 and a["closing"]["line"] == 222.5
     assert s1 not in (a["decision"]["snapshot_id"], a["closing"]["snapshot_id"])
@@ -184,14 +189,14 @@ def test_decision_and_closing_are_selected_separately(mdb):
 def test_odds_after_prediction_time_are_never_decision_odds(mdb):
     _snap(mdb, TIP - timedelta(minutes=30), _pair())
     sel = M.select_total_lines(GAME, TIP - timedelta(hours=1), mdb, now=TIP + timedelta(hours=3))
-    d = sel["bookmakers"]["Test Book A"]["decision"]
+    d = sel["bookmakers"][K("Test Book A")]["decision"]
     assert not d["available"] and d["reason"] == "Decision-time odds unavailable."
 
 
 def test_stale_snapshot_is_not_decision_odds_and_late_close_is_not_closing(mdb):
     _snap(mdb, TIP - timedelta(hours=4), _pair())
     sel = M.select_total_lines(GAME, TIP - timedelta(hours=1), mdb, now=TIP + timedelta(hours=3))
-    a = sel["bookmakers"]["Test Book A"]
+    a = sel["bookmakers"][K("Test Book A")]
     assert not a["decision"]["available"] and "stale" in a["decision"]["reason"]
     assert not a["closing"]["available"] and "Closing odds unavailable" in a["closing"]["reason"]
 
@@ -199,7 +204,7 @@ def test_stale_snapshot_is_not_decision_odds_and_late_close_is_not_closing(mdb):
 def test_prediction_at_or_after_tipoff_has_no_decision_odds(mdb):
     _snap(mdb, TIP - timedelta(minutes=20), _pair())
     sel = M.select_total_lines(GAME, TIP, mdb, now=TIP + timedelta(hours=1))
-    assert sel["bookmakers"]["Test Book A"]["decision"]["reason"] == "prediction made at or after tipoff"
+    assert sel["bookmakers"][K("Test Book A")]["decision"]["reason"] == "prediction made at or after tipoff"
 
 
 def test_bookmakers_are_independent_and_reference_order_is_a_tie_break(mdb):
@@ -207,10 +212,10 @@ def test_bookmakers_are_independent_and_reference_order_is_a_tie_break(mdb):
     b = _snap(mdb, TIP - timedelta(minutes=80), _pair(222.0, 1.95, 1.87), book="Test Book B")
     _snap(mdb, TIP - timedelta(minutes=85), _pair(), book="Unlisted Book")
     sel = M.select_total_lines(GAME, TIP - timedelta(minutes=60), mdb, now=TIP - timedelta(minutes=30))
-    assert set(sel["bookmakers"]) == {"Test Book A", "Test Book B"} and len(sel["rejected"]) == 1
-    assert sel["bookmakers"]["Test Book A"]["decision"]["snapshot_id"] == a
+    assert set(sel["bookmakers"]) == {K("Test Book A"), K("Test Book B")} and len(sel["rejected"]) == 1
+    assert sel["bookmakers"][K("Test Book A")]["decision"]["snapshot_id"] == a
     ref = M.reference_line(sel)
-    assert ref["bookmaker"] == "Test Book B" and ref["snapshot_id"] == b and ref["line"] == 222.0
+    assert ref["bookmaker"] == K("Test Book B") and ref["snapshot_id"] == b and ref["line"] == 222.0
     assert M.reference_line(sel, "closing") is None
 
 

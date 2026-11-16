@@ -10,6 +10,8 @@ backups/
 
 # All databases, historical data and migration files
 data/
+# ...except synthetic test fixtures (no real data is ever stored here)
+!tests/data/
 
 # Model artifacts and generated outputs
 artifacts/

@@ -13,6 +13,11 @@ from nba_edge.fixtures import upsert_fixtures
 from nba_edge.totals import market_config as mc
 from nba_edge.totals import odds_csv as O
 
+def K(name):
+    """Bookmaker identity key of a synthetic snapshot stored by this module's helpers."""
+    return f"manual_csv:-:{name}"
+
+
 NOW = datetime(2031, 3, 1, 12, 0, tzinfo=UTC)
 TIP = NOW + timedelta(hours=8)
 CAP = NOW - timedelta(minutes=20)
@@ -182,7 +187,7 @@ def test_import_writes_immutable_evidence_with_provenance(odb, tmp_path):
     # the E1 reader sees the imported genuine-format data
     from nba_edge.totals.markets import load_total_snapshots
     r = load_total_snapshots("0099900001", odb, now=NOW)
-    assert set(r["valid"]) == {"Test Book A", "Test Book B"} and not r["rejected"]
+    assert set(r["valid"]) == {K("Test Book A"), K("Test Book B")} and not r["rejected"]
     # never imported twice: same file, or the same quotes under another name
     again = O.validate_csv(data, "t.csv", odb, now=NOW)
     assert not again["ok"] and again["imported_before"] == res["run_id"]

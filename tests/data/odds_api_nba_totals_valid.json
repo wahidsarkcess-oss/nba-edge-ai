@@ -1,0 +1,122 @@
+[
+  {
+    "id": "synthetic0000000000000000000001",
+    "sport_key": "basketball_nba",
+    "sport_title": "NBA",
+    "commence_time": "2031-03-01T00:30:00Z",
+    "home_team": "Los Angeles Lakers",
+    "away_team": "Boston Celtics",
+    "bookmakers": [
+      {
+        "key": "pinnacle",
+        "title": "Pinnacle",
+        "markets": [
+          {
+            "key": "totals",
+            "last_update": "2031-02-28T23:39:10Z",
+            "outcomes": [
+              {"name": "Over", "price": 1.95, "point": 228.5},
+              {"name": "Under", "price": 1.93, "point": 228.5}
+            ]
+          }
+        ]
+      },
+      {
+        "key": "williamhill",
+        "title": "William Hill",
+        "markets": [
+          {
+            "key": "totals",
+            "last_update": "2031-02-28T23:38:55Z",
+            "outcomes": [
+              {"name": "Over", "price": 1.91, "point": 228.0},
+              {"name": "Under", "price": 1.91, "point": 228.0}
+            ]
+          }
+        ]
+      },
+      {
+        "key": "unibet_uk",
+        "title": "Unibet",
+        "markets": [
+          {
+            "key": "totals",
+            "last_update": "2031-02-28T23:39:30Z",
+            "outcomes": [
+              {"name": "Under", "price": 1.95, "point": 229.5},
+              {"name": "Over", "price": 1.87, "point": 229.5}
+            ]
+          }
+        ]
+      },
+      {
+        "key": "betfair_sb_uk",
+        "title": "Betfair Sportsbook",
+        "markets": [
+          {
+            "key": "h2h",
+            "last_update": "2031-02-28T23:39:00Z",
+            "outcomes": [
+              {"name": "Los Angeles Lakers", "price": 1.62},
+              {"name": "Boston Celtics", "price": 2.40}
+            ]
+          },
+          {
+            "key": "spreads",
+            "last_update": "2031-02-28T23:39:00Z",
+            "outcomes": [
+              {"name": "Los Angeles Lakers", "price": 1.91, "point": -4.5},
+              {"name": "Boston Celtics", "price": 1.91, "point": 4.5}
+            ]
+          },
+          {
+            "key": "totals",
+            "last_update": "2031-02-28T23:39:00Z",
+            "outcomes": [
+              {"name": "Over", "price": 1.9, "point": 228.5},
+              {"name": "Under", "price": 1.9, "point": 228.5}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "synthetic0000000000000000000002",
+    "sport_key": "basketball_nba",
+    "sport_title": "NBA",
+    "commence_time": "2031-03-01T03:00:00Z",
+    "home_team": "Los Angeles Clippers",
+    "away_team": "Golden State Warriors",
+    "bookmakers": [
+      {
+        "key": "pinnacle",
+        "title": "Pinnacle",
+        "markets": [
+          {
+            "key": "totals",
+            "last_update": "2031-02-28T23:39:40Z",
+            "outcomes": [
+              {"name": "Over", "price": 1.92, "point": 221},
+              {"name": "Under", "price": 1.94, "point": 221}
+            ]
+          }
+        ]
+      },
+      {
+        "key": "betway",
+        "title": "Betway",
+        "markets": [
+          {
+            "key": "totals",
+            "last_update": "2031-02-28T23:37:05Z",
+            "outcomes": [
+              {"name": "Over", "price": 1.83, "point": 220.5},
+              {"name": "Under", "price": 2, "point": 220.5}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

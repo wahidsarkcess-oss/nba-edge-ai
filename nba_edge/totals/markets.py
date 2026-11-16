@@ -16,7 +16,10 @@ Per snapshot (one bookmaker payload) the total market is accepted only if:
     over + under implied probabilities form a plausible margin   else "implausible overround"
     observations are valid timestamps not earlier than capture   else "observation precedes capture"
 
-Valid snapshots are grouped per bookmaker and passed to the existing observation-aware selector
+Valid snapshots are grouped per bookmaker IDENTITY (``market_config.bookmaker_identity``: provider + region +
+canonical name, key "provider:region:Name"; the ``bookmaker`` field of every snapshot / selection entry is that key
+and ``bookmaker_name`` the canonical brand) so the same brand from another source or region is never merged. Each
+identity's snapshots are passed to the existing observation-aware selector
 (``markets.intelligence.select_aligned``) so decision-time and closing prices follow exactly the rules already
 used for moneyline evidence:
     decision  latest valid pre-tipoff snapshot OBSERVED at or before the prediction time, no older than
@@ -109,8 +112,8 @@ def _observations(sids: list[int], db_path) -> dict[int, list[str]]:
 def _validate_snapshot(d: pd.DataFrame, tipoff: pd.Timestamp, now: pd.Timestamp, observed: list[str]):
     """Return (snapshot dict, None) if valid, else (None, reason)."""
     source_book = d["bookmaker"].iloc[0]
-    book = mc.canonical_bookmaker(source_book)
-    if book is None:
+    ident = mc.bookmaker_identity(d["provider"].iloc[0], source_book)
+    if ident is None:
         return None, "unverified bookmaker"
     try:
         cap = parse_utc(d["captured_at_utc"].iloc[0])
@@ -157,7 +160,8 @@ def _validate_snapshot(d: pd.DataFrame, tipoff: pd.Timestamp, now: pd.Timestamp,
             obs.add(_iso(t))
     obs.add(_iso(cap))
     quotes = {s: {"decimal_odds": odds[s], "line": line} for s in ("over", "under")}
-    return {"snapshot_id": int(d["sid"].iloc[0]), "bookmaker": book, "source_bookmaker": source_book,
+    return {"snapshot_id": int(d["sid"].iloc[0]), "bookmaker": ident["key"], "bookmaker_name": ident["bookmaker_name"],
+            "region": ident["region"], "source_bookmaker": source_book,
             "provider": d["provider"].iloc[0], "captured_at_utc": _iso(cap), "observed": sorted(obs),
             "quotes": quotes, "summary": market_summary(MARKET_KEY, quotes), "line": line,
             "over_odds": odds["over"], "under_odds": odds["under"], **nv}, None
@@ -180,7 +184,8 @@ def load_total_snapshots(game_id: str, db_path: Path | None = None, now=None) ->
         else:
             snap, why = _validate_snapshot(d, tipoff, now, obs.get(int(sid), []))
         if snap is None:
-            out["rejected"].append({"snapshot_id": int(sid), "bookmaker": d["bookmaker"].iloc[0],
+            out["rejected"].append({"snapshot_id": int(sid), "provider": d["provider"].iloc[0],
+                                    "bookmaker": d["bookmaker"].iloc[0],
                                     "captured_at_utc": d["captured_at_utc"].iloc[0], "reason": why})
         else:
             out["valid"].setdefault(snap["bookmaker"], []).append(snap)
@@ -191,7 +196,8 @@ def load_total_snapshots(game_id: str, db_path: Path | None = None, now=None) ->
 
 # ---------------------------------------------------------------- decision-time and closing selection
 
-_ENTRY_FIELDS = ("snapshot_id", "provider", "source_bookmaker", "captured_at_utc", "line", "over_odds",
+_ENTRY_FIELDS = ("snapshot_id", "provider", "bookmaker_name", "region", "source_bookmaker", "captured_at_utc", "line",
+                 "over_odds",
                  "under_odds", "implied_over", "implied_under", "overround", "no_vig_over", "no_vig_under")
 
 
@@ -252,8 +258,8 @@ def snapshot_provenance(snapshot_ids, db_path: Path | None = None) -> dict[int, 
 def reference_line(selection: dict, kind: str = "decision") -> dict | None:
     """First available bookmaker in ``REFERENCE_ORDER`` (tie-break only; all bookmakers remain in ``selection``)."""
     books = selection["bookmakers"]
-    for name in mc.REFERENCE_ORDER:
-        e = books.get(name, {}).get(kind)
-        if e and e["available"]:
-            return {"bookmaker": name, **e}
+    for key in sorted(books, key=mc.reference_rank):         # brand order, then identity key (deterministic)
+        e = books[key].get(kind)
+        if e and e["available"] and e.get("bookmaker_name") in mc.REFERENCE_ORDER:
+            return {**e, "bookmaker": key}
     return None
