@@ -36,8 +36,50 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("compare", help="Phase C: walk-forward comparison on selection folds; locks the selection")
     ho = sub.add_parser("holdout", help="Phase C: score the locked selection once on the hold-out season")
     ho.add_argument("study_dir")
+    mg = sub.add_parser("migrate", help="Phase D: install totals tracking tables (dry run unless --apply)")
+    mg.add_argument("--apply", action="store_true", help="apply the additive migration (requires approval)")
+    pd_ = sub.add_parser("predict-day", help="Phase D: record research predictions for a date's scheduled games")
+    pd_.add_argument("--date", required=True)
+    pd_.add_argument("--version", default=None)
+    pd_.add_argument("--dry-run", action="store_true")
+    sub.add_parser("settle", help="Phase D: settle research predictions from verified final scores")
+    sub.add_parser("report", help="Phase D: model-accuracy summary per model version")
     args = ap.parse_args(argv)
     cfg = TotalsConfig()
+
+    if args.cmd == "migrate":
+        from nba_edge.totals import migration
+        p = migration.plan()
+        print(json.dumps(p, indent=2))
+        if not args.apply:
+            print("\ndry run only - nothing was changed. Re-run with --apply after approval.")
+            return 0
+        if p["lock"]["held"] or p["name_conflicts"] or p["integrity"] != "ok":
+            print("refused: lock held, name conflict or integrity problem")
+            return 3
+        print(json.dumps(migration.apply(), indent=2))
+        return 0
+    if args.cmd == "predict-day":
+        from nba_edge.totals import tracking
+        r = tracking.predict_day(args.date, args.version or tracking.DEFAULT_VERSION, record=not args.dry_run)
+        for p in r["predictions"]:
+            f, x = p["fixture"], p["projection"]
+            print(f"  {f['game_id']} {f['away_team']} @ {f['home_team']}: total {x['pred_total']:.1f} "
+                  f"[{x['total_lo']:.0f}-{x['total_hi']:.0f}] home {x['pred_home_pts']:.1f} away {x['pred_away_pts']:.1f}")
+        for s in r["skipped"]:
+            print(f"  skipped {s['game_id']}: {s['reason']}")
+        print(f"recorded {len(r['recorded_ids'])} research prediction(s) with {r['model_version']}"
+              + (" (dry run)" if args.dry_run else ""))
+        return 0
+    if args.cmd == "settle":
+        from nba_edge.totals import tracking
+        r = tracking.settle_totals()
+        print({k: v for k, v in r.items() if k != "details"})
+        return 0
+    if args.cmd == "report":
+        from nba_edge.totals import tracking
+        print(json.dumps(tracking.performance_report(), indent=2, default=str))
+        return 0
 
     if args.cmd in ("compare", "holdout"):
         from pathlib import Path
