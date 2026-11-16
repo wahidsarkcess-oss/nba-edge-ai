@@ -25,6 +25,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
 import uuid
 from contextlib import contextmanager
@@ -40,6 +41,7 @@ SCHEMA = "nba_edge.odds_quota_ledger"
 VERSION = 1
 PROVIDER = "the_odds_api"
 QUOTA_HEADERS = ("x-requests-remaining", "x-requests-used", "x-requests-last")
+_SAFE_ERROR = re.compile(r"^[a-z_]{3,40}(:[A-Za-z_][A-Za-z0-9_]{0,59})?$")    # classified codes only, no free text
 
 
 class QuotaError(RuntimeError):
@@ -156,7 +158,7 @@ class Ledger:
             try:
                 fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                 break
-            except FileExistsError:
+            except (FileExistsError, PermissionError):   # Windows: a lock file being deleted reports PermissionError
                 if time.monotonic() > deadline:
                     raise LedgerLocked(f"quota ledger is locked ({self.lock_path}); if no capture is running, "
                                        f"inspect and remove the lock file manually") from None
@@ -260,6 +262,8 @@ class Ledger:
                 raise QuotaError("unknown reservation")
             if any(e["kind"] == "settle" and e["ref"] == reservation_id for e in entries):
                 raise QuotaError("reservation already settled")
+            if error is not None and not (isinstance(error, str) and _SAFE_ERROR.match(error)):
+                error = "unclassified_error"       # free text is never stored (it could carry a credential)
             last = q["values"].get("x-requests-last")
             entry = {"id": uuid.uuid4().hex, "kind": "settle", "ref": reservation_id, "at_utc": _iso(t),
                      "credits": last, "basis": "header" if last is not None else "estimate",

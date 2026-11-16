@@ -48,6 +48,7 @@ import pandas as pd
 from nba_edge.config import PROJECT_ROOT, get_db_path
 from nba_edge.markets.providers import the_odds_api as T
 from nba_edge.markets.providers.base import ProviderError
+from nba_edge.markets.providers.odds_api_transport import CATEGORIES as TRANSPORT_CATEGORIES
 from nba_edge.totals import market_config as mc
 from nba_edge.totals import markets as M
 from nba_edge.totals import odds_csv as E2
@@ -132,8 +133,9 @@ def sanitise_headers(headers) -> dict:
 # ---------------------------------------------------------------- capture (library only)
 
 def write_capture(raw: bytes, retrieved_at_utc, request: dict, http_status: int, headers=None,
-                  directory: Path | None = None, transport: str = "simulated") -> Path:
-    """Archive one response immutably; returns the metadata path. Never overwrites an existing capture."""
+                  directory: Path | None = None, transport: str = "simulated", secret_check=None) -> Path:
+    """Archive one response immutably; returns the metadata path. Never overwrites an existing capture.
+    ``secret_check(data) -> bool`` (from the transport) refuses to write anything that contains the credential."""
     if not isinstance(raw, (bytes, bytearray)):
         raise CaptureError("raw response must be bytes")
     raw = bytes(raw)
@@ -153,6 +155,9 @@ def write_capture(raw: bytes, retrieved_at_utc, request: dict, http_status: int,
             "retrieved_at_utc": _iso(retrieved), "http_status": int(http_status),
             "quota_headers": sanitise_headers(headers), "raw_file": raw_path.name, "raw_sha256": digest,
             "raw_size_bytes": len(raw), "transport": str(transport)}
+    meta_text = json.dumps(meta, indent=2, sort_keys=True)
+    if secret_check is not None and (secret_check(raw) or secret_check(meta_text)):
+        raise CaptureError("capture contains the configured credential; nothing written (fail closed)")
     try:
         with open(raw_path, "xb") as fh:
             fh.write(raw)
@@ -160,7 +165,7 @@ def write_capture(raw: bytes, retrieved_at_utc, request: dict, http_status: int,
         raise CaptureConflict(f"capture {cid} already exists; the original is preserved") from exc
     try:
         with open(meta_path, "x", encoding="utf-8") as fh:
-            fh.write(json.dumps(meta, indent=2, sort_keys=True))
+            fh.write(meta_text)
     except FileExistsError as exc:
         raise CaptureConflict(f"capture metadata {cid} already exists; the original is preserved") from exc
     return meta_path
@@ -177,17 +182,84 @@ def capture(transport, request: dict, *, ledger: Q.Ledger, budget: Q.Budget, dir
     if problems:
         raise CaptureError("; ".join(problems))
     estimate = Q.estimate_credits(clean, rule)
+    secret_check = getattr(transport, "contains_secret", None)
     rid = ledger.reserve(estimate, budget, now=clock(), note=ENDPOINT)
     try:
         status, headers, body = transport.get(ENDPOINT, dict(clean))
         retrieved = clock()
+    except Exception as exc:                 # never store or re-raise the original message (it may hold secrets)
+        code = classify_error(exc)
+        ledger.settle(rid, None, None, now=clock(), error=code)
+        raise CaptureError(f"request failed ({code}); nothing archived") from None
+    quota = sanitise_headers(headers)
+    if secret_check is not None and (secret_check(body) or secret_check(json.dumps(quota))):
+        ledger.settle(rid, None, None, now=clock(), error="credential_in_response")
+        raise CaptureError("the response contains the configured credential; capture refused (fail closed)")
+    try:
+        meta_path = write_capture(body, retrieved, clean, status, quota, directory,
+                                  getattr(transport, "name", "custom"), secret_check=secret_check)
     except Exception as exc:
-        ledger.settle(rid, None, None, now=clock(), error=f"{type(exc).__name__}: {exc}")
+        ledger.settle(rid, quota, None, now=clock(), error=f"archive_error:{classify_error(exc).split(':')[-1]}")
         raise
-    meta_path = write_capture(body, retrieved, clean, status, headers, directory, getattr(transport, "name", "custom"))
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    settle = ledger.settle(rid, headers, meta["capture_id"], now=clock())
-    return {"meta_path": meta_path, "capture_id": meta["capture_id"], "estimate": estimate, "settle": settle}
+    settle = ledger.settle(rid, quota, meta["capture_id"], now=clock())
+    return {"meta_path": meta_path, "capture_id": meta["capture_id"], "http_status": int(status), "estimate": estimate,
+            "settle": settle}
+
+
+def capture_once(bookmakers, *, approve: bool, capture_directory=None, ledger_file=None, window_hours: float = 36,
+                 transport=None, budget: Q.Budget | None = None, clock=None) -> dict:
+    """The single approved genuine request (``odds-api-capture-once``). Refuses - before any network access - unless
+    explicitly approved, paths are configured explicitly, the bookmaker list is 1-10 allowlisted keys, the
+    commencement window is valid and the key variable is set; then exactly one ``capture`` (quota-guarded, no retry)."""
+    if approve is not True:
+        raise CaptureError("refused: network access requires --approve-one-request")
+    cdir = capture_directory or os.environ.get("NBA_EDGE_ODDS_CAPTURE_DIR")
+    lpath = ledger_file or os.environ.get("NBA_EDGE_ODDS_QUOTA_LEDGER")
+    if not cdir or not lpath:
+        raise CaptureError("refused: set the capture directory and quota ledger explicitly (--capture-dir/--ledger or "
+                           "NBA_EDGE_ODDS_CAPTURE_DIR/NBA_EDGE_ODDS_QUOTA_LEDGER); there is no default location")
+    books = [b.strip() for b in (bookmakers.split(",") if isinstance(bookmakers, str) else list(bookmakers or []))]
+    try:
+        T.request_params(books)
+    except ValueError as exc:
+        raise CaptureError(f"refused: bookmakers: {exc}") from None
+    unlisted = [b for b in books if mc.bookmaker_identity(PROVIDER, b) is None]
+    if unlisted:
+        raise CaptureError(f"refused: bookmakers not on the allowlist: {unlisted}")
+    try:
+        hours = float(window_hours)
+    except (TypeError, ValueError):
+        raise CaptureError("refused: window hours must be a number") from None
+    if not 1 <= hours <= MAX_WINDOW_HOURS:
+        raise CaptureError(f"refused: window hours must be between 1 and {MAX_WINDOW_HOURS}")
+    clock = clock or (lambda: datetime.now(UTC))
+    start = _utc(clock(), "current time").floor("s")
+    request = {"sport": SPORT, **T.request_params(books), "commenceTimeFrom": _iso(start),
+               "commenceTimeTo": _iso(start + pd.Timedelta(hours=hours))}
+    problems = _request_problems(request)
+    if problems:
+        raise CaptureError("refused: " + "; ".join(problems))
+    if transport is None:
+        from nba_edge.markets.providers.odds_api_transport import OddsApiHttpTransport
+        transport = OddsApiHttpTransport()
+    if not transport.key_present():
+        raise CaptureError("refused: the API key variable NBA_EDGE_ODDS_API_KEY is not set")
+    return capture(transport, request, ledger=Q.Ledger(Path(lpath)), budget=budget or Q.Budget.from_env(),
+                   directory=Path(cdir), clock=clock)
+
+
+_TRANSPORT_CATEGORIES = TRANSPORT_CATEGORIES
+_TYPE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,59}$")
+
+
+def classify_error(exc: BaseException) -> str:
+    """A safe error code: the transport category, else the exception TYPE name. The message is never used."""
+    cat = getattr(exc, "category", None)
+    if isinstance(cat, str) and cat in _TRANSPORT_CATEGORIES:
+        return f"transport_error:{cat}"
+    name = type(exc).__name__
+    return f"unexpected_error:{name}" if _TYPE_NAME.match(name) else "unexpected_error"
 
 
 # ---------------------------------------------------------------- loading and file-level checks
@@ -221,6 +293,31 @@ def _request_problems(req) -> list[str]:
             T.request_params(books)
         except ValueError as exc:
             p.append(f"bookmakers: {exc}")
+    p += _window_problems(req.get("commenceTimeFrom"), req.get("commenceTimeTo"))
+    return p
+
+
+_ISO_Z = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")      # documented example: 2023-09-09T00:00:00Z
+MAX_WINDOW_HOURS = 72
+
+
+def _window_problems(start, end) -> list[str]:
+    p, ts = [], {}
+    for name, v in (("commenceTimeFrom", start), ("commenceTimeTo", end)):
+        if v is None:
+            continue
+        if not _ISO_Z.match(str(v)):
+            p.append(f"{name} must be formatted YYYY-MM-DDTHH:MM:SSZ (got {v!r})")
+            continue
+        try:
+            ts[name] = pd.Timestamp(str(v))
+        except ValueError:
+            p.append(f"{name} is not a valid time ({v!r})")
+    if len(ts) == 2:
+        if ts["commenceTimeFrom"] >= ts["commenceTimeTo"]:
+            p.append("commenceTimeFrom must be before commenceTimeTo")
+        elif ts["commenceTimeTo"] - ts["commenceTimeFrom"] > pd.Timedelta(hours=MAX_WINDOW_HOURS):
+            p.append(f"commencement window longer than {MAX_WINDOW_HOURS} h")
     return p
 
 

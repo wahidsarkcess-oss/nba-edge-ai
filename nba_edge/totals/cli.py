@@ -63,6 +63,13 @@ def main(argv: list[str] | None = None) -> int:
     ai.add_argument("--report", required=True, help="validation report from odds-api-validate")
     ai.add_argument("--confirm", default=None, help="first 12 hex characters of the raw response sha256")
     sub.add_parser("odds-api-quota", help="Phase E5b: credit ledger status (read-only)")
+    co = sub.add_parser("odds-api-capture-once", help="Phase E5c: ONE genuine Odds API request (needs explicit "
+                                                     "approval flag and NBA_EDGE_ODDS_API_KEY)")
+    co.add_argument("--bookmakers", required=True, help="1-10 allowlisted bookmaker keys, comma separated")
+    co.add_argument("--approve-one-request", action="store_true", help="required: permits exactly one network request")
+    co.add_argument("--capture-dir", default=None, help="capture folder (else NBA_EDGE_ODDS_CAPTURE_DIR; required)")
+    co.add_argument("--ledger", default=None, help="quota ledger file (else NBA_EDGE_ODDS_QUOTA_LEDGER; required)")
+    co.add_argument("--window-hours", type=float, default=36, help="commencement window from now (1-72, default 36)")
     mc_ = sub.add_parser("market-compare", help="Phase E4: decision-time vs closing evidence (dry run unless --apply)")
     mc_.add_argument("--apply", action="store_true", help="insert new immutable comparison rows (requires approval)")
     sub.add_parser("market-report", help="Phase E4: market-comparison coverage report (read-only)")
@@ -107,9 +114,25 @@ def main(argv: list[str] | None = None) -> int:
                                                "duplicates_skipped")}, indent=2))
         return 0
 
-    if args.cmd in ("odds-api-validate", "odds-api-import", "odds-api-quota"):
+    if args.cmd in ("odds-api-validate", "odds-api-import", "odds-api-quota", "odds-api-capture-once"):
         from nba_edge.totals import odds_api_capture as C
         from nba_edge.totals import odds_quota as Q
+        if args.cmd == "odds-api-capture-once":
+            try:
+                r = C.capture_once(args.bookmakers, approve=args.approve_one_request, capture_directory=args.capture_dir,
+                                   ledger_file=args.ledger, window_hours=args.window_hours)
+            except Q.QuotaRefused as exc:
+                print(f"refused by quota guard: {exc}\naudit: {json.dumps(exc.audit)}")
+                return 3
+            except (C.CaptureError, Q.QuotaError, ValueError) as exc:
+                print(str(exc))
+                return 3
+            s = r["settle"]
+            print(f"capture {r['capture_id']}  HTTP {r['http_status']}\nmetadata: {r['meta_path']}\ncredits: "
+                  f"{s['credits'] if s['credits'] is not None else str(r['estimate']['credits']) + ' (estimate)'} "
+                  f"({s['basis']}); provider remaining {s['remaining']}\nnext (read-only): odds-api-validate "
+                  f"{r['meta_path']}\nno further request will be made")
+            return 0 if r["http_status"] == 200 else 4
         if args.cmd == "odds-api-quota":
             try:
                 print(json.dumps(Q.Ledger().status(Q.Budget.from_env()), indent=2))

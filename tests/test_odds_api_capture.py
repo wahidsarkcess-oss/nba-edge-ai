@@ -340,10 +340,13 @@ def test_capture_refuses_credentials_in_parameters_before_spending(tmp_path):
 
 def test_failed_transport_keeps_the_estimate_and_writes_no_capture(tmp_path):
     led = Q.Ledger(tmp_path / "q.json")
-    with pytest.raises(OSError):
+    with pytest.raises(C.CaptureError, match=r"request failed \(unexpected_error:OSError\)") as exc:
         C.capture(FakeTransport(fail=OSError("simulated outage")), REQ, ledger=led, budget=Q.Budget(5, 0),
                   directory=tmp_path / "caps", clock=lambda: NOW)
+    assert "simulated outage" not in str(exc.value) and exc.value.__cause__ is None   # original message dropped
     assert led.status(Q.Budget(5, 0), now=NOW)["used_today"] == 1 and not (tmp_path / "caps").exists()
+    settle = [e for e in json.loads(led.path.read_text())["entries"] if e["kind"] == "settle"]
+    assert [e["error"] for e in settle] == ["unexpected_error:OSError"]
 
 
 def test_cli_cannot_capture_or_reach_the_network():

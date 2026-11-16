@@ -28,8 +28,12 @@ _ENV = {
     "NBA_EDGE_TOTALS_MODELS_DIR": str(_SESSION_DIR / "totals_models"),
     "NBA_EDGE_SCHEDULER_LOG_DIR": str(_SESSION_DIR / "scheduler_logs"),
     "NBA_EDGE_QUERY_TASKS": "0",
+    "NBA_EDGE_ODDS_CAPTURE_DIR": str(_SESSION_DIR / "odds_captures"),
+    "NBA_EDGE_ODDS_QUOTA_LEDGER": str(_SESSION_DIR / "odds_quota" / "ledger.json"),
 }
 os.environ.update(_ENV)
+# A real provider key must never be visible to the test process (tests set synthetic keys explicitly).
+os.environ.pop("NBA_EDGE_ODDS_API_KEY", None)
 
 import nba_edge.config as _app_config  # noqa: E402
 import nba_edge.utils.logging as _app_logging  # noqa: E402

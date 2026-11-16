@@ -1,7 +1,8 @@
 # The Odds API: capture, validation and confirmed import (Phase E5b)
 
-> **Status:** offline machinery only. E5b has **not** seen a genuine provider response. Every test uses synthetic
-> responses. No HTTP code, API key or network-enabled command exists in this stage.
+> **Status:** no genuine provider response has been seen yet; every test uses synthetic responses and mocked HTTP.
+> E5c added an HTTPS transport and the guarded `odds-api-capture-once` command (below). Neither has made a real
+> request. They stay inert without the explicit approval flag and the key variable.
 
 ## Workflow
 
@@ -124,10 +125,41 @@ and release the lock.
 - Only the three quota headers are kept. `Authorization`, cookies and everything else are dropped.
 - Secrets never appear in metadata, reports, logs or file names. Tests check this.
 
+**E5c additions:**
+- The transport (`nba_edge/markets/providers/odds_api_transport.py`) reads the key from `NBA_EDGE_ODDS_API_KEY`
+  at call time.
+  - It sends the key only in the documented `x-api-key` header, never in the URL.
+  - Its `repr` shows only the variable name.
+  - It refuses redirects, so the header can't be forwarded to another host.
+- Network failures become a fixed category (`timeout`, `connection_error`, `tls_error`, …) and the original exception
+  is discarded.
+- `capture()` records only classified error codes. The quota ledger rejects any free-text error, storing it as
+  `unclassified_error`.
+- If the configured key appears in a response or in the metadata, nothing is written (fail closed).
+
+## One genuine request (`odds-api-capture-once`, E5c)
+
+```
+python -m nba_edge.totals.cli odds-api-capture-once --bookmakers <1-10 allowlisted keys> --approve-one-request
+       [--capture-dir DIR] [--ledger FILE] [--window-hours 36]
+```
+
+The command refuses before any network access unless all of these hold:
+- `--approve-one-request` is given;
+- the capture folder and ledger are set explicitly (options or `NBA_EDGE_ODDS_CAPTURE_DIR` /
+  `NBA_EDGE_ODDS_QUOTA_LEDGER`); there is no default location;
+- 1–10 distinct allowlisted bookmaker keys are given;
+- the window is 1–72 h;
+- `NBA_EDGE_ODDS_API_KEY` is set.
+
+Then it makes one quota-guarded request with no retry. The request is always `markets=totals`, `oddsFormat=decimal`
+and `dateFormat=iso`, with `commenceTimeFrom` = now and `commenceTimeTo` = now + window. Exit codes: 0 for HTTP 200,
+4 for any other HTTP status (still archived), 3 for a refusal or failure.
+
 ## What E5b does not do
 
-- No network requests and no transport implementation.
-- No API key handling.
+- No network requests (E5c added the guarded transport and command).
+- No API key handling (E5c: environment variable only, used by the transport).
 - No scheduled collection.
 - No real odds imported and no live database writes.
 - No predictions or comparisons.

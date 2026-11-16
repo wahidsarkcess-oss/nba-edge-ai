@@ -153,19 +153,21 @@ def test_corrupt_ledger_fails_safely_and_is_never_reset(ledger, damage):
 
 def test_concurrent_reservations_never_overspend(ledger):
     b = Q.Budget(daily_ceiling=5, reserve=0)
-    ok, refused = [], []
+    ok, refused, errors = [], [], []
 
     def worker():
         try:
             ok.append(Q.Ledger(ledger.path, lock_timeout=10).reserve(ONE, b, now=T0))
         except Q.QuotaRefused:
             refused.append(1)
+        except Exception as exc:                          # any other outcome is a defect
+            errors.append(type(exc).__name__)
     threads = [threading.Thread(target=worker) for _ in range(20)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert len(ok) == 5 and len(refused) == 15
+    assert errors == [] and len(ok) == 5 and len(refused) == 15
     assert ledger.status(b, now=T0)["used_today"] == 5
     assert not ledger.lock_path.exists()
 
