@@ -273,7 +273,7 @@ def test_game_counted_twice_detected(edb):
 
 # ================================================================ 5. scheduler monitoring
 
-def test_scheduler_healthy_and_interleaved_logs(tmp_path):
+def test_scheduler_healthy_and_interleaved_logs(tmp_path, db_path):
     now = datetime.now(UTC).replace(microsecond=0)
     d = tmp_path / "logs"
     lines = [_ln(now - timedelta(minutes=50), "START", "status"), _ln(now - timedelta(minutes=50), "START", "monitor"),
@@ -285,7 +285,7 @@ def test_scheduler_healthy_and_interleaved_logs(tmp_path):
     _write_log(d, lines)
     runs = M.parse_scheduler_logs(d, now)
     assert runs["ended_utc"].notna().all() and len(runs) == 6
-    tbl, alerts = M.scheduler_health(d, now, TASKS)
+    tbl, alerts = M.scheduler_health(d, now, TASKS, db_path=db_path)
     assert alerts == [] and set(tbl["health"]) == {"healthy"}
 
 
@@ -306,13 +306,13 @@ def test_scheduler_failure_missed_and_long_running(tmp_path):
     assert tbl.set_index("job").loc["postgame", "last_exit_code"] == 3
 
 
-def test_missing_logs_missing_task_and_not_configured(tmp_path):
+def test_missing_logs_missing_task_and_not_configured(tmp_path, db_path):
     now = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
     d = tmp_path / "logs"
-    _, alerts = M.scheduler_health(d, now, {k: v for k, v in TASKS.items() if k != "Daily report"})
+    _, alerts = M.scheduler_health(d, now, {k: v for k, v in TASKS.items() if k != "Daily report"}, db_path=db_path)
     cats = {a.category for a in alerts}
     assert {"scheduler_logs_missing", "scheduler_task_missing", "scheduler_missed"} <= cats
-    _, alerts = M.scheduler_health(tmp_path / "none", now, None)
+    _, alerts = M.scheduler_health(tmp_path / "none", now, None, db_path=db_path)
     assert [a.category for a in alerts] == ["scheduler_not_configured"] and alerts[0].severity == M.INFO
 
 

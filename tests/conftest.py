@@ -9,13 +9,73 @@ test data only and is never loaded into the application database.
 
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 
 import pytest
 
-from nba_edge.db import init_db
+# ---------------------------------------------------------------- live-data isolation (runs before any app import)
+# Every location the application writes to by default is redirected to a throw-away session folder BEFORE the
+# application modules are imported, so a test that forgets a fixture can never read or write the live database,
+# model registry, reports or logs.
+_SESSION_DIR = Path(tempfile.mkdtemp(prefix="nba_edge_tests_"))
+_ENV = {
+    "NBA_EDGE_DB_PATH": str(_SESSION_DIR / "fallback.db"),
+    "NBA_EDGE_MODELS_DIR": str(_SESSION_DIR / "models"),
+    "NBA_EDGE_BACKTESTS_DIR": str(_SESSION_DIR / "backtests"),
+    "NBA_EDGE_TUNING_DIR": str(_SESSION_DIR / "tuning"),
+    "NBA_EDGE_SCHEDULER_LOG_DIR": str(_SESSION_DIR / "scheduler_logs"),
+    "NBA_EDGE_QUERY_TASKS": "0",
+}
+os.environ.update(_ENV)
+
+import nba_edge.config as _app_config  # noqa: E402
+import nba_edge.utils.logging as _app_logging  # noqa: E402
+
+_LIVE_DB = _app_config.DEFAULT_DB_PATH.resolve()
+_LIVE_DIRS = (_app_config.DATA_DIR.resolve(), _app_config.LOG_DIR.resolve(),
+              (_app_config.PROJECT_ROOT / "artifacts").resolve())
+# hard-coded (non-env) locations: logger file handler and saved daily reports
+_app_logging.LOG_DIR = _SESSION_DIR / "logs"
+
+import nba_edge.collection as _app_collection  # noqa: E402
+import nba_edge.db.connection as _app_connection  # noqa: E402
+import nba_edge.ml.config as _app_mlconfig  # noqa: E402
+
+_app_collection.REPORT_DIR = _SESSION_DIR / "reports"
+_app_mlconfig.MODELS_DIR = _SESSION_DIR / "models"
+_app_mlconfig.BACKTESTS_DIR = _SESSION_DIR / "backtests"
+_app_mlconfig.TUNING_DIR = _SESSION_DIR / "tuning"
+
+_real_connect = _app_connection._connect
+
+
+def _guarded_connect(path):
+    p = Path(path).resolve()
+    if p == _LIVE_DB or any(d == p or d in p.parents for d in _LIVE_DIRS):
+        raise RuntimeError(f"test isolation violated: attempted to open the live database / data folder {p}")
+    return _real_connect(path)
+
+
+_app_connection._connect = _guarded_connect
+
+from nba_edge.db import init_db  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_environment(tmp_path, monkeypatch):
+    """Per-test defaults: an initialised temporary database and temporary scheduler-log folder. Tests that need
+    a specific database still use ``db_path`` (or pass explicit paths)."""
+    for k, v in _ENV.items():
+        monkeypatch.setenv(k, v)
+    path = tmp_path / "test.db"
+    monkeypatch.setenv("NBA_EDGE_DB_PATH", str(path))
+    monkeypatch.setenv("NBA_EDGE_SCHEDULER_LOG_DIR", str(tmp_path / "scheduler_logs"))
+    init_db(path)
+    yield
 
 
 @pytest.fixture
