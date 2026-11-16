@@ -25,6 +25,7 @@ _ENV = {
     "NBA_EDGE_MODELS_DIR": str(_SESSION_DIR / "models"),
     "NBA_EDGE_BACKTESTS_DIR": str(_SESSION_DIR / "backtests"),
     "NBA_EDGE_TUNING_DIR": str(_SESSION_DIR / "tuning"),
+    "NBA_EDGE_TOTALS_MODELS_DIR": str(_SESSION_DIR / "totals_models"),
     "NBA_EDGE_SCHEDULER_LOG_DIR": str(_SESSION_DIR / "scheduler_logs"),
     "NBA_EDGE_QUERY_TASKS": "0",
 }
