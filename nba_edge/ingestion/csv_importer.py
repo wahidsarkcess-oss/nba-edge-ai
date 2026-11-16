@@ -181,14 +181,7 @@ def import_csv_bytes(
         conflict = in_db & ~identical
         n_dup_db, n_conflict = int(identical.sum()), int(conflict.sum())
         if n_conflict:
-            cr = merged[conflict]
-            issues.append(pd.DataFrame({
-                "row_number": cr["row_number"].astype(int).to_numpy(),
-                "game_id": cr["game_id"].astype(str).to_numpy(),
-                "severity": "warning",
-                "rule": "conflict_with_db",
-                "message": "Row differs from the stored record for this game/team; stored record kept",
-            }, columns=ISSUE_COLUMNS))
+            issues.append(_conflict_issues(db_path, merged[conflict]))
         to_insert = valid[~in_db.to_numpy()]
 
     all_issues = pd.concat([i for i in issues if len(i)], ignore_index=True) if any(len(i) for i in issues) \
@@ -241,6 +234,40 @@ def _existing_hashes(db_path: Path, df: pd.DataFrame) -> pd.DataFrame:
     out["game_id"] = out["game_id"].astype("string")
     out["team_id"] = out["team_id"].astype("Int64")
     return out
+
+
+def _fmt(v) -> str:
+    v = _to_db_value(v)
+    return "NULL" if v is None else (f"{v:g}" if isinstance(v, float) else str(v))
+
+
+def _conflict_issues(db_path: Path, incoming: pd.DataFrame) -> pd.DataFrame:
+    """Audit record for rows that differ from the stored record. The stored record is never overwritten, but every
+    differing field is written to the issue message (stored -> incoming) so a legitimate correction is visible and
+    can be applied deliberately. A stored row that is itself an incomplete snapshot is flagged separately."""
+    from nba_edge.validation.validator import MIN_COMPLETE_TEAM_MINUTES
+    keys = sorted(set(incoming["game_id"].astype(str)))
+    with get_connection(db_path) as conn:
+        stored = pd.read_sql_query(
+            f"SELECT * FROM team_games WHERE game_id IN ({','.join('?' * len(keys))})", conn, params=keys)
+    stored.index = pd.MultiIndex.from_arrays([stored["game_id"].astype(str), stored["team_id"].astype(int)])
+    cols = [c for c in HASH_COLUMNS if c not in ("game_id", "team_id")]
+    recs = []
+    for r in incoming.to_dict(orient="records"):
+        key = (str(r["game_id"]), int(r["team_id"]))
+        old = stored.loc[key] if key in stored.index else None
+        diffs = [] if old is None else [f"{c} {_fmt(old[c])}->{_fmt(r[c])}" for c in cols if _fmt(old[c]) != _fmt(r[c])]
+        incomplete = old is not None and (pd.isna(old["wl"]) or
+                                          (pd.notna(old["min"]) and old["min"] < MIN_COMPLETE_TEAM_MINUTES))
+        src = f"#{_fmt(old['import_id'])}" if old is not None else "?"
+        head = (f"Stored record for team {r['team_abbreviation']} is an incomplete (in-progress) snapshot from import "
+                f"{src}; incoming row differs - review and correct; stored record kept" if incomplete else
+                f"Row for team {r['team_abbreviation']} differs from the stored record (import {src}); "
+                "stored record kept")
+        recs.append({"row_number": int(r["row_number"]), "game_id": str(r["game_id"]), "severity": "warning",
+                     "rule": "conflict_stored_incomplete" if incomplete else "conflict_with_db",
+                     "message": head + ". Differences (stored->incoming): " + ("; ".join(diffs) or "none")})
+    return pd.DataFrame(recs, columns=ISSUE_COLUMNS)
 
 
 def _to_db_value(v):

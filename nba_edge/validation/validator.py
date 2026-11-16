@@ -14,6 +14,8 @@ from datetime import date
 import pandas as pd
 
 PCT_TOLERANCE = 0.0015
+# completed NBA games have 240 team minutes (265, 290, ... with overtime); sources round to 238-242
+MIN_COMPLETE_TEAM_MINUTES = 235
 
 
 @dataclass
@@ -98,6 +100,16 @@ def validate(
     if _present(df, "wl"):
         bad_wl = df["wl"].notna() & ~df["wl"].isin(["W", "L"])
         c.add(bad_wl, "error", "invalid_wl", lambda r: f"WL must be W or L, got '{r['wl']}'")
+        # guard: a source that reports results but leaves WL empty is describing an unfinished game
+        c.add(df["wl"].isna(), "error", "incomplete_game",
+              "WL is empty although the file reports results: the game is not finished (in-progress snapshot); "
+              "it will be imported once the final result is available")
+
+    if _present(df, "min"):
+        # guard: a completed game has at least 240 team minutes (5 x 48; sources round to 238-242)
+        c.add(df["min"].notna() & (df["min"] < MIN_COMPLETE_TEAM_MINUTES), "error", "incomplete_game",
+              lambda r: f"MIN {r['min']:g} is below {MIN_COMPLETE_TEAM_MINUTES} team minutes: the game is not "
+                        "finished (in-progress snapshot); it will be imported once the final result is available")
 
     # ---------------- row-level warnings ----------------
     c.add(df["game_date_parsed"].dt.date > today, "warning", "future_date",

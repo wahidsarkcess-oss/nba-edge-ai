@@ -107,9 +107,60 @@ class JobLocked(RuntimeError):
     pass
 
 
+def _orphaned_runs(conn, now: datetime) -> list[dict]:
+    """Runs still marked 'running' that cannot belong to a live job. Called while the lock is being acquired
+    (inside BEGIN IMMEDIATE, after the previous lock was found absent or expired).
+
+    Every run executes inside a pipeline lock, so a run is ORPHANED only if all of these hold:
+      * no valid (unexpired) lock exists - established by the caller;
+      * it is not the holder of any unexpired lock (a run that recorded its lock token and still owns a valid
+        lock is genuinely active);
+      * its last recorded activity (start or latest completed operation) is older than the lock lifetime, so a job
+        that outlived its lock but is still recording operations is left alone.
+    """
+    ttl = timedelta(minutes=lock_ttl_minutes())
+    valid_holders = {r[0] for r in conn.execute("SELECT holder, expires_at_utc FROM pipeline_locks").fetchall()
+                     if pd.Timestamp(r[1]) > pd.Timestamp(now)}
+    out = []
+    for r in conn.execute(
+            """SELECT r.run_id, r.job, r.started_at_utc, r.summary_json,
+                      (SELECT MAX(completed_at_utc) FROM pipeline_operations o WHERE o.run_id = r.run_id) AS last_op
+               FROM pipeline_runs r WHERE r.status = 'running'""").fetchall():
+        try:
+            holder = (json.loads(r["summary_json"]) or {}).get("lock_holder") if r["summary_json"] else None
+        except (TypeError, ValueError, AttributeError):
+            holder = None
+        if holder and holder in valid_holders:
+            continue
+        last = max(pd.Timestamp(t) for t in (r["started_at_utc"], r["last_op"]) if t)
+        if pd.Timestamp(now) - last <= ttl:
+            continue
+        out.append({"run_id": int(r["run_id"]), "job": r["job"], "started_at_utc": r["started_at_utc"],
+                    "last_activity_utc": _iso(last), "lock_holder": holder, "previous_summary": r["summary_json"]})
+    return out
+
+
+def _recover_orphans(conn, now: datetime, job: str) -> list[int]:
+    """Mark orphaned runs 'failed'. completed_at_utc stays NULL because the real termination time is unknown."""
+    done = []
+    for o in _orphaned_runs(conn, now):
+        summary = {"orphaned": True, "recovered_at_utc": _iso(now), "recovered_by_job": job,
+                   "last_activity_utc": o["last_activity_utc"], "lock_holder": o["lock_holder"],
+                   "previous_summary": o["previous_summary"],
+                   "reason": f"run left 'running' with no valid lock and no activity for more than "
+                             f"{lock_ttl_minutes()} min (process terminated before finishing); termination time "
+                             "unknown"}
+        n = conn.execute("UPDATE pipeline_runs SET status='failed', summary_json=? WHERE run_id=? AND status='running'",
+                         (json.dumps(summary), o["run_id"])).rowcount
+        if n:
+            done.append(o["run_id"])
+    return done
+
+
 @contextmanager
 def job_lock(job: str, db_path: Path | None = None, name: str = "daily"):
-    """Exclusive lock for pipeline jobs. An expired lock (crashed job) is taken over."""
+    """Exclusive lock for pipeline jobs. An expired lock (crashed job) is taken over, and runs orphaned by a
+    crashed job are marked failed (see ``_orphaned_runs``)."""
     init_db(db_path)
     token = uuid.uuid4().hex
     now = _now()
@@ -123,6 +174,7 @@ def job_lock(job: str, db_path: Path | None = None, name: str = "daily"):
         conn.execute("INSERT OR REPLACE INTO pipeline_locks(name, holder, job, acquired_at_utc, expires_at_utc) "
                      "VALUES (?,?,?,?,?)", (name, token, job, _iso(now),
                                             _iso(now + timedelta(minutes=lock_ttl_minutes()))))
+        _recover_orphans(conn, now, job)
     try:
         yield token
     finally:
@@ -151,12 +203,16 @@ class Skip(Exception):
 
 
 class Run:
-    def __init__(self, job: str, trigger: str, db_path: Path | None = None):
+    def __init__(self, job: str, trigger: str, db_path: Path | None = None, lock_token: str | None = None):
         self.job, self.trigger, self.db_path = job, trigger, db_path
         self.ops: list[OpResult] = []
+        # while running, summary_json records the lock token so an active run can be told apart from an orphan;
+        # finish() replaces it with the real summary
+        running = json.dumps({"lock_holder": lock_token}) if lock_token else None
         with get_connection(db_path) as conn:
-            self.run_id = int(conn.execute("INSERT INTO pipeline_runs(job, trigger, started_at_utc, status) "
-                                           "VALUES (?,?,?, 'running')", (job, trigger, _iso(_now()))).lastrowid)
+            self.run_id = int(conn.execute("INSERT INTO pipeline_runs(job, trigger, started_at_utc, status, "
+                                           "summary_json) VALUES (?,?,?, 'running', ?)",
+                                           (job, trigger, _iso(_now()), running)).lastrowid)
 
     def op(self, operation: str, source: str, fn: Callable[[], dict], network: bool = False) -> OpResult:
         start = _now()
@@ -450,8 +506,8 @@ def postgame_due(db_path=None, now=None) -> tuple[bool, str]:
 
 def _job(job: str, trigger: str, db_path, steps: Callable[[Run], None]) -> dict:
     init_db(db_path)
-    with job_lock(job, db_path):
-        run = Run(job, trigger, db_path)
+    with job_lock(job, db_path) as token:
+        run = Run(job, trigger, db_path, lock_token=token)
         try:
             steps(run)
         finally:
