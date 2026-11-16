@@ -178,17 +178,53 @@ def _validate_snapshot(d: pd.DataFrame, tipoff: pd.Timestamp, now: pd.Timestamp,
             "over_odds": odds["over"], "under_odds": odds["under"], **nv}, None
 
 
-def load_total_snapshots(game_id: str, db_path: Path | None = None, now=None) -> dict:
-    """All stored total-market snapshots for one game, split into valid (per bookmaker) and rejected (+ reason)."""
+def _stored_by(q: pd.DataFrame, stored_before: pd.Timestamp, db_path) -> tuple[pd.DataFrame, list[int]]:
+    """Keep only snapshots STORED (ingested) at or before ``stored_before``; return (kept quotes, excluded ids)."""
+    sids = sorted({int(s) for s in q["sid"]})
+    s = read_sql_ro(f"SELECT snapshot_id, created_at_utc FROM odds_snapshots WHERE snapshot_id IN "
+                    f"({','.join('?' * len(sids))})", tuple(sids), db_path=db_path)
+    stored = pd.to_datetime(s["created_at_utc"], utc=True, errors="coerce")
+    ok = set(s.loc[stored.notna() & (stored <= stored_before), "snapshot_id"].astype(int))
+    return q[q["sid"].astype(int).isin(ok)], [i for i in sids if i not in ok]
+
+
+def _observations_stored_by(sids: list[int], stored_before: pd.Timestamp, db_path) -> dict[int, list[str]]:
+    """Observations recorded by refreshes that ran at or before ``stored_before`` (an observation without a
+    refresh record has no known storage time and is not used)."""
+    out: dict[int, list[str]] = {}
+    for i in range(0, len(sids), 500):
+        chunk = sids[i:i + 500]
+        df = read_sql_ro(f"SELECT o.snapshot_id, o.observed_at_utc, r.started_at_utc FROM odds_observations o "
+                         f"JOIN odds_refresh_log r ON r.refresh_id = o.refresh_id WHERE o.snapshot_id IN "
+                         f"({','.join('?' * len(chunk))}) ORDER BY o.observed_at_utc", tuple(chunk), db_path=db_path)
+        started = pd.to_datetime(df["started_at_utc"], utc=True, errors="coerce")
+        for r in df[started.notna() & (started <= stored_before)].itertuples():
+            out.setdefault(int(r.snapshot_id), []).append(r.observed_at_utc)
+    return out
+
+
+def load_total_snapshots(game_id: str, db_path: Path | None = None, now=None, stored_before=None) -> dict:
+    """All stored total-market snapshots for one game, split into valid (per bookmaker) and rejected (+ reason).
+
+    ``stored_before`` (optional) restricts the evidence to what was already IN the database at that time: snapshots
+    ingested later, and observations recorded by later refreshes, are ignored whatever their capture / observation
+    timestamps say (e.g. an odds file imported after a prediction). Default None keeps the original behaviour."""
     now = _now_ts(now)
     tipoff = _fixture_tipoff(game_id, db_path)
     q = read_sql_ro(QUOTES_SQL + " WHERE COALESCE(s.game_id, mm.game_id) = ? AND q.market_key = ? "
                     "ORDER BY q.captured_at_utc, q.quote_id", (game_id, MARKET_KEY), db_path=db_path)
     out = {"game_id": game_id, "tipoff_utc": _iso(tipoff) if tipoff is not None else None, "valid": {},
-           "rejected": []}
+           "rejected": [], "stored_after": []}
     if q.empty:
         return out
-    obs = _observations(sorted({int(s) for s in q["sid"]}), db_path)
+    if stored_before is not None:
+        cutoff = _now_ts(stored_before)
+        q, out["stored_after"] = _stored_by(q, cutoff, db_path)
+        if q.empty:
+            return out
+        obs = _observations_stored_by(sorted({int(s) for s in q["sid"]}), cutoff, db_path)
+    else:
+        obs = _observations(sorted({int(s) for s in q["sid"]}), db_path)
     for sid, d in q.groupby("sid", sort=True):
         if tipoff is None:
             snap, why = None, "tipoff unknown"
@@ -220,12 +256,14 @@ def _entry(choice: dict) -> dict:
             **{k: s[k] for k in _ENTRY_FIELDS}}
 
 
-def select_total_lines(game_id: str, prediction_created_at, db_path: Path | None = None, now=None) -> dict:
-    """Decision-time and closing total lines per allowlisted bookmaker, selected independently."""
+def select_total_lines(game_id: str, prediction_created_at, db_path: Path | None = None, now=None,
+                       stored_before=None) -> dict:
+    """Decision-time and closing total lines per allowlisted bookmaker, selected independently. With
+    ``stored_before`` only evidence already stored at that time is considered (see ``load_total_snapshots``)."""
     created = parse_utc(prediction_created_at)
-    loaded = load_total_snapshots(game_id, db_path, now)
+    loaded = load_total_snapshots(game_id, db_path, now, stored_before=stored_before)
     out = {"game_id": game_id, "tipoff_utc": loaded["tipoff_utc"], "prediction_created_at_utc": _iso(created),
-           "bookmakers": {}, "rejected": loaded["rejected"]}
+           "bookmakers": {}, "rejected": loaded["rejected"], "stored_after": loaded["stored_after"]}
     if loaded["tipoff_utc"] is None:
         return out
     tip = parse_utc(loaded["tipoff_utc"])

@@ -287,7 +287,7 @@ def record_totals_prediction(pred: dict, predictor: TotalsPredictor, db_path: Pa
         "market_captured_at_utc": market["captured_at_utc"] if market else None,
         "prob_over": probs["over"], "prob_under": probs["under"], "prob_push": probs["push"],
         "details_json": json.dumps({"research_only": True, "fixture_status_at_prediction": cur["status"],
-                                    "market": evidence}, default=str),
+                                    "market": evidence, "results_freshness": pred.get("freshness")}, default=str),
     }
     with get_connection(db_path) as conn:
         c = conn.execute(f"INSERT INTO totals_predictions({','.join(row)}) VALUES ({','.join('?' * len(row))})",
@@ -297,11 +297,20 @@ def record_totals_prediction(pred: dict, predictor: TotalsPredictor, db_path: Pa
 
 def predict_day(game_date: str, version: str = DEFAULT_VERSION, db_path: Path | None = None, now=None,
                 record: bool = True) -> dict:
-    predictor = TotalsPredictor(version)
+    from nba_edge.totals.freshness import require_fresh_results
     fx, skipped = predictable_fixtures(game_date, db_path, now)
-    preds, skipped2 = predict_fixtures(fx, predictor, load_history(db_path)) if len(fx) else ([], [])
+    if not len(fx):
+        return {"model_version": version, "predicted": 0, "recorded_ids": [], "skipped": skipped, "predictions": [],
+                "freshness": None}
+    # results freshness guard: refuse (StaleResults) before any model or feature work if earlier results are missing
+    freshness = require_fresh_results(game_date, db_path)
+    predictor = TotalsPredictor(version)
+    preds, skipped2 = predict_fixtures(fx, predictor, load_history(db_path))
+    summary = {k: freshness[k] for k in ("prediction_date", "expected_games", "postponed_or_cancelled",
+                                         "latest_complete_date")}
     ids = []
     for p in preds:
+        p["freshness"] = summary
         if record:
             ids.append(record_totals_prediction(p, predictor, db_path, now))
             details = json.loads(read_sql("SELECT details_json FROM totals_predictions WHERE prediction_id=?",
@@ -311,7 +320,7 @@ def predict_day(game_date: str, version: str = DEFAULT_VERSION, db_path: Path | 
             p["market"] = market_evidence(p["fixture"]["game_id"], _iso(now or _now()),
                                           p["projection"]["pred_total"], predictor, db_path)
     return {"model_version": version, "predicted": len(preds), "recorded_ids": ids, "skipped": skipped + skipped2,
-            "predictions": preds}
+            "predictions": preds, "freshness": freshness}
 
 
 # ---------------------------------------------------------------- settlement

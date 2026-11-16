@@ -50,8 +50,17 @@ page = st.navigation(
               "Read-only odds: provider status, freshness, refresh / CSV import and today's fixtures with odds."),
             P("app_pages/odds_explorer.py", "Odds Explorer", ":material/table_chart:",
               "Odds by game, bookmaker and market with implied and no-vig probabilities and snapshot history."),
+            P("app_pages/totals_explorer.py", "NBA Totals Explorer", ":material/scoreboard:",
+              "Stored Over/Under (total points) markets by game, bookmaker and exact line, with best prices per "
+              "line, movement and freshness. Read-only; not betting advice."),
             P("app_pages/model_vs_market.py", "Model vs Market", ":material/compare_arrows:",
               "Saved model home-win probabilities beside bookmaker moneyline probabilities. Informational only."),
+            P("app_pages/model_vs_market_totals.py", "Model vs Market Totals", ":material/difference:",
+              "Stored projected game totals against decision-time bookmaker totals lines, by bookmaker and exact "
+              "line, with historical accuracy. Analytical only; not betting advice."),
+            P("app_pages/prediction_confidence.py", "Prediction Confidence", ":material/fact_check:",
+              "How much measured evidence supports each stored projection: exact-version evaluation, data "
+              "freshness, prospective record and stored market evidence. Not a probability or betting advice."),
             P("app_pages/market_intelligence.py", "Market Intelligence", ":material/insights:",
               "Time-aligned odds availability, model-market disagreements and today's games with prices."),
             P("app_pages/ev_explorer.py", "Expected Value Explorer", ":material/calculate:",

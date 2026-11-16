@@ -209,7 +209,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if not r["conflicts"] else 4
     if args.cmd == "predict-day":
         from nba_edge.totals import tracking
-        r = tracking.predict_day(args.date, args.version or tracking.DEFAULT_VERSION, record=not args.dry_run)
+        from nba_edge.totals.freshness import FreshnessCheckError, StaleResults
+        try:
+            r = tracking.predict_day(args.date, args.version or tracking.DEFAULT_VERSION, record=not args.dry_run)
+        except StaleResults as exc:
+            rep = exc.report
+            print(f"refused: {rep['missing_count']} regular-season result(s) before {rep['prediction_date']} are "
+                  f"missing; latest date with complete results: {rep['latest_complete_date'] or 'none'}")
+            for m in rep["missing"]:
+                print(f"  {m['game_date']}  {m['game_id']}  {m['matchup']}  ({m['reason']})")
+            print("Import the missing results, then try again. Nothing was predicted or recorded.")
+            return 3
+        except FreshnessCheckError as exc:
+            print(f"refused: {exc}. Nothing was predicted or recorded.")
+            return 3
         for p in r["predictions"]:
             f, x = p["fixture"], p["projection"]
             print(f"  {f['game_id']} {f['away_team']} @ {f['home_team']}: total {x['pred_total']:.1f} "
