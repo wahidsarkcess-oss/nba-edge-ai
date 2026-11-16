@@ -41,8 +41,64 @@ MATCHUP_EXTRA = ("exp_poss_l10", "exp_poss_season", "exp_total_l10", "exp_total_
 
 
 def totals_feature_columns(cfg: TotalsConfig) -> list[str]:
+    """Phase B feature set (feature version tf-1.0) - kept unchanged so saved versions stay reproducible."""
     side = [f"{s}_{c}" for s in ("home", "away") for c in TEAM_EXTRA]
     return model_feature_columns() + side + league_columns(cfg) + list(MATCHUP_EXTRA)
+
+
+# Phase C feature groups (tf-1.1). All are pre-game: windows are shifted one game and opponent adjustments use the
+# opponent's PRE-game ratings.
+TEAM_VENUE = ("venue_pts_season", "venue_opp_pts_season")          # season-to-date at this venue type
+TEAM_SCHED = ("sched_off_l10", "sched_def_l10", "sched_off_l20", "sched_def_l20")  # opponent-adjusted ratings
+MATCHUP_PHASE_C = ("exp_total_sched", "exp_margin_sched", "venue_naive_total", "venue_naive_margin")
+CORE_TEAM = ("off_rtg_l10", "def_rtg_l10", "pace_l10", "off_rtg_season", "def_rtg_season", "pace_season",
+             "pts_l10", "opp_pts_l10", "rest_days", "back_to_back", "games_last_7d", "elo_pre")
+
+
+def feature_set(name: str, cfg: TotalsConfig) -> list[str]:
+    """base  Phase B set (matchup features + totals extras)
+    full  base + home/away venue scoring splits + opponent-adjusted (schedule) ratings
+    core  compact set: league environment, pace x ratings, venue and schedule-adjusted summaries, rest, Elo"""
+    sides = ("home", "away")
+    venue_sched = [f"{s}_{c}" for s in sides for c in TEAM_VENUE + TEAM_SCHED]
+    if name == "base":
+        return totals_feature_columns(cfg)
+    if name == "full":
+        return totals_feature_columns(cfg) + venue_sched + list(MATCHUP_PHASE_C)
+    if name == "core":
+        core = [f"{s}_{c}" for s in sides for c in CORE_TEAM + TEAM_EXTRA]
+        return core + venue_sched + league_columns(cfg) + list(MATCHUP_EXTRA) + list(MATCHUP_PHASE_C) + \
+            ["elo_diff", "elo_home_prob", "rest_diff"]
+    raise ValueError(f"unknown feature set {name}")
+
+
+def venue_splits(tg: pd.DataFrame) -> pd.DataFrame:
+    """Season-to-date points scored / allowed in previous games at the same venue type (home or away)."""
+    d = add_game_context(tg)[["game_id", "team_id", "season", "game_date", "is_home", "pts", "opp_pts"]]
+    d = d.sort_values(["team_id", "season", "is_home", "game_date", "game_id"]).reset_index(drop=True)
+    g = d.groupby(["team_id", "season", "is_home"], sort=False)
+    d["venue_pts_season"] = g["pts"].transform(lambda s: s.shift(1).expanding().mean())
+    d["venue_opp_pts_season"] = g["opp_pts"].transform(lambda s: s.shift(1).expanding().mean())
+    return d[["game_id", "team_id", *TEAM_VENUE]]
+
+
+def schedule_adjusted(tg: pd.DataFrame, team_pregame: pd.DataFrame) -> pd.DataFrame:
+    """Opponent-adjusted ratings: in each past game, the team's offensive rating minus the opponent's PRE-game
+    defensive rating (last 10), and its defensive rating minus the opponent's pre-game offensive rating; averaged
+    over the previous 10 / 20 games (shifted, so the target game never contributes)."""
+    ctx = add_game_context(tg)[["game_id", "team_id", "opp_team_id", "game_date", "off_rtg", "def_rtg"]]
+    opp = team_pregame[["game_id", "team_id", "off_rtg_l10", "def_rtg_l10"]].rename(
+        columns={"team_id": "opp_team_id", "off_rtg_l10": "opp_pre_off", "def_rtg_l10": "opp_pre_def"})
+    d = ctx.merge(opp, on=["game_id", "opp_team_id"], how="left")
+    d["_adj_off"] = d["off_rtg"] - d["opp_pre_def"]
+    d["_adj_def"] = d["def_rtg"] - d["opp_pre_off"]
+    d["game_date"] = pd.to_datetime(d["game_date"])
+    d = d.sort_values(["team_id", "game_date", "game_id"]).reset_index(drop=True)
+    g = d.groupby("team_id", sort=False)
+    for w in (10, 20):
+        d[f"sched_off_l{w}"] = g["_adj_off"].transform(lambda s, w=w: s.shift(1).rolling(w, min_periods=3).mean())
+        d[f"sched_def_l{w}"] = g["_adj_def"].transform(lambda s, w=w: s.shift(1).rolling(w, min_periods=3).mean())
+    return d[["game_id", "team_id", *TEAM_SCHED]]
 
 
 # ---------------------------------------------------------------- team extras (shifted one game)
@@ -111,15 +167,19 @@ def league_environment(tg: pd.DataFrame, cfg: TotalsConfig) -> pd.DataFrame:
 def build_totals_frame(tg: pd.DataFrame, cfg: TotalsConfig | None = None,
                        elo_kwargs: dict | None = None) -> pd.DataFrame:
     """One row per game: ids, totals feature columns, targets (home_pts, away_pts, total, margin)."""
+    from nba_edge.ml.pregame import compute_team_pregame
     cfg = cfg or TotalsConfig()
-    cols = totals_feature_columns(cfg)
+    cols = list(dict.fromkeys(feature_set("full", cfg) + feature_set("core", cfg)))
     if tg.empty:
         return pd.DataFrame(columns=["game_id", "game_date", "season", "home_team", "away_team", *cols,
                                      "home_pts", "away_pts", "total", "margin"])
-    m, _ = build_matchups(tg, elo_kwargs=elo_kwargs)
-    ex = team_extras(tg)
+    tf = compute_team_pregame(tg, elo_kwargs)
+    m, _ = build_matchups(tg, team_feats=tf, elo_kwargs=elo_kwargs)
+    team_cols = TEAM_EXTRA + TEAM_VENUE + TEAM_SCHED
+    ex = team_extras(tg).merge(venue_splits(tg), on=["game_id", "team_id"], how="left") \
+        .merge(schedule_adjusted(tg, tf), on=["game_id", "team_id"], how="left")
     for side in ("home", "away"):
-        m = m.merge(ex.rename(columns={"team_id": f"{side}_team_id", **{c: f"{side}_{c}" for c in TEAM_EXTRA}}),
+        m = m.merge(ex.rename(columns={"team_id": f"{side}_team_id", **{c: f"{side}_{c}" for c in team_cols}}),
                     on=["game_id", f"{side}_team_id"], how="left")
     m = m.merge(league_environment(tg, cfg), on="game_id", how="left")
 
@@ -145,6 +205,16 @@ def build_totals_frame(tg: pd.DataFrame, cfg: TotalsConfig | None = None,
     m["rest_sum"] = m["home_rest_days"] + m["away_rest_days"]
     m["b2b_count"] = m["home_back_to_back"] + m["away_back_to_back"]
     m["min_games_played"] = np.minimum(m["home_games_played_season"], m["away_games_played_season"])
+    # Phase C: opponent-adjusted expected ratings (league ORtg + own adjusted offence + opponent adjusted defence)
+    h_exp = m["home_sched_off_l10"] + m["away_sched_def_l10"]
+    a_exp = m["away_sched_off_l10"] + m["home_sched_def_l10"]
+    m["exp_total_sched"] = m["exp_poss_l10"] * (2 * lg_ortg + h_exp + a_exp) / 100
+    m["exp_margin_sched"] = m["exp_poss_l10"] * (h_exp - a_exp) / 100
+    # home team's home-venue split vs away team's away-venue split
+    m["venue_naive_total"] = (m["home_venue_pts_season"] + m["home_venue_opp_pts_season"]
+                              + m["away_venue_pts_season"] + m["away_venue_opp_pts_season"]) / 2
+    m["venue_naive_margin"] = ((m["home_venue_pts_season"] - m["home_venue_opp_pts_season"])
+                               - (m["away_venue_pts_season"] - m["away_venue_opp_pts_season"])) / 2
     m["total"] = m["home_pts"] + m["away_pts"]
     m["margin"] = m["home_pts"] - m["away_pts"]
     keep = ["game_id", "game_date", "season", "home_team_id", "away_team_id", "home_team", "away_team", *cols,

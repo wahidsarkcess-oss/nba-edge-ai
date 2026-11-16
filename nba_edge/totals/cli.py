@@ -33,8 +33,43 @@ def main(argv: list[str] | None = None) -> int:
     tb.add_argument("--no-save", action="store_true")
     sh = sub.add_parser("show")
     sh.add_argument("version", nargs="?")
+    sub.add_parser("compare", help="Phase C: walk-forward comparison on selection folds; locks the selection")
+    ho = sub.add_parser("holdout", help="Phase C: score the locked selection once on the hold-out season")
+    ho.add_argument("study_dir")
     args = ap.parse_args(argv)
     cfg = TotalsConfig()
+
+    if args.cmd in ("compare", "holdout"):
+        from pathlib import Path
+
+        from nba_edge.totals import comparison as C
+        from nba_edge.totals.data import complete_seasons, eligible_games, load_final_fixtures, load_team_games
+        from nba_edge.totals.features import build_totals_frame
+        tg, _ = eligible_games(load_team_games(), load_final_fixtures())
+        seasons = complete_seasons(tg, cfg)
+        print(f"building features for {tg['game_id'].nunique():,} eligible games ...", flush=True)
+        frame = build_totals_frame(tg, cfg)
+        frame = frame[frame["season"].isin(seasons) & frame["total"].notna()].reset_index(drop=True)
+        if args.cmd == "compare":
+            out = C.study_dir()
+            res = C.run_selection(frame, seasons, cfg, out, progress=lambda m: print(m, flush=True))
+            print("\nWALK-FORWARD (selection folds " + ", ".join(C.SELECTION_SEASONS) + ")")
+            print(_fmt_table({**res["metrics"], "SELECTED": res["selected_metrics"]}))
+            for t, d in res["selection"]["choice"].items():
+                print(f"  {t}: best={d['best_by_pooled_mae']} -> selected {d['selected']} ({d['reason']})")
+            print(f"\nlocked: {out / 'selection.json'}")
+            return 0
+        res = C.evaluate_holdout(frame, seasons, cfg, Path(args.study_dir), progress=lambda m: print(m, flush=True))
+        print(f"\nHOLD-OUT {res['holdout_season']} (scored once) - {res['disclosure']}")
+        print(_fmt_table(res["metrics"]))
+        from nba_edge.totals import registry
+        sel = json.loads((Path(args.study_dir) / "selection.json").read_text(encoding="utf-8"))
+        version = registry.save_version(res["model_object"], {
+            "kind": "research_phase_c_locked", "study_dir": str(args.study_dir), "selection": sel["choice"],
+            "fit_seasons": [s for s in seasons if s < res["holdout_season"]], "holdout_metrics": res["metrics"],
+            "disclosure": res["disclosure"]}, {"holdout_predictions": res["predictions"]})
+        print(f"\nsaved locked research model: {models_dir() / version}")
+        return 0
 
     if args.cmd == "audit":
         from nba_edge.totals.data import complete_seasons, eligible_games, load_final_fixtures, load_team_games
