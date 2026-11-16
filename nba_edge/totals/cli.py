@@ -44,8 +44,53 @@ def main(argv: list[str] | None = None) -> int:
     pd_.add_argument("--dry-run", action="store_true")
     sub.add_parser("settle", help="Phase D: settle research predictions from verified final scores")
     sub.add_parser("report", help="Phase D: model-accuracy summary per model version")
+    ov = sub.add_parser("odds-validate", help="Phase E2: validate a manual totals odds CSV (read-only)")
+    ov.add_argument("--csv", required=True)
+    ov.add_argument("--report", help="where to write the validation report (default: <csv>.validation.json)")
+    oi = sub.add_parser("odds-import", help="Phase E2: import a validated totals odds CSV (writes; needs approval)")
+    oi.add_argument("--csv", required=True)
+    oi.add_argument("--report", help="validation report from odds-validate (default: <csv>.validation.json)")
+    oi.add_argument("--confirm", required=True, help="first 12 hex characters of the CSV's sha256")
     args = ap.parse_args(argv)
     cfg = TotalsConfig()
+
+    if args.cmd in ("odds-validate", "odds-import"):
+        from pathlib import Path
+
+        from nba_edge.totals import odds_csv
+        path = Path(args.csv)
+        data = path.read_bytes()
+        rpath = Path(args.report) if args.report else path.with_name(path.name + ".validation.json")
+        if args.cmd == "odds-validate":
+            rep = odds_csv.validate_csv(data, path.name)
+            print(f"file {path.name}  sha256 {rep['file_sha256']}  database {rep['database']}")
+            for e in rep["file_errors"]:
+                print(f"  FILE ERROR: {e}")
+            for r in rep["rows"]:
+                tag = "ACCEPT" if r["status"] == "accepted" else "REJECT"
+                desc = (f"{r.get('game_id') or '?':10s} {r['canonical_bookmaker'] or r['bookmaker']:<18s} "
+                        f"{r['selection']:<5s} {r['total_line']} @ {r['decimal_odds']}  {r['captured_at_utc']}")
+                print(f"  line {r['line']:>4d} {tag}  {desc}" + ("" if tag == "ACCEPT" else "  <- " + "; ".join(r["reasons"])))
+            s = rep["summary"]
+            print(f"\nsummary: {s['rows']} rows, {s['accepted']} accepted, {s['rejected']} rejected; "
+                  f"{s['valid_snapshots']}/{s['snapshots']} complete snapshots; {s['games']} game(s); "
+                  f"bookmakers {s['bookmakers']}")
+            if s["rejection_reasons"]:
+                print(f"rejections by reason: {s['rejection_reasons']}")
+            print(f"note: {rep['bookmaker_identity']}")
+            odds_csv.write_report(rep, rpath)
+            print(f"\nreport: {rpath}\n" + ("VALID - import possible after approval with: odds-import --csv "
+                                           f"{path} --confirm {rep['file_sha256'][:12]}" if rep["ok"]
+                                           else "NOT VALID - nothing can be imported until every row is accepted"))
+            return 0 if rep["ok"] else 1
+        try:
+            res = odds_csv.import_csv(data, path.name, rpath, args.confirm)
+        except (odds_csv.ImportRefused, RuntimeError) as exc:
+            print(f"import refused: {exc}")
+            return 3
+        print(json.dumps({k: res[k] for k in ("run_id", "refresh_id", "snapshots_inserted", "quotes_inserted",
+                                               "duplicates_skipped")}, indent=2))
+        return 0
 
     if args.cmd == "migrate":
         from nba_edge.totals import migration

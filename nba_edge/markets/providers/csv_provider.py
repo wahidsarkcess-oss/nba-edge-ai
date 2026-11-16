@@ -44,9 +44,12 @@ def to_utc_iso(value) -> str | None:
 
 
 class CsvOddsProvider(OddsProvider):
-    def __init__(self, data: bytes, source_name: str = "upload.csv"):
+    def __init__(self, data: bytes, source_name: str = "upload.csv", extra_columns: tuple[str, ...] = ()):
+        """``extra_columns``: additional provenance columns (e.g. source_url) kept verbatim in each stored row.
+        Empty by default, so existing imports produce exactly the same payloads as before."""
         self.data = data
         self.source_name = source_name
+        self.extra_columns = tuple(c.strip().lower() for c in extra_columns)
         self.row_errors: list[str] = []
         self.info = ProviderInfo(
             name="manual_csv", description=f"Manual CSV import ({source_name})", requires_credentials=False,
@@ -61,7 +64,7 @@ class CsvOddsProvider(OddsProvider):
         missing = [c for c in REQUIRED if c not in df.columns]
         if missing:
             raise ProviderError("CSV is missing required column(s): " + ", ".join(missing))
-        for c in TEMPLATE_COLUMNS:
+        for c in TEMPLATE_COLUMNS + self.extra_columns:
             if c not in df.columns:
                 df[c] = ""
         events: dict[tuple, ProviderEvent] = {}
@@ -104,7 +107,7 @@ class CsvOddsProvider(OddsProvider):
                                    away_team=r["away_team"].strip(), commence_time_utc=commence,
                                    raw_payload={"source_file": self.source_name, "source": r["source"], "rows": []})
                 events[key] = ev
-            ev.raw_payload["rows"].append({k: r[k] for k in TEMPLATE_COLUMNS})
+            ev.raw_payload["rows"].append({k: r[k] for k in TEMPLATE_COLUMNS + self.extra_columns})
             ev.quotes.append(RawQuote(market_key=market, market_name=r["market"].strip(), selection=sel,
                                       provider_selection=r["selection"].strip(), decimal_odds=r["decimal_odds"],
                                       line=line_val))
