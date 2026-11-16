@@ -38,6 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     ho.add_argument("study_dir")
     mg = sub.add_parser("migrate", help="Phase D: install totals tracking tables (dry run unless --apply)")
     mg.add_argument("--apply", action="store_true", help="apply the additive migration (requires approval)")
+    mg.add_argument("--unit", choices=("tracking", "comparisons"), default="tracking",
+                    help="tracking = Phase D tables (default); comparisons = Phase E4 market-comparison table")
     pd_ = sub.add_parser("predict-day", help="Phase D: record research predictions for a date's scheduled games")
     pd_.add_argument("--date", required=True)
     pd_.add_argument("--version", default=None)
@@ -51,6 +53,9 @@ def main(argv: list[str] | None = None) -> int:
     oi.add_argument("--csv", required=True)
     oi.add_argument("--report", help="validation report from odds-validate (default: <csv>.validation.json)")
     oi.add_argument("--confirm", required=True, help="first 12 hex characters of the CSV's sha256")
+    mc_ = sub.add_parser("market-compare", help="Phase E4: decision-time vs closing evidence (dry run unless --apply)")
+    mc_.add_argument("--apply", action="store_true", help="insert new immutable comparison rows (requires approval)")
+    sub.add_parser("market-report", help="Phase E4: market-comparison coverage report (read-only)")
     args = ap.parse_args(argv)
     cfg = TotalsConfig()
 
@@ -94,16 +99,38 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "migrate":
         from nba_edge.totals import migration
-        p = migration.plan()
+        unit = migration.UNITS[args.unit]
+        p = migration.plan(unit=unit)
         print(json.dumps(p, indent=2))
         if not args.apply:
             print("\ndry run only - nothing was changed. Re-run with --apply after approval.")
             return 0
-        if p["lock"]["held"] or p["name_conflicts"] or p["integrity"] != "ok":
-            print("refused: lock held, name conflict or integrity problem")
+        if p["lock"]["held"] or p["name_conflicts"] or p["integrity"] != "ok" or p["missing_prerequisites"]:
+            print("refused: lock held, name conflict, integrity problem or missing prerequisite schema")
             return 3
-        print(json.dumps(migration.apply(), indent=2))
+        print(json.dumps(migration.apply(unit=unit), indent=2))
         return 0
+    if args.cmd in ("market-compare", "market-report"):
+        from nba_edge.totals import market_comparison as MC
+        if args.cmd == "market-report":
+            print(json.dumps(MC.report(), indent=2, default=str))
+            return 0
+        try:
+            r = MC.generate(apply=args.apply)
+        except RuntimeError as exc:
+            print(f"refused: {exc}")
+            return 3
+        for b in r["predictions"]:
+            cat = b["category"] if b["state"] == "ready" else b["state"]
+            print(f"  prediction {b['prediction_id']} {b['game_id']}: {cat}"
+                  + (f" ({b['reason']})" if b["reason"] else ""))
+            for x in b["rows"]:
+                print(f"      {x['bookmaker']}: {x['status']}")
+        print(f"new {len(r['new'])} · unchanged {r['unchanged']} · conflicts {len(r['conflicts'])} · stored not "
+              f"reproduced {len(r['stored_not_reproduced'])} · inserted {r['inserted']}"
+              + ("" if r["applied"] else "  (dry run - nothing written; --apply after approval)"))
+        print(MC.NOTE)
+        return 0 if not r["conflicts"] else 4
     if args.cmd == "predict-day":
         from nba_edge.totals import tracking
         r = tracking.predict_day(args.date, args.version or tracking.DEFAULT_VERSION, record=not args.dry_run)
