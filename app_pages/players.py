@@ -9,6 +9,7 @@ from nba_edge.players.availability import STATUSES, fetch_espn_injuries, record_
 from nba_edge.players.ingest import fetch_player_season, player_coverage
 from nba_edge.players.stats import player_game_log, recent_form, season_summary
 from nba_edge.ui import data as D
+from nba_edge.config import view_only
 
 DB = D.db_key()
 PFP = D.player_fingerprint(DB)
@@ -41,8 +42,8 @@ def _espn():
 with st.container(horizontal=True, vertical_alignment="bottom"):
     seasons_all = D.seasons(DB) or [current_season_label()]
     st.selectbox("Download player game logs for season", seasons_all, key="pl_dl_season", width=220)
-    st.button("Download from NBA Stats", icon=":material/cloud_download:", on_click=_download, key="btn_pl_download")
-    st.button("Pull ESPN injury report", icon=":material/healing:", on_click=_espn, key="btn_espn")
+    st.button("Download from NBA Stats", icon=":material/cloud_download:", on_click=_download, key="btn_pl_download", disabled=view_only())
+    st.button("Pull ESPN injury report", icon=":material/healing:", on_click=_espn, key="btn_espn", disabled=view_only())
 if st.session_state.pl_msg:
     k, t = st.session_state.pl_msg
     (st.success if k == "success" else st.error)(t)
@@ -143,7 +144,7 @@ else:
             scope = c3.segmented_control("Applies to", ["This game date", "Until changed"], default="This game date",
                                          key="av_scope")
             reason = st.text_input("Reason / source note", key="av_reason", placeholder="e.g. official injury report")
-            if st.form_submit_button("Record status", icon=":material/save:", key="btn_record_status"):
+            if st.form_submit_button("Record status", icon=":material/save:", key="btn_record_status", disabled=view_only()):
                 record_status(names[pid], status, player_id=int(pid), team_id=int(team), reason=reason or None,
                               effective_date=str(gdate) if scope == "This game date" else None, source="manual")
                 st.success(f"Recorded {names[pid]}: {status}.")

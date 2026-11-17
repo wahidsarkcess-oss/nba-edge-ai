@@ -14,11 +14,18 @@ from pathlib import Path
 
 import pandas as pd
 
-from nba_edge.config import get_db_path
+from nba_edge.config import get_db_path, view_only
 from nba_edge.db.schema import DDL, SCHEMA_VERSION
 
 
 def _connect(path: Path) -> sqlite3.Connection:
+    if view_only():                       # read-only: any write raises; nothing is created or migrated
+        if not Path(path).exists():
+            raise FileNotFoundError(f"database not found (view-only mode never creates one): {path}")
+        conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
@@ -42,8 +49,11 @@ def get_connection(path: Path | None = None) -> Iterator[sqlite3.Connection]:
 
 
 def init_db(path: Path | None = None) -> Path:
-    """Create all tables if missing. Safe to call repeatedly."""
+    """Create all tables if missing and apply migrations. Safe to call repeatedly. In view-only mode it writes
+    nothing (the database is opened read-only everywhere)."""
     db_path = path or get_db_path()
+    if view_only():
+        return db_path
     with get_connection(db_path) as conn:
         conn.executescript(DDL)
         conn.execute(
@@ -53,6 +63,29 @@ def init_db(path: Path | None = None) -> Path:
         from nba_edge.db.migrations import run_migrations
         run_migrations(conn)
     return db_path
+
+
+def schema_status(path: Path | None = None) -> dict:
+    """Read-only check used at app start instead of migrating: does the database exist, is the schema initialised,
+    and does its schema version match this code? Never creates, alters or writes anything."""
+    db_path = Path(path or get_db_path())
+    out = {"path": str(db_path), "exists": db_path.exists(), "initialised": False, "schema_version": None,
+           "expected_version": SCHEMA_VERSION, "current": False}
+    if not out["exists"]:
+        return out
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+        try:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_meta'").fetchone():
+                row = conn.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
+                out["initialised"] = row is not None
+                out["schema_version"] = row[0] if row else None
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    out["current"] = out["initialised"] and str(out["schema_version"]) == str(SCHEMA_VERSION)
+    return out
 
 
 def read_sql(query: str, params: tuple | dict = (), path: Path | None = None) -> pd.DataFrame:

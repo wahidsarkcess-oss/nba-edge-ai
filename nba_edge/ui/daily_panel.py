@@ -12,6 +12,7 @@ import streamlit as st
 from nba_edge import collection
 from nba_edge import daily_orchestrator as orch
 from nba_edge.db import read_sql
+from nba_edge.config import view_only
 
 ACTIONS = {
     "prepare": ("Prepare today's data", ":material/download:", lambda: orch.prepare("ui")),
@@ -77,7 +78,7 @@ def render() -> None:
                 "disabled until it finishes.", icon=":material/hourglass_top:")
     with st.container(horizontal=True):
         for key, (label, icon, _) in ACTIONS.items():
-            st.button(label, icon=icon, key=f"btn_daily_{key}", on_click=_run, args=(key,), disabled=bool(lock),
+            st.button(label, icon=icon, key=f"btn_daily_{key}", on_click=_run, args=(key,), disabled=view_only() or (bool(lock)),
                       type="primary" if key == "run" else "secondary")
     st.caption("Order matters: odds are refreshed before predictions are generated, so every new prediction has "
                "decision-time odds. Predictions are only made for fixtures with fresh, complete odds and up-to-date "

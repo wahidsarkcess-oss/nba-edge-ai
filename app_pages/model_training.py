@@ -7,6 +7,7 @@ from nba_edge.ml.lineup import lineup_coverage
 from nba_edge.ml.training import InsufficientDataError, train_models, train_production
 from nba_edge.ml.tuning import latest_selected_params, list_tuning_runs, load_tuning, tune
 from nba_edge.ui import data as D
+from nba_edge.config import view_only
 
 DB = D.db_key()
 FP = D.fingerprint(DB)
@@ -56,7 +57,7 @@ with st.container(border=True):
     use_tuned = t2.toggle("Use latest adopted tuned parameters", key="cfg_tuned", disabled=not tuned,
                           help=("Adopted: " + ", ".join(tuned)) if tuned else "No tuned parameters adopted yet.")
     submitted = st.button("Train new model version", type="primary", icon=":material/model_training:",
-                          disabled=not a["ready"], key="btn_train")
+                          disabled=view_only() or (not a["ready"]), key="btn_train")
 
 if submitted:
     cfg = TrainingConfig(test_season=test_season, validation_season=val_season, n_estimators=n_est,
@@ -100,7 +101,7 @@ with st.container(horizontal=True, vertical_alignment="bottom"):
     tmodels = st.multiselect("Models", list(CLASSIFIERS), default=list(CLASSIFIERS), key="tune_models",
                              format_func=MODEL_LABELS.get, disabled=not a["ready"])
     tune_lineup = st.toggle("With lineup features", key="tune_lineup", disabled=not cov["ready"])
-    run_tune = st.button("Run tuning", icon=":material/tune:", key="btn_tune", disabled=not a["ready"] or not tmodels)
+    run_tune = st.button("Run tuning", icon=":material/tune:", key="btn_tune", disabled=view_only() or (not a["ready"] or not tmodels))
 st.caption("Tuning all four models with 8 trials takes several minutes on the full dataset "
            "(CLI: `python -m nba_edge.ml.cli tune`).")
 if run_tune:
@@ -158,7 +159,7 @@ else:
         st.selectbox("Version", [v["version"] for v in versions], key="reg_pick", width=320,
                      format_func=lambda v: f"{v} ({registry.version_kind(v)})")
         st.button("Set as active model", icon=":material/published_with_changes:", on_click=_activate,
-                  key="btn_activate")
+                  key="btn_activate", disabled=view_only())
     dep, dep_kind = registry.deployment_version()
     st.caption(f"Active research: **{registry.active_version('research')}** · active production: "
                f"**{registry.active_version('production')}** · live predictions use **{dep}** ({dep_kind}). "

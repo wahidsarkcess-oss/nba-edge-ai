@@ -8,6 +8,7 @@ from nba_edge.ml.lineup import lineup_coverage
 from nba_edge.ml.training import InsufficientDataError
 from nba_edge.ml.tuning import latest_selected_params
 from nba_edge.ui import data as D
+from nba_edge.config import view_only
 
 LABELS = {**MODEL_LABELS, "baseline_home_rate": "Baseline · home win rate", "baseline_elo": "Baseline · Elo",
           "baseline_historical_average": "Baseline · historical average",
@@ -22,14 +23,18 @@ st.caption("Rolling-origin (expanding window) backtests: for each test season, m
 with st.container(border=True):
     max_folds = max(len(a.get("complete_seasons", [])) - 2, 1)
     with st.container(horizontal=True, vertical_alignment="bottom"):
-        folds = st.slider("Most recent folds to run", 1, max_folds, min(4, max_folds), key="bt_folds",
-                          disabled=not a["ready"], width=360)
+        if max_folds > 1:
+            folds = st.slider("Most recent folds to run", 1, max_folds, min(4, max_folds), key="bt_folds",
+                              disabled=not a["ready"], width=360)
+        else:                                    # a slider needs min < max; with too little history only 1 fold
+            folds = 1
+            st.caption("Folds to run: 1 (not enough complete seasons for more).")
         trees = st.select_slider("Trees / rounds", [100, 200, 300], value=200, key="bt_trees",
                                  disabled=not a["ready"])
         bt_lineup = st.toggle("Lineup features", key="bt_lineup", disabled=not lineup_coverage()["ready"])
         bt_tuned = st.toggle("Tuned parameters", key="bt_tuned", disabled=not latest_selected_params())
         run = st.button("Run backtest", type="primary", icon=":material/history:", key="btn_backtest",
-                        disabled=not a["ready"])
+                        disabled=view_only() or (not a["ready"]))
     st.caption("Each fold re-runs the full training protocol (≈1 minute per fold on this dataset).")
     if not a["ready"]:
         st.error("  \n".join(a["blocking"]), title="Backtesting is blocked by the data audit", icon=":material/block:")

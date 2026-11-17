@@ -15,6 +15,13 @@ streamlit run streamlit_app.py
 
 Open http://localhost:8501. Run tests with `python -m pytest`.
 
+The app no longer creates or migrates the database when it starts. On a new machine (or after an update that
+changes the schema), run `python -m nba_edge.db init` once; `python -m nba_edge.db status` is a read-only check. The
+daily pipeline, imports and the tracker still apply the schema themselves when they write.
+
+**View-only mode** (phone, shared screen): set `NBA_EDGE_VIEW_ONLY=1` before starting the app. Every database
+connection then opens read-only, nothing is created or migrated, and every action button and upload is disabled.
+
 ## Getting data
 
 In **Data Center**, either:

@@ -6,11 +6,25 @@
 import streamlit as st
 
 from nba_edge import __version__
-from nba_edge.db import init_db
+from nba_edge.config import view_only
+from nba_edge.db import schema_status
 
 st.set_page_config(page_title="NBA EDGE AI", page_icon=":material/sports_basketball:", layout="wide")
 
-init_db()
+# The app never creates or migrates the database at start-up (writers - the pipeline, imports, the tracker - apply
+# the schema themselves; first-time setup is `python -m nba_edge.db init`). This check is read-only.
+_db = schema_status()
+if not _db["initialised"]:
+    st.error(f"The database at `{_db['path']}` is not set up yet. Run `python -m nba_edge.db init` once (or run the "
+             "daily pipeline), then reload this page.", icon=":material/database:")
+    st.stop()
+if not _db["current"]:
+    st.warning(f"The database schema (version {_db['schema_version']}) is older than this app expects "
+               f"({_db['expected_version']}). Run `python -m nba_edge.db init` to apply the update.",
+               icon=":material/update:")
+if view_only():
+    st.info("View-only mode: the database is opened read-only and every action is disabled.",
+            icon=":material/visibility:")
 
 
 def P(path, title, icon, help, **kw):

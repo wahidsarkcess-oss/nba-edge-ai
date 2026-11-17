@@ -10,6 +10,7 @@ import streamlit as st
 from nba_edge import evidence_monitor as M
 from nba_edge.db import read_sql
 from nba_edge.markets import evidence as E
+from nba_edge.config import view_only
 
 GREEN, BLUE, AMBER, RED = "#1A9E77", "#4F86D9", "#C0820F", "#E5485F"
 MODEL_C, BOOK_C = "#2F8FE6", "#C4741F"
@@ -51,7 +52,7 @@ with head:
                "guaranteed profit.")
 with btn:
     if st.button("Refresh", icon=":material/refresh:", key="me_refresh", width="stretch",
-                 help="Re-read the database (no API calls). Data also refreshes automatically when records change."):
+                 help="Re-read the database (no API calls). Data also refreshes automatically when records change.", disabled=view_only()):
         st.cache_data.clear()
 
 data = load(_db_token())

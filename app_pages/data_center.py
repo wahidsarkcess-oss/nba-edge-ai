@@ -1,6 +1,6 @@
 import streamlit as st
 
-from nba_edge.config import RAW_DIR, get_db_path
+from nba_edge.config import RAW_DIR, get_db_path, view_only
 from nba_edge.db import reset_db
 from nba_edge.features import build_feature_store
 from nba_edge.ingestion import import_csv_bytes, import_directory
@@ -105,15 +105,15 @@ with left:
         st.caption("Team game-log format (one row per team per game), e.g. NBA Stats / nba_api exports. "
                    f"Required columns: {', '.join(c.upper() for c in REQUIRED_COLUMNS)}.")
         st.file_uploader("CSV files", type=["csv"], accept_multiple_files=True,
-                         key=f"uploader_{st.session_state.dc_uploader_nonce}")
+                         key=f"uploader_{st.session_state.dc_uploader_nonce}", disabled=view_only())
         st.toggle("Force re-import of files already imported", key="force_reimport",
                   help="Row-level duplicate detection still applies; stored rows are never overwritten.")
         with st.container(horizontal=True):
             st.button("Import uploaded files", icon=":material/upload:", type="primary",
-                      on_click=do_upload_import, key="btn_upload")
+                      on_click=do_upload_import, key="btn_upload", disabled=view_only())
             n_raw = len(list(RAW_DIR.glob("*.csv")))
             st.button(f"Import data/raw folder ({n_raw})", icon=":material/folder_open:",
-                      on_click=do_folder_import, key="btn_folder", disabled=n_raw == 0)
+                      on_click=do_folder_import, key="btn_folder", disabled=view_only() or (n_raw == 0))
 
 with right:
     with st.container(border=True, height="stretch"):
@@ -123,7 +123,7 @@ with right:
         st.selectbox("Season", available_seasons(), key="api_season")
         st.segmented_control("Season type", SEASON_TYPES, default="Regular Season", key="api_type")
         st.button("Download and import", icon=":material/cloud_download:", type="primary",
-                  on_click=do_api_import, key="btn_api")
+                  on_click=do_api_import, key="btn_api", disabled=view_only())
 
 st.subheader("Import history", divider="gray")
 hist = D.import_history(DB)
@@ -184,7 +184,7 @@ with m1:
         st.markdown("**Rebuild feature store**")
         st.caption("Recomputes every pre-game feature from stored games. Runs automatically after imports.")
         st.button("Rebuild features", icon=":material/autorenew:", on_click=do_rebuild, key="btn_rebuild",
-                  disabled=s["team_rows"] == 0)
+                  disabled=view_only() or (s["team_rows"] == 0))
 with m2:
     with st.container(border=True, height="stretch"):
         st.markdown("**Reset database**")
@@ -193,4 +193,4 @@ with m2:
         with st.container(horizontal=True, vertical_alignment="bottom"):
             confirm = st.text_input("Confirmation", key="reset_confirm", placeholder="RESET")
             st.button("Reset database", icon=":material/delete_forever:", on_click=do_reset, key="btn_reset",
-                      disabled=confirm != "RESET")
+                      disabled=view_only() or (confirm != "RESET"))

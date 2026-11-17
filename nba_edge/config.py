@@ -25,6 +25,15 @@ def get_db_path() -> Path:
     return Path(override) if override else DEFAULT_DB_PATH
 
 
+VIEW_ONLY_ENV = "NBA_EDGE_VIEW_ONLY"
+
+
+def view_only() -> bool:
+    """View-only mode (``NBA_EDGE_VIEW_ONLY`` = 1 / true / yes / on), e.g. for a phone or a shared screen: every
+    database connection opens READ-ONLY, ``init_db`` writes nothing and every action button / upload is disabled."""
+    return os.environ.get(VIEW_ONLY_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
 # Rolling windows (in games) used by feature engineering.
 ROLLING_WINDOWS: tuple[int, ...] = (5, 10)
 

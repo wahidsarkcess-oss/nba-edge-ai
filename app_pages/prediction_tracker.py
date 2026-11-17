@@ -3,6 +3,7 @@ import streamlit as st
 
 from nba_edge.tracker import load_predictions, settle
 from nba_edge.ui import data as D
+from nba_edge.config import view_only
 
 st.caption("Every prediction ever made, in order. Rows are immutable - a repeated prediction adds a new row and "
            "never overwrites an earlier one. Outcome columns are filled once the final score is available "
@@ -16,7 +17,7 @@ def _settle():
     D.clear_caches()
 
 
-st.button("Settle finished games", icon=":material/done_all:", on_click=_settle, key="btn_settle")
+st.button("Settle finished games", icon=":material/done_all:", on_click=_settle, key="btn_settle", disabled=view_only())
 if st.session_state.tr_msg:
     st.info(st.session_state.tr_msg, icon=":material/info:")
 

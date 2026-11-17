@@ -9,6 +9,7 @@ from nba_edge.ml import registry
 from nba_edge.players.availability import fetch_espn_injuries, injury_freshness
 from nba_edge.tracker import load_predictions
 from nba_edge.ui import data as D
+from nba_edge.config import view_only
 
 DB = D.db_key()
 st.session_state.setdefault("dg_msg", [])
@@ -56,9 +57,9 @@ def _refresh_injuries():
 
 with st.container(horizontal=True, vertical_alignment="bottom"):
     day = st.date_input("Date", value=date.today(), key="dg_date", width=180)
-    st.button("Refresh schedule", icon=":material/sync:", on_click=_refresh_schedule, key="btn_refresh_schedule")
-    st.button("Refresh live scores", icon=":material/live_tv:", on_click=_refresh_live, key="btn_refresh_live")
-    st.button("Refresh injury report", icon=":material/healing:", on_click=_refresh_injuries, key="btn_refresh_injuries")
+    st.button("Refresh schedule", icon=":material/sync:", on_click=_refresh_schedule, key="btn_refresh_schedule", disabled=view_only())
+    st.button("Refresh live scores", icon=":material/live_tv:", on_click=_refresh_live, key="btn_refresh_live", disabled=view_only())
+    st.button("Refresh injury report", icon=":material/healing:", on_click=_refresh_injuries, key="btn_refresh_injuries", disabled=view_only())
 
 for kind, text in st.session_state.dg_msg:
     (st.success if kind == "success" else st.error)(text)
@@ -117,7 +118,7 @@ def _predict_all():
 
 st.button(f"Predict {len(todo)} scheduled game(s) and save to tracker", type="primary",
           icon=":material/online_prediction:", on_click=_predict_all, key="btn_predict_day",
-          disabled=not version or not todo)
+          disabled=view_only() or (not version or not todo))
 if done_ids:
     st.caption(f"{len(done_ids)} fixture(s) on this date already have a prediction from {version}; they are not "
                "predicted again.")

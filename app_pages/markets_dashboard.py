@@ -7,6 +7,7 @@ from nba_edge.markets.ingest import RateLimited, import_csv, load_quotes, open_i
 from nba_edge.markets.markets import label
 from nba_edge.markets.providers import PROVIDERS
 from nba_edge.ui import data as D
+from nba_edge.config import view_only
 
 st.caption("Read-only betting-market data. NBA EDGE AI never places bets and has no betting-account access. "
            "Odds are stored as immutable, timestamped (UTC) snapshots traceable to their source.")
@@ -29,7 +30,7 @@ def _refresh():
 with st.container(horizontal=True, vertical_alignment="bottom"):
     st.selectbox("Provider", list(PROVIDERS), key="mk_provider", width=200,
                  format_func=lambda k: PROVIDERS[k].info.description)
-    st.button("Refresh odds", icon=":material/sync:", type="primary", on_click=_refresh, key="btn_odds_refresh")
+    st.button("Refresh odds", icon=":material/sync:", type="primary", on_click=_refresh, key="btn_odds_refresh", disabled=view_only())
 if st.session_state.mk_msg:
     kind, text = st.session_state.mk_msg
     (st.success if kind == "success" else st.error)(text)
@@ -37,8 +38,8 @@ if st.session_state.mk_msg:
 with st.expander("Manual CSV import", icon=":material/upload_file:"):
     st.caption("Use docs/odds_import_template.csv. One row per selection; timestamps must be UTC "
                "(e.g. 2026-11-15T00:30:00Z). Rows with invalid odds are rejected and reported.")
-    up = st.file_uploader("Odds CSV", type=["csv"], key="mk_csv")
-    if st.button("Import CSV", icon=":material/upload:", key="btn_odds_csv", disabled=up is None):
+    up = st.file_uploader("Odds CSV", type=["csv"], key="mk_csv", disabled=view_only())
+    if st.button("Import CSV", icon=":material/upload:", key="btn_odds_csv", disabled=view_only() or (up is None)):
         r = import_csv(up.getvalue(), up.name)
         (st.success if r["status"] == "success" else st.error)(
             f"{r['status']}: {r['snapshots_inserted']} snapshots, {r['quotes_inserted']} quotes, "

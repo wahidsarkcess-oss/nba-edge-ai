@@ -10,6 +10,7 @@ from nba_edge.ml.config import MODEL_LABELS
 from nba_edge.ml.predict import NoModelError, predict_matchup
 from nba_edge.tracker import record_prediction
 from nba_edge.ui import data as D
+from nba_edge.config import view_only
 
 DB = D.db_key()
 version, kind = registry.deployment_version()
@@ -38,7 +39,7 @@ with st.container(horizontal=True, vertical_alignment="bottom"):
     away = st.selectbox("Away team", [t for t in labels if t != home], format_func=labels.get, key="pred_away")
     gdate = st.date_input("Game date", value=max(date.today(), last_date + timedelta(days=1)),
                           min_value=last_date + timedelta(days=1), key="pred_date")
-    go = st.button("Predict", type="primary", icon=":material/online_prediction:", key="btn_predict")
+    go = st.button("Predict", type="primary", icon=":material/online_prediction:", key="btn_predict", disabled=view_only())
 
 if go:
     try:
@@ -146,7 +147,7 @@ elif r:
         st.session_state.pred_saved = pid
 
     st.button("Save to prediction tracker", icon=":material/bookmark_add:", on_click=_save, key="btn_save_pred",
-              disabled=bool(st.session_state.get("pred_saved")))
+              disabled=view_only() or (bool(st.session_state.get("pred_saved"))))
     if st.session_state.get("pred_saved"):
         st.success(f"Saved as prediction #{st.session_state.pred_saved}.", icon=":material/bookmark_added:")
 

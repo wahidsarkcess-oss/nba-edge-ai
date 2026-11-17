@@ -3,6 +3,7 @@ import streamlit as st
 
 from nba_edge.db import read_sql
 from nba_edge.markets.ingest import confirm_mapping, open_issues
+from nba_edge.config import view_only
 
 st.caption("Provider events that could not be matched to exactly one NBA fixture with the same home and away teams. "
            "Their odds are stored but not attached to any game until a mapping is confirmed here. Home and away are "
@@ -41,7 +42,7 @@ else:
             away = c2.text_input("Confirm away team (tricode)", key="mr_away", placeholder=f["away_team"])
             gdate = c3.text_input("Confirm game date (YYYY-MM-DD, US ET)", key="mr_date", placeholder=f["game_date"])
             note = st.text_input("Note / evidence", key="mr_note")
-            if st.form_submit_button("Confirm mapping", icon=":material/link:", key="btn_confirm_mapping"):
+            if st.form_submit_button("Confirm mapping", icon=":material/link:", key="btn_confirm_mapping", disabled=view_only()):
                 try:
                     confirm_mapping(provider, ext, gid, home.strip().upper(), away.strip().upper(), gdate.strip(),
                                     note or None)
