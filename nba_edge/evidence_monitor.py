@@ -38,7 +38,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from nba_edge.config import PROJECT_ROOT
+from nba_edge.config import PROJECT_ROOT, get_db_path
 from nba_edge.db import get_connection, init_db, read_sql
 
 METHOD_VERSION = "ea-1.0"
@@ -416,14 +416,15 @@ def scheduler_health(log_dir: Path | None = None, now=None, task_info: dict | No
                             f"No scheduler log for {now:%Y-%m-%d} (UTC) although the scheduler is configured.",
                             details={"log_dir": str(log_dir)}))
     # pipeline runs left 'running' beyond the lock lifetime (crashed job)
-    from nba_edge.daily_orchestrator import lock_ttl_minutes
-    pr = read_sql("SELECT run_id, job, started_at_utc FROM pipeline_runs WHERE status='running'", path=db_path)
-    for r in pr.itertuples():
-        st = _ts(r.started_at_utc)
-        if st is not None and now - st > pd.Timedelta(minutes=lock_ttl_minutes()):
-            alerts.append(Alert(f"pipeline_stuck:{r.run_id}", WARNING, "pipeline_stuck",
-                                f"Pipeline run #{r.run_id} ({r.job}) has been 'running' since {r.started_at_utc}.",
-                                subject=r.job))
+    if db_path is not None:
+        from nba_edge.daily_orchestrator import lock_ttl_minutes
+        pr = read_sql("SELECT run_id, job, started_at_utc FROM pipeline_runs WHERE status='running'", path=db_path)
+        for r in pr.itertuples():
+            st = _ts(r.started_at_utc)
+            if st is not None and now - st > pd.Timedelta(minutes=lock_ttl_minutes()):
+                alerts.append(Alert(f"pipeline_stuck:{r.run_id}", WARNING, "pipeline_stuck",
+                                    f"Pipeline run #{r.run_id} ({r.job}) has been 'running' since {r.started_at_utc}.",
+                                    subject=r.job))
     return pd.DataFrame(rows), alerts
 
 
@@ -585,6 +586,7 @@ def detect(db_path: Path | None = None, now=None, ev: dict | None = None, log_di
            pre_alerts: list[Alert] | None = None) -> tuple[list[Alert], pd.DataFrame]:
     """All current alerts (nothing is written). Returns (alerts, scheduler table)."""
     from nba_edge.markets import evidence as E
+    db_path = db_path or get_db_path()
     now = _ts(now or _now())
     ev = ev or E.build_evidence(db_path, now=now)
     alerts = list(pre_alerts or [])
