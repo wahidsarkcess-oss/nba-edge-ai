@@ -33,6 +33,7 @@ from nba_edge.config import get_db_path
 from nba_edge.db import get_connection
 from nba_edge.markets import config as mcfg
 from nba_edge.totals import comparison_schema
+from nba_edge.totals import market_config as mc
 from nba_edge.totals import markets as M
 from nba_edge.totals.data import connect_readonly, read_sql_ro
 from nba_edge.totals.locks import pipeline_lock
@@ -160,7 +161,7 @@ def build_comparisons(pred: dict, db_path: Path | None = None, now=None) -> dict
                "status": "complete" if d and c else ("decision_only" if d else "closing_only"),
                "prediction_created_at_utc": created, "tipoff_utc": _iso(tip),
                "decision_max_age_minutes": int((recorded or {}).get("decision_max_age_minutes")
-                                               or mcfg.decision_max_age_minutes()),
+                                               or mc.decision_max_age_minutes()),
                "closing_max_gap_minutes": mcfg.closing_max_gap_minutes(), "pred_total": float(pred["pred_total"]),
                **_side("decision", d, prov), **_side("closing", c, prov)}
         mp = d["model_probabilities"] if d else {}

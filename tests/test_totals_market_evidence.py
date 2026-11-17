@@ -55,17 +55,19 @@ def _fixture(db, gid, tip, home, away, status="scheduled"):
                       away[1], status, _iso(tip)))
 
 
-def _snap(db, game, book, quotes, captured, *, observed=()):
-    """One synthetic snapshot as ingestion stores it. ``quotes`` = [(selection, line, decimal_odds), ...]."""
+def _snap(db, game, book, quotes, captured, *, observed=(), stored=None):
+    """One synthetic snapshot as ingestion stores it. ``quotes`` = [(selection, line, decimal_odds), ...];
+    ``stored`` = when it was imported (default: at capture)."""
     _N["n"] += 1
+    stored = stored or captured
     with get_connection(db) as conn:
         rid = conn.execute("INSERT INTO odds_refresh_log(provider, started_at_utc, status) VALUES "
-                           "('synthetic', ?, 'success')", (_iso(captured),)).lastrowid
+                           "('synthetic', ?, 'success')", (_iso(stored),)).lastrowid
         sid = conn.execute("""INSERT INTO odds_snapshots(refresh_id, provider, bookmaker, external_event_id, game_id,
                               captured_at_utc, commence_time_utc, pre_tipoff, raw_payload, payload_hash, import_status,
                               created_at_utc) VALUES (?, 'synthetic', ?, ?, ?, ?, ?, 1, '{}', ?, 'mapped', ?)""",
                            (rid, book, f"ev-{game}", game, _iso(captured), _iso(TIP), f"h{_N['n']}",
-                            _iso(captured))).lastrowid
+                            _iso(stored))).lastrowid
         for sel, line, odds in quotes:
             conn.execute("""INSERT INTO market_quotes(snapshot_id, game_id, bookmaker, market_key, market_name,
                             selection, line, decimal_odds, implied_probability, captured_at_utc, source_event_id)
@@ -94,9 +96,11 @@ def _entry(book="Test Book A", minutes_before=10, created=PRED_AT, **over):
     return {**e, **over}
 
 
-def _ref(db, game, entry, *, snapshot_game="same", mapped_to=None):
-    """Store a bare synthetic snapshot row for ``entry`` and point the entry at it. ``snapshot_game`` = the snapshot's
-    own game_id ("same" = ``game``; None = unmapped); ``mapped_to`` adds a confirmed event mapping."""
+def _ref(db, game, entry, *, snapshot_game="same", mapped_to=None, stored=None, quotes="match"):
+    """Store a synthetic snapshot row (with its own Over/Under quotes) for ``entry`` and point the entry at it.
+    ``snapshot_game`` = the snapshot's own game_id ("same" = ``game``; None = unmapped); ``mapped_to`` adds a confirmed
+    event mapping; ``stored`` = when the snapshot was stored (default: at capture); ``quotes`` = "match" (the entry's
+    line and prices), "none", or a list of (selection, line, odds)."""
     _N["n"] += 1
     sg = game if snapshot_game == "same" else snapshot_game
     with get_connection(db) as conn:
@@ -104,7 +108,16 @@ def _ref(db, game, entry, *, snapshot_game="same", mapped_to=None):
                               captured_at_utc, commence_time_utc, pre_tipoff, raw_payload, payload_hash, import_status,
                               created_at_utc) VALUES ('synthetic', ?, ?, ?, ?, ?, 1, '{}', ?, ?, ?)""",
                            (entry["source_bookmaker"], f"ref-{_N['n']}", sg, entry["captured_at_utc"], _iso(TIP),
-                            f"ref{_N['n']}", "mapped" if sg else "unmapped", entry["captured_at_utc"])).lastrowid
+                            f"ref{_N['n']}", "mapped" if sg else "unmapped",
+                            stored or entry["captured_at_utc"])).lastrowid
+        rows = ([("over", entry["line"], entry["over_odds"]), ("under", entry["line"], entry["under_odds"])]
+                if quotes == "match" else [] if quotes == "none" else quotes)
+        for sel, line, odds in rows:
+            conn.execute("""INSERT INTO market_quotes(snapshot_id, game_id, bookmaker, market_key, market_name,
+                            selection, line, decimal_odds, implied_probability, captured_at_utc, source_event_id)
+                            VALUES (?, ?, ?, 'total', 'totals', ?, ?, ?, ?, ?, ?)""",
+                         (sid, sg, entry["source_bookmaker"], sel, line, odds, 1 / odds, entry["captured_at_utc"],
+                          f"ref-{_N['n']}"))
         if mapped_to:
             conn.execute("""INSERT INTO market_event_mappings(provider, external_event_id, game_id, confirmed_home_team,
                             confirmed_away_team, confirmed_game_date, confirmed_at_utc) VALUES
@@ -148,7 +161,7 @@ def _totals_pred(db, total, *, game="G1", at=PRED_AT, teams=(1, 2), market=None)
 
 def test_valid_stored_evidence():
     chk = M.validate_stored_evidence(_evidence(_entry(), _entry("Test Book B", 30, line=222.5, snapshot_id=8)),
-                                     _iso(PRED_AT))
+                                     _iso(PRED_AT), database_checks=False)
     assert chk["status"] == M.EVIDENCE_VALID and [e["age_min"] for e in chk["valid"]] == [10.0, 30.0]
     assert [e["line"] for e in chk["valid"]] == [221.5, 222.5] and chk["rejected"] == []
 
@@ -170,41 +183,42 @@ def test_valid_stored_evidence():
     ({"under_odds": None}, "invalid price"),
 ])
 def test_invalid_stored_entries_are_rejected(kw, reason):
-    chk = M.validate_stored_evidence(_evidence(_entry(**kw)), _iso(PRED_AT))
+    chk = M.validate_stored_evidence(_evidence(_entry(**kw)), _iso(PRED_AT), database_checks=False)
     assert chk["status"] == M.EVIDENCE_REJECTED and chk["valid"] == []
     assert chk["rejected"][0]["reason"] == reason
 
 
 def test_stored_max_age_is_configurable(monkeypatch):
     monkeypatch.setenv("NBA_EDGE_DECISION_MAX_AGE_MINUTES", "20")
-    chk = M.validate_stored_evidence(_evidence(_entry(minutes_before=30)), _iso(PRED_AT))
+    chk = M.validate_stored_evidence(_evidence(_entry(minutes_before=30)), _iso(PRED_AT), database_checks=False)
     assert chk["rejected"][0]["reason"].startswith("stale: observed 30 min")
 
 
 def test_observation_at_or_after_tipoff_is_rejected():
     late_pred = TIP + timedelta(minutes=5)
     chk = M.validate_stored_evidence(_evidence(_entry(created=late_pred, minutes_before=2), created=late_pred),
-                                     _iso(late_pred), _iso(TIP))
+                                     _iso(late_pred), _iso(TIP), database_checks=False)
     assert chk["rejected"][0]["reason"] == "observed at or after tipoff"
 
 
 def test_evidence_timestamp_must_match_the_prediction():
     ev = _evidence(_entry(), created=PRED_AT - timedelta(minutes=1))
-    chk = M.validate_stored_evidence(ev, _iso(PRED_AT))
+    chk = M.validate_stored_evidence(ev, _iso(PRED_AT), database_checks=False)
     assert chk["status"] == M.EVIDENCE_REJECTED
     assert chk["rejected"][0]["reason"] == "evidence timestamp differs from the prediction time"
 
 
 def test_duplicate_bookmaker_entries_count_once():
-    chk = M.validate_stored_evidence(_evidence(_entry(), _entry(minutes_before=5)), _iso(PRED_AT))
+    chk = M.validate_stored_evidence(_evidence(_entry(), _entry(minutes_before=5)), _iso(PRED_AT),
+                                     database_checks=False)
     assert len(chk["valid"]) == 1 and chk["rejected"] == [{"bookmaker": _entry()["bookmaker"],
-                                                           "reason": "duplicate bookmaker entry"}]
+                                                           "reason": "duplicate bookmaker entry", "snapshot_id": 7}]
 
 
 @pytest.mark.parametrize("market,status", [(None, M.EVIDENCE_NOT_RECORDED), ("x", M.EVIDENCE_NOT_RECORDED),
                                            (_evidence(), M.EVIDENCE_NONE)])
 def test_missing_or_empty_evidence(market, status):
-    assert M.validate_stored_evidence(market, _iso(PRED_AT))["status"] == status
+    assert M.validate_stored_evidence(market, _iso(PRED_AT), database_checks=False)["status"] == status
 
 
 # ---------------------------------------------------------------- attachment at prediction time (end to end)
@@ -224,7 +238,7 @@ def test_evidence_attached_at_prediction_time_pairs_exact_lines_and_matches_the_
     assert b["provider"] == "synthetic" and b["source_bookmaker"] == "Test Book A" and b["provenance"]["external_event_id"] == "ev-G1"
     reasons = sorted(r["reason"] for r in ev["rejected_snapshots"])
     assert reasons == ["incomplete over/under pair", "mismatched lines"]
-    assert M.validate_stored_evidence(ev, _iso(PRED_AT))["status"] == M.EVIDENCE_VALID
+    assert M.validate_stored_evidence(ev, _iso(PRED_AT), database_checks=False)["status"] == M.EVIDENCE_VALID
 
     pid = _totals_pred(edb, 226.0, market=ev)
     out = MM.compare(edb, now=PRED_AT + timedelta(minutes=30))
@@ -233,7 +247,7 @@ def test_evidence_attached_at_prediction_time_pairs_exact_lines_and_matches_the_
     assert c["model_edge"].tolist() == [4.5] and c["evidence_basis"].tolist() == [MM.STORED]
     assert c["age_at_prediction_min"].tolist() == [10.0]
     cov = out["coverage"].iloc[0]
-    assert cov["status"] == MM.WITH_MARKET and cov["rejected_quotes"] == 2 and cov["valid_bookmakers"] == 1
+    assert cov["status"] == MM.WITH_MARKET and cov["rejected_snapshots"] == 2 and cov["valid_bookmakers"] == 1
 
 
 def test_multiple_bookmakers_keep_their_own_lines(edb):
@@ -256,7 +270,7 @@ def test_stored_evidence_is_authoritative_and_later_odds_never_attach(edb):
     cov = out["coverage"].set_index("prediction_id").loc[pid]
     assert cov["status"] == MM.NO_MARKET and "no genuine decision-time totals line was stored" in cov["reason"]
     assert out["summary"] == {"projections": 1, "with_market": 0, "without_market": 1, "comparisons": 0,
-                              "rejected_quotes": 0, "stale_quotes": 0, "invalid_projections": 0}
+                              "rejected_snapshots": 0, "stale_lines": 0, "invalid_projections": 0}
 
 
 def test_stale_and_rejected_stored_quotes_are_counted(edb):
@@ -268,7 +282,8 @@ def test_stale_and_rejected_stored_quotes_are_counted(edb):
     out = MM.compare(edb, now=PRED_AT)
     assert len(out["comparisons"]) == 1
     s = out["summary"]
-    assert (s["with_market"], s["comparisons"], s["rejected_quotes"], s["stale_quotes"]) == (1, 1, 2, 2)
+    # rejected: the stale entry's snapshot + recorded snapshot 9; stale lines: Test Book A (entry) + C (unavailable)
+    assert (s["with_market"], s["comparisons"], s["rejected_snapshots"], s["stale_lines"]) == (1, 1, 2, 2)
 
 
 def test_pre_e3_rows_are_rederived_from_odds_stored_before_the_prediction(edb):
@@ -384,7 +399,8 @@ def test_duplicate_snapshot_references_count_once(edb):
     b = {**_entry("Test Book B"), "snapshot_id": a["snapshot_id"]}               # second bookmaker, same snapshot
     chk = _check(edb, a, b)
     assert len(chk["valid"]) == 1 and chk["rejected"] == [{"bookmaker": b["bookmaker"],
-                                                           "reason": "duplicate snapshot reference"}]
+                                                           "reason": "duplicate snapshot reference",
+                                                           "snapshot_id": a["snapshot_id"]}]
 
 
 def test_multiple_bookmakers_mixed_fixture_identity(edb):
@@ -401,7 +417,7 @@ def test_wrong_fixture_evidence_never_reaches_model_vs_market_or_confidence(edb)
     out = MM.compare(edb, now=PRED_AT)
     assert out["comparisons"].empty
     cov = out["coverage"].set_index("prediction_id").loc[pid]
-    assert cov["rejected_quotes"] == 1 and "snapshot belongs to another fixture" in cov["reason"]
+    assert cov["rejected_snapshots"] == 1 and "snapshot belongs to another fixture" in cov["reason"]
     row = K.load_predictions(edb).set_index("prediction_id").loc[pid].to_dict() | {"prediction_id": pid}
     s = K.stored_market_evidence(row, edb)
     assert s["available"] is False and "another fixture" in s["rejected"][0]["reason"]
@@ -414,3 +430,371 @@ def test_valid_evidence_still_reaches_both(edb):
     assert MM.compare(edb, now=PRED_AT)["comparisons"]["prediction_id"].tolist() == [pid]
     assert K.assess_all(edb).set_index("prediction_id").loc[pid, "market"].startswith(
         "decision-time line stored with prediction")
+
+
+
+# ---------------------------------------------------------------- F1: decision-time storage cutoff
+
+def test_snapshot_stored_after_the_prediction_is_never_attached(edb):
+    """Captured 10 minutes before the prediction, but imported 3 minutes after it (the scenario from the review)."""
+    late = _snap(edb, "G1", "Test Book A", _pair(221.5), PRED_AT - timedelta(minutes=10),
+                 stored=PRED_AT + timedelta(minutes=3))
+    ev = tracking.market_evidence("G1", _iso(PRED_AT), 226.0, _Predictor(), edb)
+    assert ev["bookmakers"] == [] and ev["stored_after_prediction"] == [late]
+    r = tracking.market_readiness("2031-02-28", edb, PRED_AT)
+    assert not next(g for g in r["games"] if g["game_id"] == "G1")["ready"]
+    # once the prediction time is after the import, the same snapshot is usable
+    later = PRED_AT + timedelta(minutes=5)
+    assert len(tracking.market_evidence("G1", _iso(later), 226.0, _Predictor(), edb)["bookmakers"]) == 1
+
+
+def test_stored_entry_whose_snapshot_was_stored_later_is_rejected(edb):
+    chk = _check(edb, _ref(edb, "G1", _entry(), stored=_iso(PRED_AT + timedelta(minutes=3))))
+    assert chk["status"] == M.EVIDENCE_REJECTED and chk["rejected"][0]["reason"] == "snapshot stored after the prediction"
+
+
+# ---------------------------------------------------------------- F3: decision-time limit safeguards
+
+NON_ASCII_DIGITS = ["²", "٣٠", "６０", "¹⁰"]       # superscript, Arabic-Indic, full-width
+
+
+@pytest.mark.parametrize("value", ["61", "100000", "0", "-5", "+30", "abc", "30.5", "60.0", "1e2", "", "   ", "\t",
+                                   *NON_ASCII_DIGITS])
+def test_invalid_totals_decision_age_is_refused_everywhere(edb, monkeypatch, value):
+    _totals_pred(edb, 226.0, market=_evidence(_ref(edb, "G1", _entry())))
+    monkeypatch.setenv(mc.TOTALS_DECISION_ENV, value)
+    with pytest.raises(mc.TotalsConfigError):
+        mc.decision_max_age_minutes()
+    with pytest.raises(ValueError):
+        M.validate_stored_evidence(_evidence(_entry()), _iso(PRED_AT), database_checks=False)
+    with pytest.raises(ValueError):
+        tracking.market_evidence("G1", _iso(PRED_AT), 226.0, _Predictor(), edb)
+    with pytest.raises(ValueError):
+        tracking.market_readiness("2031-02-28", edb, PRED_AT)
+    with pytest.raises(ValueError):
+        MM.compare(edb, now=PRED_AT)
+
+
+def test_stricter_decision_age_is_honoured_and_noted(edb, monkeypatch):
+    assert mc.decision_age_note() is None
+    monkeypatch.setenv("NBA_EDGE_DECISION_MAX_AGE_MINUTES", "30")
+    assert mc.decision_max_age_minutes() == 30 and "at most 30 min" in mc.decision_age_note()
+    chk = M.validate_stored_evidence(_evidence(_entry(minutes_before=45)), _iso(PRED_AT), database_checks=False)
+    assert chk["rejected"][0]["reason"] == "stale: observed 45 min before the prediction (max 30)"
+    assert MM.compare(edb, now=PRED_AT)["decision_age_note"].startswith("Stricter shared decision-time limit applies")
+
+
+def test_stricter_limit_recorded_with_the_evidence_is_applied(edb):
+    ev = _evidence(_ref(edb, "G1", _entry(minutes_before=30)), decision_max_age_minutes=20)
+    chk = M.validate_stored_evidence(ev, _iso(PRED_AT), _iso(TIP), game_id="G1", db_path=edb)
+    assert chk["max_age_minutes"] == 20 and chk["rejected"][0]["reason"].startswith("stale: observed 30 min")
+    looser = _evidence(_ref(edb, "G1", _entry("Test Book B", minutes_before=30)), decision_max_age_minutes=600)
+    assert M.validate_stored_evidence(looser, _iso(PRED_AT), _iso(TIP), game_id="G1",
+                                      db_path=edb)["max_age_minutes"] == 60    # a looser recorded limit never widens
+
+
+# ---------------------------------------------------------------- F5: stored entry must match its snapshot
+
+@pytest.mark.parametrize("alter,reason", [
+    ({"line": 222.5}, "stored line or prices do not match the referenced snapshot"),
+    ({"over_odds": 1.95}, "stored line or prices do not match the referenced snapshot"),
+    ({"under_odds": 1.87}, "stored line or prices do not match the referenced snapshot"),
+    ("bookmaker", "bookmaker does not match the referenced snapshot"),
+    ("capture", "capture time does not match the referenced snapshot"),
+])
+def test_altered_stored_entries_are_rejected(edb, alter, reason):
+    ref = _ref(edb, "G1", _entry())
+    if alter == "bookmaker":                             # entry rewritten to claim another (allowlisted) bookmaker
+        other = _entry("Test Book B")
+        ref = {**ref, **{k: other[k] for k in ("bookmaker", "bookmaker_name", "source_bookmaker")}}
+    elif alter == "capture":
+        ref = {**ref, "captured_at_utc": _iso(PRED_AT - timedelta(minutes=12)),
+               "observed_at_utc": _iso(PRED_AT - timedelta(minutes=10))}
+    else:
+        ref = {**ref, **alter}
+    chk = _check(edb, ref)
+    assert chk["status"] == M.EVIDENCE_REJECTED and chk["rejected"][0]["reason"] == reason
+
+
+@pytest.mark.parametrize("quotes", ["none", [("over", 221.5, 1.91)],
+                                    [("over", 221.5, 1.91), ("over", 222.5, 1.91), ("under", 221.5, 1.91)]])
+def test_snapshot_without_a_single_pair_is_rejected(edb, quotes):
+    chk = _check(edb, _ref(edb, "G1", _entry(), quotes=quotes))
+    assert chk["rejected"][0]["reason"] == "referenced snapshot has no single over/under pair"
+
+
+def test_altered_evidence_reaches_neither_model_vs_market_nor_confidence(edb):
+    pid = _totals_pred(edb, 226.0, market=_evidence({**_ref(edb, "G1", _entry()), "line": 219.5}))
+    out = MM.compare(edb, now=PRED_AT)
+    assert out["comparisons"].empty
+    assert "do not match the referenced snapshot" in out["coverage"].set_index("prediction_id").loc[pid, "reason"]
+    assert "do not match the referenced snapshot" in K.assess_all(edb).set_index("prediction_id").loc[pid, "market"]
+
+
+# ---------------------------------------------------------------- F7: rejected/stale counts are deduplicated
+
+def test_counts_are_deduplicated_across_overlapping_predictions(edb):
+    stale_unavailable = {"synthetic:-:Test Book C": "Decision-time odds unavailable (latest odds confirmed 95 min "
+                                                    "before the prediction - stale)."}
+    shared_rejection = [{"snapshot_id": 9, "reason": "invalid price"}]
+    ref = _ref(edb, "G1", _entry("Test Book A", minutes_before=12))
+    for i in range(2):                                   # two predictions of the same game share the same evidence
+        at = PRED_AT + timedelta(minutes=i)
+        _totals_pred(edb, 226.0, at=at, market=_evidence(ref, created=at, unavailable=stale_unavailable,
+                                                         rejected_snapshots=shared_rejection))
+    out = MM.compare(edb, now=PRED_AT)
+    cov = out["coverage"]
+    assert cov["rejected_snapshots"].tolist() == [1, 1] and cov["stale_lines"].tolist() == [1, 1]
+    assert (out["summary"]["rejected_snapshots"], out["summary"]["stale_lines"]) == (1, 1)
+
+
+def test_duplicate_references_are_not_counted_as_rejected_snapshots(edb):
+    a = _ref(edb, "G1", _entry("Test Book A"))
+    dup = {**_entry("Test Book B"), "snapshot_id": a["snapshot_id"]}
+    _totals_pred(edb, 226.0, market=_evidence(a, dup))
+    assert MM.compare(edb, now=PRED_AT)["summary"]["rejected_snapshots"] == 0
+
+
+
+# ---------------------------------------------------------------- N2: independent totals decision-time limit
+
+def _clear_decision_env(monkeypatch):
+    for k in (mc.TOTALS_DECISION_ENV, "NBA_EDGE_DECISION_MAX_AGE_MINUTES", "NBA_EDGE_ODDS_STALE_MINUTES"):
+        monkeypatch.delenv(k, raising=False)
+
+
+def test_totals_default_is_60_without_any_setting(monkeypatch):
+    _clear_decision_env(monkeypatch)
+    lim = mc.decision_limit()
+    assert (lim["minutes"], lim["source"], lim["note"]) == (60, "totals", None)
+
+
+@pytest.mark.parametrize("value,minutes", [("1", 1), ("45", 45), ("60", 60), (" 45 ", 45), ("060", 60)])
+def test_totals_specific_values_within_range(monkeypatch, value, minutes):
+    _clear_decision_env(monkeypatch)
+    monkeypatch.setenv(mc.TOTALS_DECISION_ENV, value)
+    assert mc.decision_max_age_minutes() == minutes
+    assert (mc.decision_age_note() is None) == (minutes == 60)
+
+
+@pytest.mark.parametrize("shared_env", ["NBA_EDGE_ODDS_STALE_MINUTES", "NBA_EDGE_DECISION_MAX_AGE_MINUTES"])
+@pytest.mark.parametrize("shared", ["30", "45"])
+def test_stricter_shared_limit_is_preserved(monkeypatch, shared_env, shared):
+    _clear_decision_env(monkeypatch)
+    monkeypatch.setenv(shared_env, shared)
+    lim = mc.decision_limit()
+    assert lim["minutes"] == int(shared) and lim["source"] == "shared (stricter)"
+    assert lim["note"].startswith(f"Stricter shared decision-time limit applies: decision-time lines must be at most "
+                                  f"{shared} min old")
+
+
+def test_totals_setting_stricter_than_shared_wins(monkeypatch):
+    _clear_decision_env(monkeypatch)
+    monkeypatch.setenv(mc.TOTALS_DECISION_ENV, "20")
+    monkeypatch.setenv("NBA_EDGE_DECISION_MAX_AGE_MINUTES", "45")
+    assert mc.decision_max_age_minutes() == 20
+
+
+@pytest.mark.parametrize("env,value", [("NBA_EDGE_ODDS_STALE_MINUTES", "120"),
+                                       ("NBA_EDGE_DECISION_MAX_AGE_MINUTES", "90")])
+def test_weaker_shared_setting_is_ignored_and_never_admits_older_lines(edb, monkeypatch, env, value):
+    """A shared value above 60 does not disable totals; a 75-minute-old line is still stale for totals, although the
+    shared (moneyline/spread) selector, whose behaviour is unchanged, accepts it."""
+    from nba_edge.markets.intelligence import select_aligned
+    _clear_decision_env(monkeypatch)
+    monkeypatch.setenv(env, value)
+    lim = mc.decision_limit()
+    assert lim["minutes"] == 60 and "is ignored for totals" in lim["note"]
+    _snap(edb, "G1", "Test Book A", _pair(221.5), PRED_AT - timedelta(minutes=75))
+    ev = tracking.market_evidence("G1", _iso(PRED_AT), 226.0, _Predictor(), edb)
+    assert ev["bookmakers"] == [] and ev["decision_max_age_minutes"] == 60 and ev["decision_limit_source"] == "totals"
+    reason = ev["unavailable"]["synthetic:-:Test Book A"]
+    assert "stale" in reason and "totals limit 60 min" in reason
+    snap = {"snapshot_id": 1, "captured_at_utc": _iso(PRED_AT - timedelta(minutes=75)),
+            "observed": [_iso(PRED_AT - timedelta(minutes=75))]}
+    assert select_aligned([snap], _iso(PRED_AT), _iso(TIP))["decision"]["snapshot"] is not None   # shared unchanged
+    assert MM.compare(edb, now=PRED_AT)["decision_age_note"] == lim["note"]
+    assert tracking.market_readiness("2031-02-28", edb, PRED_AT)["decision_max_age_minutes"] == 60
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "-5"])
+def test_invalid_shared_setting_is_ignored_for_totals(edb, monkeypatch, value):
+    _clear_decision_env(monkeypatch)
+    monkeypatch.setenv("NBA_EDGE_ODDS_STALE_MINUTES", value)
+    lim = mc.decision_limit()
+    assert lim["minutes"] == 60 and "is not a positive whole number and is ignored for totals" in lim["note"]
+    _snap(edb, "G1", "Test Book A", _pair(221.5), PRED_AT - timedelta(minutes=10))
+    assert len(tracking.market_evidence("G1", _iso(PRED_AT), 226.0, _Predictor(), edb)["bookmakers"]) == 1
+
+
+def test_recorded_evidence_keeps_the_stricter_shared_limit(edb, monkeypatch):
+    _clear_decision_env(monkeypatch)
+    monkeypatch.setenv("NBA_EDGE_DECISION_MAX_AGE_MINUTES", "30")
+    _snap(edb, "G1", "Test Book A", _pair(221.5), PRED_AT - timedelta(minutes=40))
+    ev = tracking.market_evidence("G1", _iso(PRED_AT), 226.0, _Predictor(), edb)
+    assert ev["bookmakers"] == [] and ev["decision_max_age_minutes"] == 30
+    assert ev["decision_limit_source"] == "shared (stricter)"
+
+
+@pytest.mark.parametrize("cmd", [["market-report"], ["market-compare"], ["market-readiness", "--date", "2031-02-28"],
+                                 ["predict-day", "--date", "2031-02-28", "--version", "model_that_does_not_exist"]])
+@pytest.mark.parametrize("value", ["90", "", "30.5", *NON_ASCII_DIGITS])
+def test_cli_invalid_totals_setting_is_a_controlled_refusal(edb, monkeypatch, capsys, cmd, value):
+    before = open(edb, "rb").read()
+    monkeypatch.setenv(mc.TOTALS_DECISION_ENV, value)
+    assert cli.main(cmd) == cli.CONFIG_EXIT == 6          # no plain ValueError traceback escapes
+    assert open(edb, "rb").read() == before                # nothing written
+    out = capsys.readouterr().out
+    assert "refused: invalid totals configuration" in out and mc.TOTALS_DECISION_ENV in out
+    assert read_sql("SELECT COUNT(*) n FROM totals_predictions", path=edb)["n"].iloc[0] == 0
+
+
+def test_cli_e4_works_with_a_weaker_shared_setting(edb, monkeypatch, capsys):
+    from nba_edge.totals import comparison_schema
+    with get_connection(edb) as conn:
+        comparison_schema.apply(conn, _iso(PRED_AT - timedelta(days=1)))
+    monkeypatch.setenv("NBA_EDGE_ODDS_STALE_MINUTES", "120")
+    assert cli.main(["market-report"]) == 0
+    assert cli.main(["market-compare"]) == 0                          # dry run: nothing written
+    assert "invalid totals configuration" not in capsys.readouterr().out
+
+
+def test_cli_e4_missing_table_is_still_a_controlled_refusal(edb, capsys):
+    assert cli.main(["market-report"]) == 3                           # previously an uncaught traceback
+    assert "refused:" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("page", ["app_pages/markets_dashboard.py", "app_pages/odds_explorer.py",
+                                  "app_pages/model_vs_market.py", "app_pages/market_evidence.py",
+                                  "app_pages/totals_explorer.py", "app_pages/model_vs_market_totals.py",
+                                  "app_pages/prediction_confidence.py"])
+def test_market_pages_work_with_a_shared_stale_value_above_60(edb, monkeypatch, page):
+    from pathlib import Path
+
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setenv("NBA_EDGE_ODDS_STALE_MINUTES", "120")
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "streamlit_app.py"), default_timeout=30)
+    at.run()
+    at.switch_page(page).run()
+    assert not at.exception, at.exception
+    assert not [e for e in at.error if "TOTALS_DECISION" in e.value or "outside the allowed range" in e.value]
+
+
+# ---------------------------------------------------------------- N3: observation timestamp provenance
+
+def _entry_for(sid, captured, observed, book="Test Book A", line=221.5):
+    return {**_entry(book), "snapshot_id": sid, "line": line, "captured_at_utc": _iso(captured),
+            "observed_at_utc": _iso(observed)}
+
+
+def test_legitimate_reobservation_is_accepted(edb):
+    cap = PRED_AT - timedelta(minutes=50)
+    sid = _snap(edb, "G1", "Test Book A", _pair(221.5), cap, observed=[PRED_AT - timedelta(minutes=10)])
+    chk = _check(edb, _entry_for(sid, cap, PRED_AT - timedelta(minutes=10)))
+    assert chk["status"] == M.EVIDENCE_VALID
+
+
+def test_capture_time_as_observation_is_accepted(edb):
+    cap = PRED_AT - timedelta(minutes=10)
+    sid = _snap(edb, "G1", "Test Book A", _pair(221.5), cap)
+    assert _check(edb, _entry_for(sid, cap, cap))["status"] == M.EVIDENCE_VALID
+
+
+def test_falsified_observation_time_is_rejected(edb):
+    """A 50-minute-old capture whose stored entry claims an observation 5 minutes before the prediction that no
+    refresh ever recorded (it would otherwise pass the freshness rule)."""
+    cap = PRED_AT - timedelta(minutes=50)
+    sid = _snap(edb, "G1", "Test Book A", _pair(221.5), cap)
+    chk = _check(edb, _entry_for(sid, cap, PRED_AT - timedelta(minutes=5)))
+    assert chk["rejected"][0]["reason"] == "observation time not recorded for the referenced snapshot"
+
+
+def test_observation_recorded_by_a_refresh_after_the_prediction_is_rejected(edb):
+    cap = PRED_AT - timedelta(minutes=50)
+    sid = _snap(edb, "G1", "Test Book A", _pair(221.5), cap)
+    with get_connection(edb) as conn:                     # back-dated observation from a later refresh
+        rid = conn.execute("INSERT INTO odds_refresh_log(provider, started_at_utc, status) VALUES "
+                           "('synthetic', ?, 'success')", (_iso(PRED_AT + timedelta(minutes=20)),)).lastrowid
+        conn.execute("INSERT INTO odds_observations(snapshot_id, refresh_id, observed_at_utc, kind) VALUES "
+                     "(?, ?, ?, 'reconfirmed')", (sid, rid, _iso(PRED_AT - timedelta(minutes=5))))
+    chk = _check(edb, _entry_for(sid, cap, PRED_AT - timedelta(minutes=5)))
+    assert chk["rejected"][0]["reason"] == "observation time not recorded for the referenced snapshot"
+
+
+def test_observation_without_a_refresh_record_is_rejected(edb):
+    cap = PRED_AT - timedelta(minutes=50)
+    sid = _snap(edb, "G1", "Test Book A", _pair(221.5), cap)
+    with get_connection(edb) as conn:
+        conn.execute("INSERT INTO odds_observations(snapshot_id, refresh_id, observed_at_utc, kind) VALUES "
+                     "(?, NULL, ?, 'reconfirmed')", (sid, _iso(PRED_AT - timedelta(minutes=5))))
+    chk = _check(edb, _entry_for(sid, cap, PRED_AT - timedelta(minutes=5)))
+    assert chk["rejected"][0]["reason"] == "observation time not recorded for the referenced snapshot"
+
+
+def test_evidence_recorded_by_the_recorder_passes_the_observation_check(edb):
+    cap = PRED_AT - timedelta(minutes=40)
+    _snap(edb, "G1", "Test Book A", _pair(221.5), cap, observed=[PRED_AT - timedelta(minutes=8)])
+    ev = tracking.market_evidence("G1", _iso(PRED_AT), 226.0, _Predictor(), edb)
+    chk = M.validate_stored_evidence(ev, _iso(PRED_AT), _iso(TIP), game_id="G1", db_path=edb)
+    assert chk["status"] == M.EVIDENCE_VALID and chk["valid"][0]["observed_at_utc"] == _iso(PRED_AT - timedelta(minutes=8))
+
+
+
+# ---------------------------------------------------------------- N4: database checks are part of the contract
+
+def test_validator_without_game_id_is_refused_unless_explicitly_field_only():
+    with pytest.raises(ValueError, match="needs game_id"):
+        M.validate_stored_evidence(_evidence(_entry()), _iso(PRED_AT))
+    with pytest.raises(ValueError, match="needs game_id"):
+        M.validate_stored_evidence(None, _iso(PRED_AT))                     # even with nothing recorded
+    assert M.validate_stored_evidence(_evidence(_entry()), _iso(PRED_AT),
+                                      database_checks=False)["status"] == M.EVIDENCE_VALID
+
+
+def test_production_callers_always_run_the_database_checks(edb, monkeypatch):
+    seen = []
+    real = M.validate_stored_evidence
+
+    def spy(*a, **k):
+        seen.append((k.get("game_id"), k.get("database_checks", True)))
+        return real(*a, **k)
+    monkeypatch.setattr(M, "validate_stored_evidence", spy)
+    _totals_pred(edb, 226.0, market=_evidence(_ref(edb, "G1", _entry())))
+    MM.compare(edb, now=PRED_AT)
+    K.assess_all(edb)
+    assert seen and all(g == "G1" and checks is True for g, checks in seen)
+
+
+# ---------------------------------------------------------------- N5: stale counts keep their documented meaning
+
+def _stale_unavailable(*books):
+    return {f"synthetic:-:Test Book {b}": "Decision-time odds unavailable (latest odds confirmed 95 min before the "
+                                          "prediction - stale)." for b in books}
+
+
+def test_repeated_stale_events_for_one_game_and_bookmaker_count_once(edb):
+    """'Stale bookmaker lines' = unique (game, bookmaker); the same stale line seen by three predictions of the game
+    at different times is one stale line, per projection and in the summary."""
+    ref = _ref(edb, "G1", _entry("Test Book A", minutes_before=12))
+    for i in range(3):
+        at = PRED_AT + timedelta(minutes=i)
+        _totals_pred(edb, 226.0, at=at, market=_evidence(ref, created=at, unavailable=_stale_unavailable("C")))
+    out = MM.compare(edb, now=PRED_AT)
+    assert out["coverage"]["stale_lines"].tolist() == [1, 1, 1] and out["summary"]["stale_lines"] == 1
+
+
+def test_distinct_bookmakers_and_games_are_separate_stale_lines(edb):
+    _totals_pred(edb, 226.0, market=_evidence(_ref(edb, "G1", _entry("Test Book A")),
+                                              unavailable=_stale_unavailable("B", "C")))
+    _totals_pred(edb, 231.0, game="G2", teams=(3, 4),
+                 market=_evidence(_ref(edb, "G2", _entry("Test Book A")), unavailable=_stale_unavailable("C")))
+    out = MM.compare(edb, now=PRED_AT)
+    assert sorted(out["coverage"]["stale_lines"].tolist()) == [1, 2] and out["summary"]["stale_lines"] == 3
+
+
+def test_stale_stored_entry_and_unavailable_line_of_the_same_bookmaker_count_once(edb):
+    ev = _evidence(_ref(edb, "G1", _entry("Test Book A", minutes_before=75)), _ref(edb, "G1", _entry("Test Book B")),
+                   unavailable=_stale_unavailable("A"))
+    _totals_pred(edb, 226.0, market=ev)
+    out = MM.compare(edb, now=PRED_AT)
+    assert out["summary"]["stale_lines"] == 1 and out["summary"]["rejected_snapshots"] == 1

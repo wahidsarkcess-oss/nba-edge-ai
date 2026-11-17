@@ -302,7 +302,7 @@ def test_page_populated(mdb):
     assert sorted(main["Market line"]) == [221.5, 222.5] and set(main["Status"]) == {MM.ABOVE}
     labels = {m.label for m in at.metric}
     assert labels >= {"With valid market evidence", "Without market evidence", "Valid bookmaker comparisons",
-                      "Rejected quotes", "Stale quotes", MM.ABOVE, MM.BELOW, MM.ALIGNED}
+                      "Rejected snapshots", "Stale bookmaker lines", MM.ABOVE, MM.BELOW, MM.ALIGNED}
     assert next(m.value for m in at.metric if m.label == "Valid bookmaker comparisons") == "2"
     cov = next(d.value for d in at.dataframe if "Why no comparison" in d.value.columns)
     assert cov["Market evidence"].tolist() == [MM.WITH_MARKET] and cov["Valid bookmakers"].tolist() == [2]
@@ -340,3 +340,62 @@ def test_reader_without_cutoff_is_unchanged(mdb):
     assert plain["bookmakers"]["synthetic:-:Test Book A"]["decision"]["available"]   # E1 default behaviour kept
     cut = M.select_total_lines("G1", _iso(PRED_AT), mdb, NOW, stored_before=_iso(PRED_AT))
     assert cut["bookmakers"] == {} and len(cut["stored_after"]) == 1
+
+
+
+# ---------------------------------------------------------------- F2: predictions are identified by (source, id)
+
+def _two_sources_with_id_1(mdb):
+    real_now = datetime.now(UTC)
+    with get_connection(mdb) as conn:
+        conn.execute("UPDATE fixtures SET tipoff_utc=?", (_iso(real_now + timedelta(hours=6)),))
+    tid = _totals_pred(mdb, 232.0, game="G2", teams=(3, 4), at=real_now - timedelta(minutes=5))
+    wid = _winner_pred(mdb, 222.0, game="G1", at=real_now - timedelta(minutes=5))
+    _snap(mdb, 230.5, book="Test Book A", game="G2", captured=real_now - timedelta(minutes=15))
+    _snap(mdb, 219.5, book="Test Book B", game="G1", captured=real_now - timedelta(minutes=12))
+    assert tid == wid == 1                               # both tables number their rows independently
+    return tid
+
+
+def test_page_keeps_sources_apart_when_prediction_ids_overlap(mdb):
+    _two_sources_with_id_1(mdb)
+    at = _page()
+    assert not at.exception
+    detail = at.selectbox(key="mm_detail")
+    assert len(detail.options) == 2                      # one entry per (source, prediction_id), none hidden
+    best = next(d.value for d in at.dataframe if "Best OVER" in d.value.columns)
+    assert sorted(best["Line"]) == [219.5, 230.5]
+    at.multiselect(key="mm_versions").select("Totals model (research) · t002_test").run()
+    best = next(d.value for d in at.dataframe if "Best OVER" in d.value.columns)
+    assert best["Game"].tolist() == ["DDD @ CCC"] and best["Line"].tolist() == [230.5]
+    assert len(at.selectbox(key="mm_detail").options) == 1
+
+
+def test_game_detail_shows_only_the_selected_prediction(mdb):
+    _two_sources_with_id_1(mdb)
+    at = _page()
+    for i in range(2):
+        at.selectbox(key="mm_detail").select_index(i).run()
+        assert not at.exception
+        lines = next(d.value for d in at.dataframe if "Age at prediction (min)" in d.value.columns)["Line"]
+        assert len(lines) == 1                           # never the other source's game under the same id
+
+
+def test_page_refuses_an_invalid_totals_decision_age(mdb, monkeypatch):
+    monkeypatch.setenv("NBA_EDGE_TOTALS_DECISION_MAX_AGE_MINUTES", "120")
+    at = _page()
+    assert not at.exception and any("NBA_EDGE_TOTALS_DECISION_MAX_AGE_MINUTES" in e.value for e in at.error)
+    assert not at.dataframe
+
+
+def test_page_works_and_explains_an_ignored_weaker_shared_setting(mdb, monkeypatch):
+    monkeypatch.setenv("NBA_EDGE_ODDS_STALE_MINUTES", "120")
+    at = _page()
+    assert not at.exception and not at.error
+    assert any("is ignored for totals" in w.value for w in at.warning)
+
+
+def test_page_shows_a_stricter_decision_age(mdb, monkeypatch):
+    monkeypatch.setenv("NBA_EDGE_DECISION_MAX_AGE_MINUTES", "30")
+    at = _page()
+    assert not at.exception and any("at most 30 min" in w.value for w in at.warning)

@@ -13,6 +13,7 @@ totals outputs are research only until a later phase deploys them.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import UTC, datetime
@@ -22,6 +23,7 @@ import joblib
 import pandas as pd
 
 from nba_edge.totals.config import models_dir
+from nba_edge.totals.integrity import PinIntegrityError, exact_version_folder, pin_mismatches, version_pin
 
 REGISTRY_FILE = "registry.json"
 
@@ -72,19 +74,41 @@ def list_versions() -> list[str]:
     return list(_read()["versions"])
 
 
-def load_metadata(version: str | None = None) -> dict | None:
+def _sha256(path: Path) -> str | None:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
+def _safe_version_dir(version: str | None) -> Path | None:
+    """The folder of ``version`` (default: the registry's latest), resolved safely: the name must exactly match an
+    existing model folder (``integrity.exact_version_folder`` - no case / trailing-character aliases, no paths), an
+    alias of a pinned name is refused, and a pinned version must match ALL three trusted hashes before anything in
+    it is read. Raises ``ModelVersionError`` / ``PinIntegrityError``; None if there is no version at all."""
     version = version or _read().get("latest")
-    p = models_dir() / version / "metadata.json" if version else None
+    if not version:
+        return None
+    vdir = models_dir() / exact_version_folder(models_dir(), version)
+    if version_pin(version):
+        bad = pin_mismatches(version, _sha256(vdir / "holdout_predictions.csv"), _sha256(vdir / "metadata.json"),
+                             _sha256(vdir / "model.joblib"))
+        if bad:
+            raise PinIntegrityError(f"pinned totals model {version}: {', '.join(bad)} do not match the trusted pin; "
+                                    "nothing was read")
+    return vdir
+
+
+def load_metadata(version: str | None = None) -> dict | None:
+    vdir = _safe_version_dir(version)
+    p = vdir / "metadata.json" if vdir else None
     return json.loads(p.read_text(encoding="utf-8")) if p and p.exists() else None
 
 
 def load_model(version: str | None = None):
-    version = version or _read().get("latest")
-    p = models_dir() / version / "model.joblib" if version else None
+    vdir = _safe_version_dir(version)            # verified BEFORE joblib deserialises anything
+    p = vdir / "model.joblib" if vdir else None
     return joblib.load(p) if p and p.exists() else None
 
 
 def load_frame(name: str, version: str | None = None) -> pd.DataFrame:
-    version = version or _read().get("latest")
-    p: Path | None = models_dir() / version / f"{name}.csv" if version else None
+    vdir = _safe_version_dir(version)
+    p: Path | None = vdir / f"{name}.csv" if vdir else None
     return pd.read_csv(p, dtype={"game_id": str}) if p and p.exists() else pd.DataFrame()

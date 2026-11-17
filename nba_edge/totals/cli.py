@@ -3,6 +3,11 @@
     python -m nba_edge.totals.cli audit             eligible games, exclusions, complete seasons
     python -m nba_edge.totals.cli train-baseline    chronological train / validation / test; saves a research version
     python -m nba_edge.totals.cli show [VERSION]    metrics of a saved version
+
+Exit codes of the guarded commands: 3 refused (stale results / pipeline lock), 5 predict-day --require-market refused
+or rolled back (nothing recorded), 6 invalid totals configuration such as NBA_EDGE_TOTALS_DECISION_MAX_AGE_MINUTES
+(nothing written), 7 predict-day model version not accepted - not an exact model folder name, an alias of a pinned
+version, or pinned files that do not match (nothing predicted or recorded).
 """
 
 from __future__ import annotations
@@ -12,6 +17,10 @@ import json
 import sys
 
 from nba_edge.totals.config import TotalsConfig, models_dir
+from nba_edge.totals.market_config import TotalsConfigError
+
+CONFIG_EXIT = 6        # invalid totals-specific configuration (e.g. NBA_EDGE_TOTALS_DECISION_MAX_AGE_MINUTES)
+MODEL_EXIT = 7         # model version not accepted (not an exact folder name, alias of a pinned name, pin mismatch)
 
 
 def _fmt_table(metrics: dict, keys=("n", "total_mae", "total_rmse", "total_bias", "within_10", "margin_mae",
@@ -212,11 +221,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd in ("market-compare", "market-report"):
         from nba_edge.totals import market_comparison as MC
-        if args.cmd == "market-report":
-            print(json.dumps(MC.report(), indent=2, default=str))
-            return 0
+        from nba_edge.totals import market_config as mconf
         try:
+            mconf.decision_max_age_minutes()               # configuration first: exit 6 before anything else
+            if args.cmd == "market-report":
+                print(json.dumps(MC.report(), indent=2, default=str))
+                return 0
             r = MC.generate(apply=args.apply)
+        except TotalsConfigError as exc:
+            print(f"refused: invalid totals configuration: {exc}. Nothing was written.")
+            return CONFIG_EXIT
         except RuntimeError as exc:
             print(f"refused: {exc}")
             return 3
@@ -233,7 +247,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if not r["conflicts"] else 4
     if args.cmd == "market-readiness":
         from nba_edge.totals import tracking
-        _print_readiness(tracking.market_readiness(args.date))
+        try:
+            _print_readiness(tracking.market_readiness(args.date))
+        except TotalsConfigError as exc:
+            print(f"refused: invalid totals configuration: {exc}")
+            return CONFIG_EXIT
         return 0
     if args.cmd == "predict-day":
         from nba_edge.totals import tracking
@@ -241,6 +259,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             r = tracking.predict_day(args.date, args.version or tracking.DEFAULT_VERSION, record=not args.dry_run,
                                      require_market=args.require_market)
+        except TotalsConfigError as exc:
+            print(f"refused: invalid totals configuration: {exc}. Nothing was predicted or recorded.")
+            return CONFIG_EXIT
+        except (tracking.ModelVersionError, tracking.PinIntegrityError) as exc:
+            print(f"refused: model version not accepted: {exc}. Nothing was predicted or recorded.")
+            return MODEL_EXIT
         except tracking.MarketEvidenceMissing as exc:
             print(f"refused: {exc}. Nothing was predicted or recorded.")
             _print_readiness(exc.report)
@@ -342,13 +366,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nsaved: {models_dir() / version}" if version else "\n(not saved)")
         return 0
     if args.cmd == "show":
+        from nba_edge.totals.integrity import ModelVersionError, PinIntegrityError
         from nba_edge.totals.registry import load_metadata
-        meta = load_metadata(args.version)
+        try:
+            meta = load_metadata(args.version)
+        except (ModelVersionError, PinIntegrityError) as exc:
+            print(f"refused: model version not accepted: {exc}")
+            return MODEL_EXIT
         if not meta:
             print("no saved totals version")
             return 1
-        print(json.dumps({k: meta[k] for k in ("version", "split", "alphas", "data")}, indent=2))
-        print("\nTEST\n" + _fmt_table(meta["test_metrics"]))
+        keys = ("version", "kind", "split", "alphas", "data", "fit_seasons", "disclosure")
+        print(json.dumps({k: meta[k] for k in keys if k in meta}, indent=2, default=str))
+        if meta.get("test_metrics"):
+            print("\nTEST\n" + _fmt_table(meta["test_metrics"]))
+        elif meta.get("holdout_metrics"):
+            print("\nHOLD-OUT\n" + _fmt_table(meta["holdout_metrics"]))
         return 0
     return 2
 

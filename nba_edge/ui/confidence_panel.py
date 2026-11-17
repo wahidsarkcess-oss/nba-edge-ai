@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge.totals import confidence as K
+from nba_edge.totals import market_config as mc
 from nba_edge.totals import model_market as MM
 
 CONF_COLOR = {K.HIGH: "#1a9e6f", K.MEDIUM: "#d08700", K.LOW: "#d1342f", K.INSUFFICIENT: "#8a8a8a"}
@@ -45,7 +46,9 @@ def _method_text(cfg: K.ConfidenceConfig) -> str:
         "inconclusive, and the smallest degradation that could be detected is shown.\n"
         "- **Market evidence** – only the decision-time evidence stored with the prediction, re-checked "
         "independently (verified bookmaker, explicit timestamps, observed no later than the prediction and at most "
-        "60 minutes before it, before tipoff, one exact line with valid prices); odds imported later never count. "
+        f"{mc.decision_max_age_minutes()} minutes before it, before tipoff, one exact line with valid prices, and a "
+        "referenced snapshot of the same fixture that was stored before the prediction and matches the entry); odds "
+        "imported later never count. "
         f"Otherwise \"{K.MARKET_UNAVAILABLE}\"\n\n"
         "**INSUFFICIENT DATA**: no exact-version evaluation, too small a sample or too few weeks, changed evidence "
         "files or no recorded freshness. **LOW**: any measured weakness. **HIGH**: no weakness *and* valid stored "
@@ -59,11 +62,16 @@ def render(db: str, threshold: float) -> None:
     st.caption("Confidence describes how much measured evidence supports each projection. It is not a probability "
                "of any result, not a guarantee of future performance and not betting advice.")
     try:
-        cfg = K.ConfidenceConfig.from_env()
+        cfg = K.ConfidenceConfig.from_env()               # weaker-than-safeguard settings are refused here
+        age_note = mc.decision_age_note()
         conf = _confidence(db, threshold)
     except ValueError as exc:
         st.error(str(exc), icon=":material/error:")
         return
+    notes = ([f"Non-default confidence settings active (stricter than the defaults): {'; '.join(cfg.non_default())}."]
+             if cfg.non_default() else []) + ([age_note] if age_note else [])
+    for n in notes:
+        st.warning(n, icon=":material/tune:")
     if conf.empty:
         st.info("No stored projections to assess.", icon=":material/verified:")
         return

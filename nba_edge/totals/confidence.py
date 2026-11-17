@@ -84,16 +84,34 @@ from scipy import stats
 from nba_edge.config import PROJECT_ROOT
 from nba_edge.totals import markets as M
 from nba_edge.totals.data import connect_readonly, read_sql_ro
+from nba_edge.totals.integrity import (TRUSTED_VERSIONS, PinIntegrityError,  # noqa: F401 (TRUSTED_VERSIONS re-exported)
+                                       version_pin)
 
 HIGH, MEDIUM, LOW, INSUFFICIENT = "HIGH", "MEDIUM", "LOW", "INSUFFICIENT DATA"
 MARKET_UNAVAILABLE = "Market evidence unavailable."
 SIMPLE_BASELINES = ("historical_average", "last_season_average", "league_recent", "pace_ratings")
 NOT_SIMPLE = ("ridge_base", "winner_model_backtest")
 HIGH_NOTE = "no large degradation detected so far; not a guarantee of future performance"
+RELAXED_NOTE = "relaxed confidence settings (offline analysis and tests only; never used by the dashboard)"
+
+# Trusted version pins (``integrity.TRUSTED_VERSIONS``, keyed by exact model version): a pinned version must match its
+# hold-out, metadata and model hashes, recorded and on disk; a recorded hash never overrides a pin.
+
+# Safeguard bounds. Settings may only be made STRICTER than these; anything weaker is refused.
+#   name: (default, "min" = value must be >= bound | "max" = value must be <= bound)
+BOUNDS = {"z": (1.96, "min"), "eval_precision": (0.05, "max"), "prospective_precision": (0.10, "max"),
+          "min_check": (30, "min"), "min_clusters": (20, "min"), "power": (0.80, "min")}
+ENV_NAMES = {"z": "NBA_EDGE_CONF_Z", "eval_precision": "NBA_EDGE_CONF_EVAL_PRECISION",
+             "prospective_precision": "NBA_EDGE_CONF_PROSPECTIVE_PRECISION", "min_check": "NBA_EDGE_CONF_MIN_CHECK",
+             "min_clusters": "NBA_EDGE_CONF_MIN_CLUSTERS", "power": "NBA_EDGE_CONF_POWER",
+             "cluster": "NBA_EDGE_CONF_CLUSTER"}
 
 
 @dataclass(frozen=True)
 class ConfidenceConfig:
+    """Confidence settings. Values may only be stricter than the defaults (``BOUNDS``; clustering by week); a weaker
+    configuration raises ValueError. ``relaxed=True`` lifts the bounds for offline analysis and synthetic tests
+    only: ``from_env`` never sets it, and every assessment made with it carries ``RELAXED_NOTE``."""
     z: float = 1.96
     eval_precision: float = 0.05
     prospective_precision: float = 0.10
@@ -101,22 +119,51 @@ class ConfidenceConfig:
     cluster: str = "week"
     min_clusters: int = 20
     power: float = 0.80
+    relaxed: bool = False
 
     def __post_init__(self):
         if self.cluster not in ("week", "date"):
             raise ValueError("cluster must be 'week' or 'date'")
+        for name in BOUNDS:
+            v = getattr(self, name)
+            if not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0):
+                raise ValueError(f"{name} must be a positive finite number")
         if not 0 < self.power < 1:
             raise ValueError("power must be between 0 and 1")
         if self.min_clusters < 2:
             raise ValueError("min_clusters must be at least 2")
+        if not self.relaxed:
+            weak = self.weakened()
+            if weak:
+                raise ValueError("confidence settings weaker than the safeguards are refused: " + "; ".join(weak))
+
+    def weakened(self) -> list[str]:
+        """Settings weaker than the safeguard bounds (empty for valid production settings)."""
+        out = []
+        for name, (bound, kind) in BOUNDS.items():
+            v = getattr(self, name)
+            if (kind == "min" and v < bound) or (kind == "max" and v > bound):
+                out.append(f"{ENV_NAMES[name]}={v:g} ({'minimum' if kind == 'min' else 'maximum'} {bound:g})")
+        if self.cluster != "week":
+            out.append(f"{ENV_NAMES['cluster']}={self.cluster} (only 'week' is allowed)")
+        return out
+
+    def non_default(self) -> list[str]:
+        """Valid settings that differ from the defaults (always stricter), for a visible note."""
+        return [f"{ENV_NAMES[n]}={getattr(self, n):g} (default {d:g})" for n, (d, _) in BOUNDS.items()
+                if getattr(self, n) != d]
 
     @classmethod
     def from_env(cls) -> ConfidenceConfig:
+        """Settings from the environment, bounded: a weaker value raises ValueError (never relaxed)."""
         def num(name, default, cast=float):
             raw = os.environ.get(name)
             if raw is None:
                 return default
-            v = cast(raw)
+            try:
+                v = cast(raw)
+            except ValueError as exc:
+                raise ValueError(f"{name} must be a {'whole' if cast is int else ''} number") from exc
             if not (math.isfinite(v) and v > 0):
                 raise ValueError(f"{name} must be a positive number")
             return v
@@ -181,8 +228,29 @@ def _z_power(cfg: ConfidenceConfig) -> float:
 
 # ---------------------------------------------------------------- B: exact-version out-of-sample evidence
 
-def evaluation_evidence(distribution_json: str | None, cfg: ConfidenceConfig) -> tuple[dict | None, str | None]:
-    """Hold-out evidence of the exact model that produced a totals prediction, or (None, reason)."""
+def _pinned_problem(pin: dict, d: dict, want: str, src: Path, mpath: Path, model_sha256: str | None) -> str | None:
+    """For a pinned version: the recorded hashes and the files on disk must match ALL three trusted hashes."""
+    if want != pin["holdout_sha256"]:
+        return "recorded hold-out hash differs from the trusted version pin"
+    if d.get("metadata_sha256") and d["metadata_sha256"] != pin["metadata_sha256"]:
+        return "recorded model metadata hash differs from the trusted pin"
+    if model_sha256 is not None and model_sha256 != pin["model_sha256"]:
+        return "recorded model artifact hash differs from the trusted version pin"
+    if _sha(mpath) != pin["metadata_sha256"]:
+        return "model metadata changed since the prediction (SHA256 mismatch with the trusted pin)"
+    model = src.parent / "model.joblib"
+    if not model.exists() or _sha(model) != pin["model_sha256"]:
+        return "model artifact missing or changed (SHA256 mismatch with the trusted pin)"
+    return None
+
+
+def evaluation_evidence(distribution_json: str | None, cfg: ConfidenceConfig, model_version: str | None = None,
+                        model_sha256: str | None = None) -> tuple[dict | None, str | None]:
+    """Hold-out evidence of the exact model that produced a totals prediction, or (None, reason).
+
+    A PINNED ``model_version`` (``integrity.TRUSTED_VERSIONS``) must match all three trusted hashes - hold-out file,
+    metadata.json and model.joblib - both as recorded with the prediction and on disk; a recorded hash never
+    overrides a pin. An unpinned version relies on the hashes recorded with the prediction (hold-out and metadata)."""
     try:
         d = json.loads(distribution_json or "")
         src = Path(d["residual_source"])
@@ -194,8 +262,25 @@ def evaluation_evidence(distribution_json: str | None, cfg: ConfidenceConfig) ->
         return None, "model evaluation file not found"
     if _sha(src) != want:
         return None, "model evaluation file changed since the prediction (SHA256 mismatch)"
+    mpath = src.parent / "metadata.json"
+    if not mpath.exists():
+        return None, "model metadata missing"
     try:
-        meta = json.loads((src.parent / "metadata.json").read_text(encoding="utf-8"))
+        pin = version_pin(model_version)                # an alias of a pinned name is never treated as unpinned
+    except PinIntegrityError as exc:
+        return None, f"model version cannot be trusted: {exc}"
+    if pin:
+        why = _pinned_problem(pin, d, want, src, mpath, model_sha256)
+        if why:
+            return None, why
+    else:
+        trusted = d.get("metadata_sha256")
+        if not trusted:
+            return None, "model metadata has no trusted hash (cannot be verified)"
+        if _sha(mpath) != trusted:
+            return None, "model metadata changed since the prediction (SHA256 mismatch)"
+    try:
+        meta = json.loads(mpath.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None, "model metadata missing"
     h = pd.read_csv(src, dtype={"game_id": str})
@@ -266,6 +351,7 @@ def load_predictions(db_path: Path | None = None) -> pd.DataFrame:
             "SELECT 'totals_model' AS source, p.prediction_id, p.game_id, p.game_date, p.tipoff_utc, "
             "p.away_team || ' @ ' || p.home_team AS matchup, p.model_version, p.created_at_utc AS created_raw, "
             "p.pred_total, p.total_lo, p.total_hi, p.interval_level, p.distribution_json, p.details_json, "
+            "p.model_artifact_sha256, "
             + ("s.actual_total, s.settled_at_utc AS settled_raw" if settled else
                "NULL AS actual_total, NULL AS settled_raw") + " FROM totals_predictions p "
             + ("LEFT JOIN totals_settlements s ON s.prediction_id = p.prediction_id AND s.outcome = 'final'"
@@ -274,7 +360,8 @@ def load_predictions(db_path: Path | None = None) -> pd.DataFrame:
         frames.append(read_sql_ro(
             "SELECT 'winner_engine' AS source, prediction_id, game_id, game_date, tipoff_utc, "
             "away_team || ' @ ' || home_team AS matchup, model_version, created_at AS created_raw, pred_total, "
-            "total_lo, total_hi, interval_level, NULL AS distribution_json, details_json, CASE WHEN actual_home_pts "
+            "total_lo, total_hi, interval_level, NULL AS distribution_json, details_json, "
+            "NULL AS model_artifact_sha256, CASE WHEN actual_home_pts "
             "IS NOT NULL AND actual_away_pts IS NOT NULL THEN actual_home_pts + actual_away_pts END AS actual_total, "
             "settled_at AS settled_raw FROM predictions WHERE game_id IS NOT NULL", db_path=db_path))
     frames = [f for f in frames if not f.empty]
@@ -345,10 +432,13 @@ def assess(row: dict, preds: pd.DataFrame, market: dict | None, cfg: ConfidenceC
     if row["source"] != "totals_model":
         insufficient.append("no out-of-sample totals evaluation of this exact model version")
     else:
-        key = row.get("distribution_json")
+        dist, version = row.get("distribution_json"), row.get("model_version")
+        model_sha = row.get("model_artifact_sha256")
+        model_sha = None if model_sha is None or (isinstance(model_sha, float) and math.isnan(model_sha)) else model_sha
+        key = (dist, version, model_sha)
         cache = evidence_cache if evidence_cache is not None else {}
         if key not in cache:
-            cache[key] = evaluation_evidence(key, cfg)
+            cache[key] = evaluation_evidence(dist, cfg, version, model_sha)
         ev, why = cache[key]
         if ev is None:
             insufficient.append(why)
@@ -526,6 +616,9 @@ def assess(row: dict, preds: pd.DataFrame, market: dict | None, cfg: ConfidenceC
         available = [x for x in (hist_reason, prospective_reason if has_pr else None, market_reason) if x]
         explanation = (f"{cls} ({basis}): available - " + "; ".join(x.rstrip(".") for x in available)
                        + ". Missing - " + "; ".join(x.rstrip(".") for x in missing_ev))
+    if cfg.relaxed:
+        warnings.append(RELAXED_NOTE)
+    out.update(settings="relaxed" if cfg.relaxed else ("non-default (stricter)" if cfg.non_default() else "default"))
     out.update(classification=cls, evidence_basis=basis, explanation=explanation.rstrip(".") + ".",
                missing_evidence=missing_ev, reasons=reasons, warnings=warnings + weak + insufficient,
                thresholds=ev["thresholds"] if ev else None)

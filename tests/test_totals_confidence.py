@@ -23,7 +23,8 @@ T0 = datetime(2031, 1, 20, 12, tzinfo=UTC)
 FRESH = {"prediction_date": "2031-01-20", "expected_games": 300, "postponed_or_cancelled": 0,
          "latest_complete_date": "2031-01-19"}
 CFG = K.ConfidenceConfig()
-SMALL = K.ConfidenceConfig(prospective_precision=0.5, min_check=5, min_clusters=8)   # small needs for HIGH tests
+# small sample needs for HIGH tests on synthetic data: explicitly relaxed (refused without relaxed=True)
+SMALL = K.ConfidenceConfig(prospective_precision=0.5, min_check=5, min_clusters=8, relaxed=True)
 # Real t002 hold-out file for the replica test: NBA_EDGE_T002_HOLDOUT, else the repository's artifacts folder.
 # The test is skipped when the file is not present (artifacts are not under version control).
 T002 = Path(os.environ.get("NBA_EDGE_T002_HOLDOUT") or Path(__file__).resolve().parent.parent / "artifacts"
@@ -64,11 +65,14 @@ def _evidence(tmp_path, name="ev", n=3000, model_sd=15.0, base_sd=18.0, coverage
     d.mkdir()
     csv = d / "holdout_predictions.csv"
     pd.concat(frames).to_csv(csv, index=False)
+    dist = {"residual_source": str(csv), "residual_sha256": hashlib.sha256(csv.read_bytes()).hexdigest(),
+            "method": "empirical"}
     if metadata:
-        (d / "metadata.json").write_text(json.dumps({"kind": "test", "holdout_metrics": {"selected": {
+        meta = d / "metadata.json"
+        meta.write_text(json.dumps({"kind": "test", "holdout_metrics": {"selected": {
             "interval_coverage": {"total": coverage, "level": 0.8, "residual_source": "earlier season residuals"}}}}))
-    return json.dumps({"residual_source": str(csv), "residual_sha256": hashlib.sha256(csv.read_bytes()).hexdigest(),
-                       "method": "empirical"})
+        dist["metadata_sha256"] = hashlib.sha256(meta.read_bytes()).hexdigest()    # as the recorder now stores it
+    return json.dumps(dist)
 
 
 @pytest.fixture
@@ -112,12 +116,18 @@ def _with_snapshots(db, game, tipoff, market):
                                   'mapped', ?)""",
                                (e["source_bookmaker"], f"ev{_N['n']}", game, e["captured_at_utc"], _iso(tipoff),
                                 f"h{_N['n']}", e["captured_at_utc"])).lastrowid
+            for sel, odds in (("over", e["over_odds"]), ("under", e["under_odds"])):     # the snapshot's own quotes
+                conn.execute("""INSERT INTO market_quotes(snapshot_id, game_id, bookmaker, market_key, market_name,
+                                selection, line, decimal_odds, implied_probability, captured_at_utc,
+                                source_event_id) VALUES (?, ?, ?, 'total', 'totals', ?, ?, ?, ?, ?, ?)""",
+                             (sid, game, e["source_bookmaker"], sel, e["line"], odds, 1 / odds,
+                              e["captured_at_utc"], f"ev{_N['n']}"))
             entries.append({**e, "snapshot_id": sid})
     return {**market, "bookmakers": entries}
 
 
 def _pred(db, dist, *, total=225.0, width=40.0, version="t_test", created=T0, tipoff=None, game=None,
-          freshness=FRESH, actual=None, settled=None, market=None):
+          freshness=FRESH, actual=None, settled=None, market=None, model_sha="0" * 64):
     _N["n"] += 1
     game = game or f"G{_N['n']}"
     tipoff = tipoff or created + timedelta(hours=8)
@@ -125,7 +135,7 @@ def _pred(db, dist, *, total=225.0, width=40.0, version="t_test", created=T0, ti
         market = _with_snapshots(db, game, tipoff, market)
     row = {"game_id": game, "game_date": tipoff.strftime("%Y-%m-%d"), "tipoff_utc": _iso(tipoff), "home_team_id": 1, "away_team_id": 2,
            "home_team": "HHH", "away_team": "AAA", "created_at_utc": _iso(created), "model_name": "totals:test",
-           "model_version": version, "model_artifact": "x", "model_artifact_sha256": "0" * 64,
+           "model_version": version, "model_artifact": "x", "model_artifact_sha256": model_sha,
            "pred_home_pts": total / 2 + 2, "pred_away_pts": total / 2 - 2, "pred_total": total, "pred_margin": 4.0,
            "interval_level": 0.8, "total_lo": total - width / 2, "total_hi": total + width / 2, "margin_lo": -10,
            "margin_hi": 18, "home_lo": 100, "home_hi": 130, "away_lo": 95, "away_hi": 125, "residual_sd": 15.0,
@@ -371,8 +381,9 @@ def test_thresholds_are_derived_and_configurable(tmp_path, monkeypatch):
     assert t["min_eval_games"] == math.ceil(n_iid * ev["deff_mae"]) and ev["deff_mae"] >= 1
     assert t["coverage_tolerance"] == pytest.approx(ev["t_crit"] * math.sqrt(0.8 * 0.2 / 3000 * ev["deff_coverage"]))
     assert ev["t_crit"] == pytest.approx(K.t_crit(CFG, ev["clusters"])) and ev["t_crit"] > 1.96
-    monkeypatch.setenv("NBA_EDGE_CONF_CLUSTER", "date")
-    assert K.ConfidenceConfig.from_env().cluster == "date"
+    monkeypatch.setenv("NBA_EDGE_CONF_CLUSTER", "date")              # finer clusters would weaken the safeguard
+    with pytest.raises(ValueError, match="only 'week' is allowed"):
+        K.ConfidenceConfig.from_env()
     monkeypatch.setenv("NBA_EDGE_CONF_CLUSTER", "month")
     with pytest.raises(ValueError):
         K.ConfidenceConfig.from_env()
@@ -391,6 +402,7 @@ def test_t002_recorded_predictions_stay_medium_historical_only(cdb):
           "latest_complete_date": "2026-11-15"}
     totals = [220.13, 241.98, 235.75, 220.88, 239.65, 230.43, 236.92, 229.36]
     pids = [_pred(cdb, dist, total=t, width=48.8, version="t002_20261116-111426", created=created, freshness=fr,
+                  model_sha=K.TRUSTED_VERSIONS["t002_20261116-111426"]["model_sha256"],
                   game=f"00226002{45 + i}") for i, t in enumerate(totals)]
     out = K.assess_all(cdb, None, CFG).set_index("prediction_id").loc[pids]
     assert set(out["classification"]) == {K.MEDIUM} and set(out["evidence_basis"]) == {"historical evidence only"}
@@ -499,7 +511,7 @@ def test_prospective_degradation_is_low(cdb, tmp_path):
 def test_stable_but_small_prospective_record_is_inconclusive(cdb, tmp_path):
     dist = _evidence(tmp_path)
     _prospective(cdb, dist)
-    r = _one(cdb, _pred(cdb, dist, market=_stored_market(T0)), cfg=K.ConfidenceConfig(min_check=5))
+    r = _one(cdb, _pred(cdb, dist, market=_stored_market(T0)), cfg=K.ConfidenceConfig(min_check=5, relaxed=True))
     assert r["classification"] == K.MEDIUM
     assert r["evidence_basis"] == "historical and market evidence; prospective validation incomplete"
     w = " ".join(r["warnings"])
@@ -557,3 +569,282 @@ def test_inconsistent_market_timestamps_are_rejected(cdb, tmp_path):
     bad = _stored_market(T0, observed_at_utc="2031-01-20T11:50:00")                      # no timezone
     r = _one(cdb, _pred(cdb, dist, market=bad), cfg=SMALL)
     assert r["classification"] == K.MEDIUM and "invalid observation timestamp" in r["market"]
+
+
+
+# ---------------------------------------------------------------- F3: confidence settings cannot be weakened
+
+@pytest.mark.parametrize("env,value", [("NBA_EDGE_CONF_Z", "1.9"), ("NBA_EDGE_CONF_Z", "0.01"),
+                                       ("NBA_EDGE_CONF_EVAL_PRECISION", "0.06"), ("NBA_EDGE_CONF_EVAL_PRECISION", "9"),
+                                       ("NBA_EDGE_CONF_PROSPECTIVE_PRECISION", "0.11"),
+                                       ("NBA_EDGE_CONF_PROSPECTIVE_PRECISION", "5"),
+                                       ("NBA_EDGE_CONF_MIN_CHECK", "29"), ("NBA_EDGE_CONF_MIN_CHECK", "1"),
+                                       ("NBA_EDGE_CONF_MIN_CLUSTERS", "19"), ("NBA_EDGE_CONF_MIN_CLUSTERS", "2"),
+                                       ("NBA_EDGE_CONF_POWER", "0.79"), ("NBA_EDGE_CONF_CLUSTER", "date")])
+def test_weakened_confidence_settings_are_refused(monkeypatch, env, value):
+    monkeypatch.setenv(env, value)
+    with pytest.raises(ValueError, match="weaker than the safeguards"):
+        K.ConfidenceConfig.from_env()
+
+
+@pytest.mark.parametrize("env,value", [("NBA_EDGE_CONF_Z", "inf"), ("NBA_EDGE_CONF_Z", "nan"),
+                                       ("NBA_EDGE_CONF_Z", "-3"), ("NBA_EDGE_CONF_Z", "abc"),
+                                       ("NBA_EDGE_CONF_POWER", "1.0"), ("NBA_EDGE_CONF_MIN_CHECK", "30.5"),
+                                       ("NBA_EDGE_CONF_EVAL_PRECISION", "0")])
+def test_invalid_confidence_settings_are_refused(monkeypatch, env, value):
+    monkeypatch.setenv(env, value)
+    with pytest.raises(ValueError):
+        K.ConfidenceConfig.from_env()
+
+
+def test_stricter_confidence_settings_are_kept_and_reported(monkeypatch):
+    monkeypatch.setenv("NBA_EDGE_CONF_Z", "2.58")
+    monkeypatch.setenv("NBA_EDGE_CONF_MIN_CLUSTERS", "25")
+    cfg = K.ConfidenceConfig.from_env()
+    assert (cfg.z, cfg.min_clusters, cfg.relaxed) == (2.58, 25, False) and cfg.weakened() == []
+    assert cfg.non_default() == ["NBA_EDGE_CONF_Z=2.58 (default 1.96)", "NBA_EDGE_CONF_MIN_CLUSTERS=25 (default 20)"]
+
+
+def test_weakened_programmatic_config_requires_explicit_relaxed_flag(cdb, tmp_path):
+    with pytest.raises(ValueError):
+        K.ConfidenceConfig(min_clusters=8)
+    dist = _evidence(tmp_path)
+    _prospective(cdb, dist)
+    r = _one(cdb, _pred(cdb, dist, market=_stored_market(T0)), cfg=SMALL)
+    assert r["classification"] == K.HIGH and r["settings"] == "relaxed" and K.RELAXED_NOTE in r["warnings"]
+    assert _one(cdb, _pred(cdb, dist), cfg=CFG)["settings"] == "default"
+
+
+def test_weakened_environment_never_produces_a_classification_on_the_page(cdb, tmp_path, monkeypatch):
+    _pred(cdb, _evidence(tmp_path))
+    monkeypatch.setenv("NBA_EDGE_CONF_PROSPECTIVE_PRECISION", "5")
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.run()
+    at.switch_page("app_pages/prediction_confidence.py").run()
+    assert not at.exception and any("weaker than the safeguards" in e.value for e in at.error)
+    assert not [d for d in at.dataframe if "Confidence" in d.value.columns]
+
+
+def test_stricter_environment_shows_a_visible_note(cdb, tmp_path, monkeypatch):
+    _pred(cdb, _evidence(tmp_path))
+    monkeypatch.setenv("NBA_EDGE_CONF_Z", "2.58")
+    monkeypatch.setenv("NBA_EDGE_DECISION_MAX_AGE_MINUTES", "30")
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.run()
+    at.switch_page("app_pages/prediction_confidence.py").run()
+    texts = [w.value for w in at.warning]
+    assert not at.exception and any("NBA_EDGE_CONF_Z=2.58" in t for t in texts)
+    assert any("at most 30 min" in t for t in texts)
+
+
+# ---------------------------------------------------------------- F6: metadata integrity
+
+def test_edited_metadata_cannot_alter_the_confidence_result(cdb, tmp_path):
+    dist = _evidence(tmp_path)
+    pid = _pred(cdb, dist)
+    assert _one(cdb, pid)["classification"] == K.MEDIUM
+    meta = Path(json.loads(dist)["residual_source"]).parent / "metadata.json"
+    edited = json.loads(meta.read_text())
+    edited["holdout_metrics"]["selected"]["interval_coverage"]["total"] = 0.60     # would make it LOW if trusted
+    meta.write_text(json.dumps(edited))
+    r = _one(cdb, pid)
+    assert r["classification"] == K.INSUFFICIENT
+    assert "model metadata changed since the prediction (SHA256 mismatch)" in r["explanation"]
+    assert "60.0%" not in r["explanation"]
+
+
+def test_metadata_without_a_trusted_hash_is_not_used(cdb, tmp_path):
+    d = json.loads(_evidence(tmp_path))
+    d.pop("metadata_sha256")                                                     # recorded before hashes existed
+    r = _one(cdb, _pred(cdb, json.dumps(d)))
+    assert r["classification"] == K.INSUFFICIENT and "no trusted hash" in r["explanation"]
+
+
+T002_V = "t002_20261116-111426"
+
+
+def test_t002_is_pinned_by_version_with_all_three_genuine_hashes():
+    assert K.TRUSTED_VERSIONS[T002_V] == {
+        "holdout_sha256": "e1cbe8b7bf30d43afe9ea05c785c2423483b6856884ae7bee11db6b9f4ff4af5",
+        "metadata_sha256": "a3226a286e079a04c4d4e45ff41c95d3556f9c305cc7966ae1b1360f0af959e2",
+        "model_sha256": "5f292dd4dff59acd49cd7591a12a599686c917ffa97513f89f4464f693832ec7"}
+
+
+# ---------------------------------------------------------------- N1: pinned versions (all three files)
+
+def _pinned_version(tmp_path, monkeypatch, version="t_pinned", name="pinned"):
+    """Synthetic evidence of a version pinned (as t002 is) to the genuine hashes of all three of its files."""
+    d = json.loads(_evidence(tmp_path, name=name))
+    folder = Path(d["residual_source"]).parent
+    (folder / "model.joblib").write_bytes(b"synthetic model bytes " + name.encode())
+    sha = lambda f: hashlib.sha256((folder / f).read_bytes()).hexdigest()  # noqa: E731
+    pin = {"holdout_sha256": sha("holdout_predictions.csv"), "metadata_sha256": sha("metadata.json"),
+           "model_sha256": sha("model.joblib")}
+    monkeypatch.setitem(K.TRUSTED_VERSIONS, version, pin)
+    return d, folder, pin
+
+
+def _edit_metadata(folder, coverage):
+    meta = folder / "metadata.json"
+    m = json.loads(meta.read_text())
+    m["holdout_metrics"]["selected"]["interval_coverage"]["total"] = coverage
+    meta.write_text(json.dumps(m))
+    return hashlib.sha256(meta.read_bytes()).hexdigest()
+
+
+def _edit_holdout(folder):
+    f = folder / "holdout_predictions.csv"
+    h = pd.read_csv(f, dtype={"game_id": str})
+    h.loc[h.index[0], "pred_total"] += 0.001
+    h.to_csv(f, index=False)
+    return hashlib.sha256(f.read_bytes()).hexdigest()
+
+
+def _pinned_pred(cdb, d, pin, version="t_pinned", **over):
+    return _pred(cdb, json.dumps({**d, **over}), version=version, model_sha=over.pop("model", pin["model_sha256"]))
+
+
+def test_genuine_pinned_version_is_trusted(cdb, tmp_path, monkeypatch):
+    d, _, pin = _pinned_version(tmp_path, monkeypatch)
+    assert _one(cdb, _pinned_pred(cdb, d, pin))["classification"] == K.MEDIUM
+
+
+def test_legacy_pinned_rows_without_a_recorded_metadata_hash_are_trusted(cdb, tmp_path, monkeypatch):
+    d, _, pin = _pinned_version(tmp_path, monkeypatch)
+    d.pop("metadata_sha256")                                             # recorded before the field existed
+    assert _one(cdb, _pinned_pred(cdb, d, pin))["classification"] == K.MEDIUM
+
+
+def test_metadata_only_modification_is_rejected(cdb, tmp_path, monkeypatch):
+    d, folder, pin = _pinned_version(tmp_path, monkeypatch)
+    pid = _pinned_pred(cdb, d, pin)
+    _edit_metadata(folder, 0.95)
+    r = _one(cdb, pid)
+    assert r["classification"] == K.INSUFFICIENT and "model metadata changed" in r["explanation"]
+
+
+def test_holdout_only_modification_is_rejected(cdb, tmp_path, monkeypatch):
+    d, folder, pin = _pinned_version(tmp_path, monkeypatch)
+    pid = _pinned_pred(cdb, d, pin)
+    _edit_holdout(folder)
+    r = _one(cdb, pid)
+    assert r["classification"] == K.INSUFFICIENT and "model evaluation file changed" in r["explanation"]
+
+
+def test_simultaneous_metadata_and_holdout_modification_is_rejected(cdb, tmp_path, monkeypatch):
+    """The reviewed bypass: both files edited and a NEW prediction recording the edited hashes."""
+    d, folder, pin = _pinned_version(tmp_path, monkeypatch)
+    new_meta, new_holdout = _edit_metadata(folder, 0.95), _edit_holdout(folder)
+    r = _one(cdb, _pinned_pred(cdb, d, pin, residual_sha256=new_holdout, metadata_sha256=new_meta))
+    assert r["classification"] == K.INSUFFICIENT
+    assert "recorded hold-out hash differs from the trusted version pin" in r["explanation"]
+    assert "95.0%" not in r["explanation"]
+
+
+def test_model_artifact_modification_is_rejected(cdb, tmp_path, monkeypatch):
+    d, folder, pin = _pinned_version(tmp_path, monkeypatch)
+    pid = _pinned_pred(cdb, d, pin)
+    (folder / "model.joblib").write_bytes(b"tampered model")
+    r = _one(cdb, pid)
+    assert r["classification"] == K.INSUFFICIENT and "model artifact missing or changed" in r["explanation"]
+
+
+@pytest.mark.parametrize("field", ["metadata_sha256", "model"])
+def test_recorded_hashes_cannot_override_the_version_pin(cdb, tmp_path, monkeypatch, field):
+    d, folder, pin = _pinned_version(tmp_path, monkeypatch)
+    if field == "metadata_sha256":
+        edited = _edit_metadata(folder, 0.95)                               # recorded hash = the edited file
+        r = _one(cdb, _pinned_pred(cdb, d, pin, metadata_sha256=edited))
+        assert "recorded model metadata hash differs from the trusted pin" in r["explanation"]
+    else:
+        r = _one(cdb, _pinned_pred(cdb, d, pin, model="1" * 64))            # files intact, recorded model differs
+        assert "recorded model artifact hash differs from the trusted version pin" in r["explanation"]
+    assert r["classification"] == K.INSUFFICIENT
+
+
+def test_pins_cannot_be_overridden_by_environment(cdb, tmp_path, monkeypatch):
+    d, folder, pin = _pinned_version(tmp_path, monkeypatch)
+    edited = _edit_metadata(folder, 0.95)
+    for k in ("NBA_EDGE_METADATA_SHA256", "NBA_EDGE_TRUSTED_VERSIONS", "NBA_EDGE_KNOWN_METADATA_SHA256"):
+        monkeypatch.setenv(k, edited)
+    assert _one(cdb, _pinned_pred(cdb, d, pin))["classification"] == K.INSUFFICIENT
+
+
+def test_unpinned_versions_keep_the_recorded_hash_fallback(cdb, tmp_path):
+    dist = _evidence(tmp_path)
+    assert K.version_pin("t_test") is None
+    assert _one(cdb, _pred(cdb, dist))["classification"] == K.MEDIUM
+
+
+@pytest.mark.skipif(not T002.exists(), reason="t002 artifacts not present on this machine")
+def test_t002_genuine_files_pass_and_recorded_hashes_cannot_override():
+    pin = K.TRUSTED_VERSIONS[T002_V]
+    for f, key in (("holdout_predictions.csv", "holdout_sha256"), ("metadata.json", "metadata_sha256"),
+                   ("model.joblib", "model_sha256")):
+        assert hashlib.sha256((T002.parent / f).read_bytes()).hexdigest() == pin[key]
+    legacy = {"residual_source": T002.as_posix(), "residual_sha256": pin["holdout_sha256"]}
+    for dist in (legacy, {**legacy, "metadata_sha256": pin["metadata_sha256"]}):
+        ev, why = K.evaluation_evidence(json.dumps(dist), CFG, T002_V, pin["model_sha256"])
+        assert why is None and ev["n"] == 1230
+    ev, why = K.evaluation_evidence(json.dumps({**legacy, "metadata_sha256": "f" * 64}), CFG, T002_V,
+                                    pin["model_sha256"])
+    assert ev is None and "differs from the trusted pin" in why
+    ev, why = K.evaluation_evidence(json.dumps(legacy), CFG, T002_V, "f" * 64)
+    assert ev is None and "recorded model artifact hash differs" in why
+
+
+
+# ---------------------------------------------------------------- Windows path-alias safety of version pins
+
+@pytest.mark.parametrize("alias", ["T002_20261116-111426", "t002_20261116-111426.", "t002_20261116-111426 ",
+                                   "T002_20261116-111426. .", "t002_20261116-111426.."])
+def test_alias_of_a_pinned_version_is_refused_not_unpinned(alias):
+    from nba_edge.totals import integrity
+    assert integrity.canonical_key(alias) == "t002_20261116-111426"
+    with pytest.raises(integrity.PinIntegrityError, match="is an alias of pinned version"):
+        integrity.version_pin(alias)
+    assert integrity.pin_mismatches is not None
+    with pytest.raises(integrity.PinIntegrityError):
+        integrity.pin_mismatches(alias, None, None, None)
+
+
+def test_exact_pinned_name_and_distinct_unpinned_names_resolve_normally():
+    from nba_edge.totals import integrity
+    assert integrity.version_pin(T002_V)["model_sha256"].startswith("5f292dd4")
+    for other in ("t003_20261201-000000", "t002_20261116-111427", "t002", "t_test"):
+        assert integrity.version_pin(other) is None                       # genuinely distinct: unpinned
+
+
+def test_duplicate_canonical_registry_keys_are_refused(monkeypatch):
+    from nba_edge.totals import integrity
+    monkeypatch.setitem(integrity.TRUSTED_VERSIONS, "T002_20261116-111426.", dict(integrity.TRUSTED_VERSIONS[T002_V]))
+    with pytest.raises(integrity.PinIntegrityError, match="ambiguous pin registry"):
+        integrity.version_pin(T002_V)
+    with pytest.raises(integrity.PinIntegrityError, match="ambiguous pin registry"):
+        integrity.version_pin("t_unrelated")                              # the whole registry is untrusted
+
+
+@pytest.mark.parametrize("alias", ["T_PINNED", "t_pinned.", "t_pinned "])
+def test_alias_rows_are_insufficient_in_confidence_never_unpinned(cdb, tmp_path, monkeypatch, alias):
+    d, folder, pin = _pinned_version(tmp_path, monkeypatch)                # pinned as "t_pinned"
+    new_meta, new_holdout = _edit_metadata(folder, 0.95), _edit_holdout(folder)
+    tampered = {**d, "residual_sha256": new_holdout, "metadata_sha256": new_meta}
+    r = _one(cdb, _pred(cdb, json.dumps(tampered), version=alias, model_sha=pin["model_sha256"]))
+    assert r["classification"] == K.INSUFFICIENT and "is an alias of pinned version 't_pinned'" in r["explanation"]
+    assert "95.0%" not in r["explanation"]
+
+
+def test_ambiguous_registry_makes_confidence_insufficient(cdb, tmp_path, monkeypatch):
+    d, _, pin = _pinned_version(tmp_path, monkeypatch)
+    monkeypatch.setitem(K.TRUSTED_VERSIONS, "T_Pinned", dict(pin))
+    r = _one(cdb, _pinned_pred(cdb, d, pin))
+    assert r["classification"] == K.INSUFFICIENT and "ambiguous pin registry" in r["explanation"]
+
+
+@pytest.mark.skipif(not T002.exists(), reason="t002 artifacts not present on this machine")
+@pytest.mark.parametrize("alias", ["T002_20261116-111426", "t002_20261116-111426."])
+def test_t002_aliases_cannot_be_evaluated_as_unpinned(alias):
+    pin = K.TRUSTED_VERSIONS[T002_V]
+    dist = {"residual_source": T002.as_posix(), "residual_sha256": pin["holdout_sha256"]}
+    ev, why = K.evaluation_evidence(json.dumps(dist), CFG, alias, pin["model_sha256"])
+    assert ev is None and "is an alias of pinned version" in why

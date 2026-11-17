@@ -19,11 +19,15 @@ Per snapshot (one bookmaker payload) the total market is accepted only if:
 Valid snapshots are grouped per bookmaker IDENTITY (``market_config.bookmaker_identity``: provider + region +
 canonical name, key "provider:region:Name"; the ``bookmaker`` field of every snapshot / selection entry is that key
 and ``bookmaker_name`` the canonical brand) so the same brand from another source or region is never merged. Each
-identity's snapshots are passed to the existing observation-aware selector
-(``markets.intelligence.select_aligned``) so decision-time and closing prices follow exactly the rules already
-used for moneyline evidence:
-    decision  latest valid pre-tipoff snapshot OBSERVED at or before the prediction time, no older than
-              NBA_EDGE_DECISION_MAX_AGE_MINUTES (default 60) at that moment
+identity's snapshots are passed to the observation-aware totals selector (``select_for_totals``, which mirrors the
+rules of ``markets.intelligence.select_aligned`` used for moneyline evidence, with the totals limit below):
+    decision  latest valid pre-tipoff snapshot OBSERVED at or before the prediction time, no older than the effective
+              totals decision-time limit at that moment (``market_config.decision_limit``):
+                - the totals-specific limit NBA_EDGE_TOTALS_DECISION_MAX_AGE_MINUTES, default 60, whole minutes 1-60;
+                - a valid, stricter shared decision-age setting (NBA_EDGE_DECISION_MAX_AGE_MINUTES, else
+                  NBA_EDGE_ODDS_STALE_MINUTES) also applies - the effective limit is the smaller of the two;
+                - a weaker (longer) or invalid shared setting is ignored for totals and can never weaken totals
+                  freshness enforcement; an invalid totals-specific setting raises TotalsConfigError.
     closing   latest valid pre-tipoff snapshot, only once tipoff has passed, observed within
               NBA_EDGE_CLOSING_MAX_GAP_MINUTES (default 60) of tipoff
 No-vig probabilities come from ``markets.odds_math.market_summary`` (implied / overround).
@@ -38,9 +42,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from nba_edge.markets import config as mcfg
 from nba_edge.markets.ingest import QUOTES_SQL
-from nba_edge.markets.intelligence import select_aligned
+from nba_edge.markets import config as mcfg
 from nba_edge.markets.odds_math import InvalidOdds, market_summary, parse_decimal_odds
 from nba_edge.totals import market_config as mc
 from nba_edge.totals.data import read_sql_ro
@@ -257,20 +260,63 @@ def _entry(choice: dict) -> dict:
             **{k: s[k] for k in _ENTRY_FIELDS}}
 
 
+def select_for_totals(snaps: list[dict], created: pd.Timestamp, tip: pd.Timestamp | None, now: pd.Timestamp,
+                      decision_max_age: float) -> dict:
+    """Decision / closing snapshot for one bookmaker identity. Same rules as ``markets.intelligence.select_aligned``
+    (the snapshot current at time t is the one with the latest observation <= t; decision = current at the
+    prediction, closing = last pre-tipoff observation within NBA_EDGE_CLOSING_MAX_GAP_MINUTES of tipoff) - except
+    that the decision-time limit is the effective TOTALS limit passed in (``market_config.decision_max_age_minutes``),
+    so a weaker shared setting never admits older lines and an invalid shared setting cannot break totals."""
+    pairs = sorted(((parse_utc(o), sn) for sn in snaps for o in (sn.get("observed") or [sn["captured_at_utc"]])),
+                   key=lambda x: (x[0], x[1]["captured_at_utc"], x[1]["snapshot_id"]))
+    pre = [(t, sn) for t, sn in pairs if tip is None or t < tip]
+    out = {}
+
+    def pick(t, sn):
+        return {"snapshot": sn, "reason": None, "observed_at_utc": _iso(t)}
+
+    before = [(t, sn) for t, sn in pre if t <= created]
+    if not before:
+        out["decision"] = {"snapshot": None, "reason": "Decision-time odds unavailable."}
+    else:
+        t, sn = before[-1]
+        age = (created - t).total_seconds() / 60
+        out["decision"] = pick(t, sn) if age <= decision_max_age else {
+            "snapshot": None, "reason": f"Decision-time odds unavailable (latest odds confirmed {age:.0f} min before "
+                                        f"the prediction - stale; totals limit {decision_max_age:g} min)."}
+    if tip is None:
+        out["closing"] = {"snapshot": None, "reason": "Tipoff time unknown."}
+    elif now < tip:
+        out["closing"] = {"snapshot": None, "reason": "Game has not started; closing price not yet known."}
+    elif not pre:
+        out["closing"] = {"snapshot": None, "reason": "No pre-tipoff odds were captured."}
+    else:
+        t, sn = pre[-1]
+        gap = (tip - t).total_seconds() / 60
+        out["closing"] = pick(t, sn) if gap <= mcfg.closing_max_gap_minutes() else {
+            "snapshot": None, "reason": f"Closing odds unavailable (last pre-tipoff odds were confirmed "
+                                        f"{gap / 60:.1f} h before tipoff)."}
+    return out
+
+
 def select_total_lines(game_id: str, prediction_created_at, db_path: Path | None = None, now=None,
                        stored_before=None) -> dict:
-    """Decision-time and closing total lines per allowlisted bookmaker, selected independently. With
-    ``stored_before`` only evidence already stored at that time is considered (see ``load_total_snapshots``)."""
+    """Decision-time and closing total lines per allowlisted bookmaker, selected independently with the effective
+    totals decision-time limit (``market_config.decision_limit``; an invalid totals-specific setting raises
+    ``TotalsConfigError``). With ``stored_before`` only evidence already stored at that time is considered (see
+    ``load_total_snapshots``)."""
+    limit = mc.decision_max_age_minutes()
     created = parse_utc(prediction_created_at)
     loaded = load_total_snapshots(game_id, db_path, now, stored_before=stored_before)
     out = {"game_id": game_id, "tipoff_utc": loaded["tipoff_utc"], "prediction_created_at_utc": _iso(created),
-           "bookmakers": {}, "rejected": loaded["rejected"], "stored_after": loaded["stored_after"]}
+           "decision_max_age_minutes": limit, "bookmakers": {}, "rejected": loaded["rejected"],
+           "stored_after": loaded["stored_after"]}
     if loaded["tipoff_utc"] is None:
         return out
     tip = parse_utc(loaded["tipoff_utc"])
     now_ts = _now_ts(now)
     for book, snaps in sorted(loaded["valid"].items()):
-        chosen = select_aligned(snaps, created, tip, now_ts)
+        chosen = select_for_totals(snaps, created, tip, now_ts, limit)
         decision = _entry(chosen["decision"])
         if created >= tip:
             decision = {"available": False, "reason": "prediction made at or after tipoff"}
@@ -349,19 +395,88 @@ def _stored_entry_problem(b, created: pd.Timestamp, tip: pd.Timestamp | None, ma
     return why
 
 
-def _snapshot_fixtures(ids: list[int], db_path) -> dict[int, str | None] | None:
-    """Fixture of each stored snapshot, resolved exactly as the reader does (``COALESCE(snapshot.game_id, confirmed
-    event mapping)``); None if the odds tables cannot be read."""
+def _snapshot_records(ids: list[int], db_path) -> dict[int, dict] | None:
+    """What the database holds for each referenced snapshot: its fixture (resolved exactly as the reader does,
+    ``COALESCE(snapshot.game_id, confirmed event mapping)``), provider, source bookmaker, capture and storage times
+    and its full-game total quotes. None if the odds tables cannot be read."""
     if not ids:
         return {}
+    ph = ",".join("?" * len(ids))
     try:
-        df = read_sql_ro("SELECT s.snapshot_id, COALESCE(s.game_id, mm.game_id) AS game_id FROM odds_snapshots s "
-                         "LEFT JOIN market_event_mappings mm ON mm.provider = s.provider AND "
-                         f"mm.external_event_id = s.external_event_id WHERE s.snapshot_id IN ({','.join('?' * len(ids))})",
-                         tuple(ids), db_path=db_path)
+        snaps = read_sql_ro("SELECT s.snapshot_id, COALESCE(s.game_id, mm.game_id) AS game_id, s.provider, s.bookmaker, "
+                            "s.captured_at_utc, s.created_at_utc FROM odds_snapshots s LEFT JOIN market_event_mappings mm "
+                            "ON mm.provider = s.provider AND mm.external_event_id = s.external_event_id "
+                            f"WHERE s.snapshot_id IN ({ph})", tuple(ids), db_path=db_path)
+        quotes = read_sql_ro(f"SELECT snapshot_id, selection, line, decimal_odds FROM market_quotes WHERE market_key = ? "
+                             f"AND snapshot_id IN ({ph})", (MARKET_KEY, *ids), db_path=db_path)
+        obs = read_sql_ro(f"SELECT o.snapshot_id, o.observed_at_utc, r.started_at_utc FROM odds_observations o "
+                          f"JOIN odds_refresh_log r ON r.refresh_id = o.refresh_id WHERE o.snapshot_id IN ({ph})",
+                          tuple(ids), db_path=db_path)
     except Exception:
         return None
-    return {int(r.snapshot_id): (None if pd.isna(r.game_id) else str(r.game_id)) for r in df.itertuples()}
+    out = {}
+    for r in snaps.to_dict(orient="records"):
+        q = quotes[quotes["snapshot_id"] == r["snapshot_id"]]
+        out[int(r["snapshot_id"])] = {
+            "game_id": None if pd.isna(r["game_id"]) else str(r["game_id"]), "provider": r["provider"],
+            "bookmaker": r["bookmaker"], "captured_at_utc": r["captured_at_utc"], "stored_at_utc": r["created_at_utc"],
+            "quotes": {side: list(zip(q.loc[q["selection"] == side, "line"], q.loc[q["selection"] == side,
+                                                                              "decimal_odds"]))
+                       for side in ("over", "under")},
+            "observations": list(zip(obs.loc[obs["snapshot_id"] == r["snapshot_id"], "observed_at_utc"],
+                                     obs.loc[obs["snapshot_id"] == r["snapshot_id"], "started_at_utc"]))}
+    return out
+
+
+def _snapshot_mismatch(b: dict, rec: dict, created: pd.Timestamp) -> str | None:
+    """Why a stored entry does not match the snapshot it references (F5), or was stored after the prediction (F1)."""
+    try:
+        stored = parse_utc(rec["stored_at_utc"])
+    except TimestampError:
+        return "snapshot storage time invalid"
+    if stored > created:
+        return "snapshot stored after the prediction"
+    ident = mc.bookmaker_identity(rec["provider"], rec["bookmaker"])
+    if ident is None or ident["key"] != b.get("bookmaker"):
+        return "bookmaker does not match the referenced snapshot"
+    try:
+        if parse_utc(rec["captured_at_utc"]) != parse_utc(b.get("captured_at_utc")):
+            return "capture time does not match the referenced snapshot"
+    except TimestampError:
+        return "capture time does not match the referenced snapshot"
+    if not _observation_recorded(b.get("observed_at_utc"), rec, created):
+        return "observation time not recorded for the referenced snapshot"
+    over, under = rec["quotes"]["over"], rec["quotes"]["under"]
+    if len(over) != 1 or len(under) != 1:
+        return "referenced snapshot has no single over/under pair"
+    (lo, oo), (lu, ou) = over[0], under[0]
+    try:
+        line, o_odds, u_odds = float(b["line"]), float(b["over_odds"]), float(b["under_odds"])
+    except (TypeError, ValueError, KeyError):
+        return "stored line or prices do not match the referenced snapshot"
+    if any(pd.isna(x) for x in (lo, lu, oo, ou)) or not (abs(float(lo) - line) < 1e-9 and abs(float(lu) - line) < 1e-9
+                                                         and abs(float(oo) - o_odds) < 1e-9
+                                                         and abs(float(ou) - u_odds) < 1e-9):
+        return "stored line or prices do not match the referenced snapshot"
+    return None
+
+
+def _observation_recorded(observed, rec: dict, created: pd.Timestamp) -> bool:
+    """The entry's observation time must be the snapshot's capture time, or an observation of that snapshot recorded
+    by a refresh that began no later than the prediction (N3: a falsified or later-recorded observation is refused)."""
+    try:
+        t = parse_utc(observed)
+        if t == parse_utc(rec["captured_at_utc"]):
+            return True
+    except TimestampError:
+        return False
+    for o_time, started in rec.get("observations") or []:
+        try:
+            if parse_utc(o_time) == t and parse_utc(started) <= created:
+                return True
+        except TimestampError:
+            continue
+    return False
 
 
 def _snapshot_int(b) -> int | None:
@@ -371,21 +486,39 @@ def _snapshot_int(b) -> int | None:
         return None
 
 
+def _positive_minutes(value) -> float | None:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and v > 0 else None
+
+
 def validate_stored_evidence(market, prediction_created_at, tipoff=None, max_age_minutes=None, game_id=None,
-                             db_path: Path | None = None) -> dict:
+                             db_path: Path | None = None, *, database_checks: bool = True) -> dict:
     """Independent re-check of the decision-time evidence stored with a prediction (``details_json['market']``).
 
     Nothing is re-selected from the odds tables: only what was stored at prediction time is examined, and each
     bookmaker entry must still satisfy every rule on its own - verified identity, explicit UTC timestamps, captured
-    <= observed <= prediction time, observed no more than ``max_age_minutes`` (default
-    NBA_EDGE_DECISION_MAX_AGE_MINUTES, 60) before the prediction, before tipoff, one exact line with a valid Over and
-    Under price. A bookmaker and a snapshot may each appear only once. Evidence whose recorded prediction time differs
-    from the prediction's own timestamp is rejected as inconsistent. With ``game_id`` every referenced snapshot is
-    resolved in the database (``db_path``) and must exist and belong to that fixture.
+    <= observed <= prediction time, observed no more than the decision-time limit before the prediction, before
+    tipoff, one exact line with a valid Over and Under price. The limit is the STRICTEST of the validated setting
+    (``market_config.decision_max_age_minutes``, at most 60), the limit recorded with the evidence and
+    ``max_age_minutes``. A bookmaker and a snapshot may each appear only once. Evidence whose recorded prediction time
+    differs from the prediction's own timestamp is rejected as inconsistent.
 
-    Returns {"status", "valid": [entries + age_min], "rejected": [{"bookmaker", "reason"}], "recorded_rejections":
-    snapshots the reader rejected at prediction time, "unavailable": bookmakers without a decision-time line then}."""
-    out = {"status": EVIDENCE_NOT_RECORDED, "valid": [], "rejected": [], "recorded_rejections": [], "unavailable": {}}
+    ``game_id`` is required: every referenced snapshot is resolved in the database (``db_path``) and must exist,
+    belong to that fixture, have been STORED no later than the prediction, match the entry exactly (bookmaker
+    identity, capture time, line, Over and Under prices) and account for its observation time. Omitting it raises
+    ValueError unless ``database_checks=False`` is passed explicitly (field-level unit tests only).
+
+    Returns {"status", "valid": [entries + age_min], "rejected": [{"bookmaker", "reason", "snapshot_id"}],
+    "recorded_rejections": snapshots the reader rejected at prediction time, "unavailable": bookmakers without a
+    decision-time line then, "max_age_minutes": the limit applied}."""
+    if database_checks and game_id is None:
+        raise ValueError("validate_stored_evidence needs game_id (and db_path) so every referenced snapshot is checked "
+                         "against the database; database_checks=False is only for field-level unit tests")
+    out = {"status": EVIDENCE_NOT_RECORDED, "valid": [], "rejected": [], "recorded_rejections": [], "unavailable": {},
+           "max_age_minutes": None}
     if not isinstance(market, dict):
         return out
     out["recorded_rejections"] = [r for r in market.get("rejected_snapshots") or [] if isinstance(r, dict)]
@@ -394,7 +527,11 @@ def validate_stored_evidence(market, prediction_created_at, tipoff=None, max_age
     out["status"] = EVIDENCE_NONE
     if not entries:
         return out
-    max_age = float(mcfg.decision_max_age_minutes() if max_age_minutes is None else max_age_minutes)
+    limits = [float(mc.decision_max_age_minutes())]
+    for v in (market.get("decision_max_age_minutes"), max_age_minutes):
+        if _positive_minutes(v) is not None:
+            limits.append(_positive_minutes(v))
+    max_age = out["max_age_minutes"] = min(limits)
     try:
         created = parse_utc(prediction_created_at)
     except TimestampError:
@@ -414,9 +551,9 @@ def validate_stored_evidence(market, prediction_created_at, tipoff=None, max_age
             tip = parse_utc(raw_tip)
         except TimestampError:
             common = common or "invalid tipoff timestamp"
-    fixtures = None
+    records = None
     if game_id is not None:
-        fixtures = _snapshot_fixtures(sorted({s for s in map(_snapshot_int, entries) if s is not None}), db_path)
+        records = _snapshot_records(sorted({s for s in map(_snapshot_int, entries) if s is not None}), db_path)
     seen, seen_snaps = set(), set()
     for b in entries:
         key = b.get("bookmaker") if isinstance(b, dict) else None
@@ -429,12 +566,15 @@ def validate_stored_evidence(market, prediction_created_at, tipoff=None, max_age
         if why is None and sid in seen_snaps:
             why = "duplicate snapshot reference"
         if why is None and game_id is not None:
-            if fixtures is None or sid not in fixtures:
+            rec = None if records is None else records.get(sid)
+            if rec is None:
                 why = "referenced snapshot not found"
-            elif fixtures[sid] != str(game_id):
-                why = f"snapshot belongs to another fixture ({fixtures[sid] or 'unmapped'}, not {game_id})"
+            elif rec["game_id"] != str(game_id):
+                why = f"snapshot belongs to another fixture ({rec['game_id'] or 'unmapped'}, not {game_id})"
+            else:
+                why = _snapshot_mismatch(b, rec, created)
         if why:
-            out["rejected"].append({"bookmaker": key, "reason": why})
+            out["rejected"].append({"bookmaker": key, "reason": why, "snapshot_id": sid})
             continue
         seen.add(key)
         seen_snaps.add(sid)

@@ -54,8 +54,32 @@ Limitations:
 - One hold-out season is a single sample. Performance in 2026-27 may differ because of rule, pace or roster changes.
 - The model has never been evaluated against bookmaker lines. That would need genuine decision-time market evidence
   stored with predictions, and none exists yet.
-- Integrity is checked by SHA256 of `model.joblib`, `holdout_predictions.csv` and `metadata.json`. If any of these
-  changes, confidence falls to INSUFFICIENT DATA.
+- Integrity is checked by SHA256:
+  - At recording time, `model.joblib`, `holdout_predictions.csv` and `metadata.json` must be unchanged since the
+    model was loaded.
+  - The confidence engine checks the hold-out file against the hash recorded with each prediction.
+  - Locked model versions are pinned by exact version name in version control (`integrity.TRUSTED_VERSIONS`), with
+    the SHA256 of all three files: hold-out CSV, `metadata.json` and `model.joblib`. t002 is pinned with hashes
+    taken read-only from its files and cross-checked against the earlier baseline and the hashes stored with the
+    eight live rows. For a pinned version:
+    - `TotalsPredictor` refuses to load, and so to predict or record, if any of the three files differs. It checks
+      before the model is deserialised, and `verify()` checks all three again before every recorded row.
+    - Confidence requires the hashes recorded with a prediction (hold-out, metadata when present, model artifact)
+      and the files on disk to match all three pins. A recorded hash never overrides a pin.
+    - Because the pin is keyed by version name, editing several files together (for example the hold-out CSV and
+      the metadata) cannot turn a pinned version into an unpinned one.
+    - Windows aliases are closed. `TotalsPredictor` accepts a version only if it exactly matches an existing model
+      folder name, so case variants and trailing dots or spaces are refused and never silently corrected. Pin
+      lookups compare a canonical key (case-folded, trailing spaces and dots removed): a name that is an alias of a
+      pinned version (such as `T002_20261116-111426` or `t002_20261116-111426.`) is refused everywhere, with
+      INSUFFICIENT DATA in confidence and exit code 7 in `predict-day`, and is never treated as unpinned. Two
+      registry entries that collide under this key make the registry ambiguous, and it is refused.
+    - Legacy t002 rows recorded before `metadata_sha256` existed are checked against the pin.
+  - No environment variable or database field can change a pin.
+  - Versions that aren't listed are unpinned. They are checked against the hold-out and metadata hashes recorded
+    with each prediction; their `model.joblib` is verified at recording time only.
+  - A changed or unverifiable file drops confidence to INSUFFICIENT DATA, so edited metadata can never change a
+    result.
 
 ---
 
@@ -92,8 +116,27 @@ exits with code 3. The summary is stored in `details_json['results_freshness']`.
 ### Decision-time and closing rules (complete)
 
 - **Decision time**: the latest valid snapshot observed at or before the prediction, and no more than 60 minutes old.
-- **Stored-before cutoff**: snapshots stored after the prediction was made are ignored, even if their observation
-  time is earlier. Model vs Market reports how many such snapshots were left out.
+  The totals limit is independent of the shared market settings:
+  - `NBA_EDGE_TOTALS_DECISION_MAX_AGE_MINUTES` defaults to 60 when unset. It accepts ASCII digits only (surrounding
+    spaces allowed) for whole minutes from 1 to 60. Anything else is refused by totals code only (totals pages show
+    an error; totals CLI commands exit with code 6 and write nothing), including:
+    - 0, 61, signs, 30.5 and other decimals, and exponents;
+    - empty or whitespace-only values;
+    - non-ASCII digits (superscript, Arabic-Indic, full-width).
+  - The effective limit is the minimum of that setting and the shared decision setting
+    (`NBA_EDGE_DECISION_MAX_AGE_MINUTES`, else `NBA_EDGE_ODDS_STALE_MINUTES`), when the shared value is a positive
+    whole number. So a stricter shared limit such as 30 or 45 still applies.
+  - A shared value longer than the totals limit, or an invalid one, is ignored for totals and never disables them.
+    Moneyline, spread and other market features keep using the shared values unchanged.
+  - Totals use their own selector (`markets.select_for_totals`), with the same rules as the shared selector but the
+    effective totals limit. A line older than that limit is marked stale even when the shared setting would allow
+    it.
+  - Recorded evidence stores the effective limit and where it came from (`decision_limit_source`). The pages show a
+    note whenever a stricter shared limit applies, a shared setting is ignored, or the totals setting isn't the
+    default.
+- **Stored-before cutoff**: snapshots stored in the database after the prediction time are ignored, even if their
+  capture or observation time is earlier. This applies at recording, in `market-readiness`, in re-derived
+  comparisons and in the stored-evidence check. Recorded evidence lists such snapshots in `stored_after_prediction`.
 - **Closing**: the latest snapshot observed before tip-off and within 60 minutes of it. Closing odds are never used
   as a substitute for decision-time evidence.
 
@@ -110,8 +153,9 @@ imported.
 
 - At recording time, `record_totals_prediction` selects each bookmaker's decision-time line and stores it in
   `details_json['market']`. A bookmaker's line is kept only when it is allowlisted, pairs one Over and one Under on
-  the identical line with valid prices, belongs to the same fixture, was captured before tip-off and was observed no
-  more than 60 minutes before the prediction. The stored entry keeps the bookmaker identity, region, provider,
+  the identical line with valid prices, belongs to the same fixture, was captured before tip-off, was observed no
+  more than 60 minutes before the prediction, and was already stored in the database at the prediction time. The
+  stored entry keeps the bookmaker identity, region, provider,
   snapshot ID, external event ID, capture and observation timestamps, and provenance. Rejected snapshots and
   unavailable bookmakers are stored with their reasons.
 - `market-readiness --date YYYY-MM-DD` is a read-only check. For each predictable fixture it shows which bookmakers
@@ -122,7 +166,11 @@ imported.
   - It then builds every row and re-validates each fixture and its market evidence before writing anything.
   - It inserts all rows in one database transaction. If any fixture fails validation, or any insertion fails, the
     whole transaction is rolled back and the run ends with exit code 5. The message says that nothing was recorded
-    and names the fixture that failed.
+    and names the fixture that failed. Unexpected errors while building rows, such as a model artifact changing on
+    disk, are refused the same way, with nothing written.
+  - Fixtures the model itself cannot predict (a team without history, or a team that already has a stored game on
+    or after that date) are skipped and listed. They are not refused, so a run can record fewer rows than there
+    are fixtures.
   - Ordinary `predict-day` runs without the flag still record each row on its own, as before.
 - The stored timestamp is the readiness time, not the moment of insertion, which is later by however long the
   model takes to run.
@@ -164,19 +212,34 @@ Which evidence is used:
 
 - **Totals predictions recorded with stored evidence** are compared only with that stored evidence. Each entry is
   re-checked independently by `markets.validate_stored_evidence`: verified identity, explicit UTC timestamps,
-  captured ≤ observed ≤ prediction, observed at most 60 minutes before the prediction, before tip-off, and one exact
-  line with valid prices. Each bookmaker and each snapshot counts once, and the evidence's recorded time must match
-  the prediction. Every referenced snapshot must still exist and belong to the prediction's own fixture. The fixture
-  is resolved as the reader does: the snapshot's game ID, or a confirmed event mapping. A missing snapshot or one
-  for another fixture is rejected with that reason, and Confidence applies the same check.
+  captured ≤ observed ≤ prediction, before tip-off, and one exact line with valid prices. The age limit is the
+  strictest of the effective totals limit (at most 60 minutes) and the limit recorded with the evidence. Each bookmaker
+  and each snapshot counts once, and the evidence's recorded time must match the prediction. Every referenced
+  snapshot must:
+  - still exist;
+  - belong to the prediction's own fixture, resolved as the reader does (the snapshot's game ID, or a confirmed
+    event mapping);
+  - have been stored no later than the prediction;
+  - match the entry exactly: bookmaker identity, capture time, line, and Over and Under prices (one pair only);
+  - account for the entry's observation time: it must equal the capture time, or an observation of that snapshot
+    recorded by a refresh that began no later than the prediction. A falsified or later-recorded observation is
+    rejected.
+
+  Anything else is rejected with its reason, and Confidence applies the same check. These database checks are
+  part of the validator's contract: calling it without the prediction's `game_id` raises an error unless
+  `database_checks=False` is passed explicitly, which only field-level unit tests do.
 - **Rows without stored evidence** (winner-engine predictions and totals rows recorded before E3) are re-derived from
   odds that were already stored when the prediction was made. The table labels these rows.
 
 The page shows how many projections have valid market evidence and how many do not, the number of valid bookmaker
-comparisons, and the rejected and stale quotes. Each comparison row shows the bookmaker, exact line, Over and Under
-prices, observation time, age at prediction, freshness and model projection. A per-projection table explains why each
-projection without a comparison has none. The page also shows best prices per exact line and historical accuracy on
-settled games.
+comparisons, the rejected snapshots and the stale bookmaker lines. Rejected snapshots are counted once per snapshot
+ID, and stale lines once per game and bookmaker, however many predictions share them. Each comparison row shows the
+bookmaker, exact line, Over and Under prices, observation time, age at prediction, freshness and model projection.
+A per-projection table explains why each projection without a comparison has none. The page also shows best prices
+per exact line and historical accuracy on settled games.
+
+Predictions are always identified by source and ID together, because the totals and winner-engine tables number
+their rows independently. Filters, best prices and game detail therefore never mix two predictions that share an ID.
 
 A difference only describes disagreement. It says nothing about which number will be closer to the result. There are
 currently no real comparisons, because no stored prediction has decision-time market evidence.
@@ -209,8 +272,22 @@ Inputs:
    - The coverage tolerance is ±0.028, widened by the clustering of interval hits.
    - The prospective minimum is 1,193 games across at least 20 weeks.
 
-   Settings: `NBA_EDGE_CONF_Z`, `NBA_EDGE_CONF_EVAL_PRECISION`, `NBA_EDGE_CONF_PROSPECTIVE_PRECISION`,
-   `NBA_EDGE_CONF_MIN_CHECK`, `NBA_EDGE_CONF_CLUSTER`, `NBA_EDGE_CONF_MIN_CLUSTERS`, `NBA_EDGE_CONF_POWER`.
+   Settings can only be made stricter. Anything weaker, or invalid, is refused (ValueError), and the page shows an
+   error instead of any classification:
+
+   | Setting | Default | Allowed |
+   |---|---|---|
+   | `NBA_EDGE_CONF_Z` | 1.96 | ≥ 1.96 |
+   | `NBA_EDGE_CONF_EVAL_PRECISION` | 0.05 | ≤ 0.05 |
+   | `NBA_EDGE_CONF_PROSPECTIVE_PRECISION` (non-inferiority margin) | 0.10 | ≤ 0.10 |
+   | `NBA_EDGE_CONF_MIN_CHECK` | 30 | ≥ 30 |
+   | `NBA_EDGE_CONF_MIN_CLUSTERS` | 20 | ≥ 20 |
+   | `NBA_EDGE_CONF_POWER` | 0.80 | 0.80 to below 1 |
+   | `NBA_EDGE_CONF_CLUSTER` | `week` | `week` only |
+
+   Valid stricter settings are listed in a visible warning. Weaker values exist only in code, for offline analysis
+   and synthetic tests (`ConfidenceConfig(relaxed=True)`); the environment can never enable them, and every result
+   computed with them is marked as relaxed.
 3. **Data freshness**: the freshness result recorded with the prediction.
 4. **Prospective record**: settled predictions of the same version whose settlement happened *before* this prediction
    was created. It never uses tip-off time or the prediction's own game. The test compares prospective MAE with
@@ -270,9 +347,9 @@ recording.
   estimated from hold-out residual-interval hits, which approximates the clustering of the one-season-ahead method.
 - **The evaluation-precision check uses z, not t.** It uses z = 1.96 rather than a Student-t value, which makes that
   requirement about 10% smaller than a t-based version.
-- **Some gaps are not guarded.** Significant historical bias is a warning and does not block HIGH. Prospective bias
-  is not tested separately. The `NBA_EDGE_CONF_*` settings are only checked for being positive, so a loosened
-  configuration would lower the bar; the derived values are always shown on the page.
+- **Some gaps are not guarded.** Significant historical bias is a warning and does not block HIGH, and prospective
+  bias is not tested separately. Settings themselves are bounded (see section 6), so the environment can only make
+  them stricter.
 - **Few clusters.** CR1 standard errors are unreliable with few clusters. Student-t critical values and the 20-week
   minimum reduce, but do not remove, that risk.
 - **Judgement calls.** Precision targets, the 10% non-inferiority margin and 80% power are choices, not facts. They
@@ -360,3 +437,12 @@ Tests:
 `market-compare --apply`, `migrate --apply`, `train-baseline`, `compare`, `holdout`. Dashboard pages that offer
 refresh or import actions elsewhere in the app (for example Market Dashboard) are outside this module. Do not use them
 against the live database during research.
+
+**Exit codes of the guarded totals commands:**
+
+| Code | Meaning |
+|---|---|
+| 3 | refused: stale results, pipeline lock, or a missing prerequisite table |
+| 5 | `predict-day --require-market` refused or rolled back; nothing recorded |
+| 6 | invalid totals configuration (for example `NBA_EDGE_TOTALS_DECISION_MAX_AGE_MINUTES`); nothing written. Applies to `predict-day`, `market-readiness`, `market-compare` and `market-report`. |
+| 7 | model version not accepted (`predict-day`, `show`): not an exact model folder name, an alias of a pinned version, or pinned files that do not match. Nothing predicted, recorded or read. |

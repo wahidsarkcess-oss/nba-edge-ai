@@ -19,7 +19,9 @@ Evidence used (decision time only; closing odds and later observations are never
                              (``markets.select_total_lines``) restricted to snapshots and observations already STORED
                              when the prediction was made, with the same decision-time rules.
     Projections made at or after tipoff, without a stored fixture, or whose teams differ from the fixture are excluded.
-    ``coverage`` lists every valid projection with its market-evidence status and counts of rejected and stale quotes.
+    ``coverage`` lists every valid projection with its market-evidence status, the snapshots rejected for it (unique
+    snapshot IDs) and the bookmaker lines that were stale at its decision time (unique game and bookmaker). The
+    summary counts each rejected snapshot and each stale bookmaker line once, however many predictions share it.
 
 Difference
     model_edge = model projected total - bookmaker total line (points). Labels are neutral: "Model above market",
@@ -61,7 +63,7 @@ COMPARISON_COLUMNS = ["source", "source_label", "prediction_id", "game_id", "gam
                       "age_at_prediction_min", "model_edge", "label", "freshness", "actual_total", "evidence_basis"]
 COVERAGE_COLUMNS = ["source", "source_label", "prediction_id", "game_id", "game_date", "matchup", "model_version",
                     "prediction_time_utc", "pred_total", "status", "evidence_basis", "valid_bookmakers",
-                    "rejected_quotes", "stale_quotes", "reason"]
+                    "rejected_snapshots", "stale_lines", "reason"]
 
 
 def alignment_points() -> float:
@@ -174,6 +176,7 @@ def compare(db_path: Path | None = None, now=None, threshold: float | None = Non
     proj = load_projections(db_path)
     fx = _fixtures(db_path) if not proj.empty else pd.DataFrame()
     rows, unmatched, coverage = [], [], []
+    all_rejected, all_stale = set(), set()
 
     def freshness(obs, tip):
         return CURRENT if (obs is not None and now_ts - obs <= stale and (tip is None or now_ts < tip)) else HISTORICAL
@@ -191,7 +194,7 @@ def compare(db_path: Path | None = None, now=None, threshold: float | None = Non
         base.update(game_date=f["game_date"], matchup=f"{f['away_team']} @ {f['home_team']}",
                     tipoff_utc=f["tipoff_utc"], actual_total=p["actual_total"])
         stored = stored_market(p.get("details_json")) if p["source"] == "totals_model" else None
-        found, rejected, stale_n, reasons = [], 0, 0, []
+        found, rejected, stale_lines, reasons = [], set(), set(), []
         if stored is not None:
             basis = STORED
             chk = M.validate_stored_evidence(stored, base["prediction_time_utc"], f["tipoff_utc"],
@@ -199,10 +202,19 @@ def compare(db_path: Path | None = None, now=None, threshold: float | None = Non
             for e in chk["valid"]:
                 found.append(_row(base, e, float(p["pred_total"]) - float(e["line"]), threshold,
                                   freshness(_ts(e["observed_at_utc"]), tip), basis, e["age_min"]))
-            bad = chk["rejected"] + [{"reason": r.get("reason")} for r in chk["recorded_rejections"]]
-            rejected = len(bad)
-            stale_n = (sum(M.is_stale_reason(r["reason"]) for r in bad)
-                       + sum(M.is_stale_reason(v) for v in chk["unavailable"].values()))
+            valid_sids = {int(e["snapshot_id"]) for e in chk["valid"]}
+            for r in chk["rejected"]:
+                if str(r["reason"]).startswith("duplicate"):
+                    continue                                   # a repeated reference, not a rejected snapshot
+                sid = r.get("snapshot_id")
+                rejected.add(("snapshot", sid) if sid is not None and sid not in valid_sids else
+                             ("entry", p["source"], base["prediction_id"], r.get("bookmaker")))
+                if M.is_stale_reason(r["reason"]):
+                    stale_lines.add((p["game_id"], r.get("bookmaker")))
+            for i, r in enumerate(chk["recorded_rejections"]):
+                rejected.add(("snapshot", int(r["snapshot_id"])) if r.get("snapshot_id") is not None else
+                             ("recorded", p["source"], base["prediction_id"], i))
+            stale_lines |= {(p["game_id"], b) for b, v in chk["unavailable"].items() if M.is_stale_reason(v)}
             if chk["status"] == M.EVIDENCE_NONE:
                 reasons.append("no genuine decision-time totals line was stored when the prediction was made")
             reasons += sorted({f"rejected: {r['reason']}" for r in chk["rejected"]})
@@ -215,7 +227,8 @@ def compare(db_path: Path | None = None, now=None, threshold: float | None = Non
             for key, e in sorted(sel["bookmakers"].items()):
                 d = e["decision"]
                 if not d["available"]:
-                    stale_n += M.is_stale_reason(d["reason"])
+                    if M.is_stale_reason(d["reason"]):
+                        stale_lines.add((p["game_id"], key))
                     reasons.append(str(d["reason"]).rstrip("."))
                     continue
                 obs = _ts(d["observed_at_utc"])
@@ -223,8 +236,7 @@ def compare(db_path: Path | None = None, now=None, threshold: float | None = Non
                        if obs is not None else None)
                 found.append(_row(base, {**d, "bookmaker": key}, float(p["pred_total"]) - float(d["line"]), threshold,
                                   freshness(obs, tip), basis, age))
-            rejected = len(sel["rejected"])
-            stale_n += sum(M.is_stale_reason(r.get("reason")) for r in sel["rejected"])
+            rejected |= {("snapshot", int(r["snapshot_id"])) for r in sel["rejected"]}
             reasons = sorted(set(reasons))
             if sel.get("stored_after"):
                 reasons.append(f"{len(sel['stored_after'])} snapshot(s) stored after the prediction not used")
@@ -235,20 +247,22 @@ def compare(db_path: Path | None = None, now=None, threshold: float | None = Non
                                      + (f" ({'; '.join(dict.fromkeys(reasons))})" if reasons else ""))
         coverage.append({**{k: base.get(k) for k in COVERAGE_COLUMNS if k in base},
                          "status": WITH_MARKET if found else NO_MARKET, "evidence_basis": basis,
-                         "valid_bookmakers": len(found), "rejected_quotes": rejected, "stale_quotes": stale_n,
-                         "reason": reason})
+                         "valid_bookmakers": len(found), "rejected_snapshots": len(rejected),
+                         "stale_lines": len(stale_lines), "reason": reason})
+        all_rejected |= rejected
+        all_stale |= stale_lines
         if not found:
             unmatched.append({**base, "reason": reason})
     comp = pd.DataFrame(rows, columns=COMPARISON_COLUMNS)
     cov = pd.DataFrame(coverage, columns=COVERAGE_COLUMNS)
     with_mk = int((cov["status"] == WITH_MARKET).sum()) if len(cov) else 0
     summary = {"projections": int(len(proj)), "with_market": with_mk, "without_market": int(len(proj)) - with_mk,
-               "comparisons": int(len(comp)), "rejected_quotes": int(cov["rejected_quotes"].sum()) if len(cov) else 0,
-               "stale_quotes": int(cov["stale_quotes"].sum()) if len(cov) else 0,
+               "comparisons": int(len(comp)), "rejected_snapshots": len(all_rejected), "stale_lines": len(all_stale),
                "invalid_projections": int(len(proj)) - int(len(cov))}
     return {"comparisons": comp, "unmatched": pd.DataFrame(unmatched), "coverage": cov, "summary": summary,
             "best": best_prices(comp), "history": evaluate(proj, comp, fx), "threshold": threshold,
-            "projections": int(len(proj)), "decision_max_age_minutes": mcfg.decision_max_age_minutes()}
+            "projections": int(len(proj)), "decision_max_age_minutes": mc.decision_max_age_minutes(),
+            "decision_age_note": mc.decision_age_note()}
 
 
 def best_prices(comp: pd.DataFrame) -> pd.DataFrame:

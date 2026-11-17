@@ -296,13 +296,15 @@ def test_missing_bookmaker_line_gives_no_market_or_bet_result(tdb, predictor):
 def test_invalid_market_snapshots_are_never_attached(tdb, predictor):
     h, a = _teams(tdb)[:2]
     _fixture(tdb, "G1", h, a)
-    _total_market(tdb, "G1", 220.5, captured=T0 + timedelta(minutes=30))      # after the prediction
+    late = _total_market(tdb, "G1", 220.5, captured=T0 + timedelta(minutes=30))      # after the prediction
     _total_market(tdb, "G1", 220.5, lines=(220.5, 221.5), captured=T0 - timedelta(minutes=20), book="Test Book B")
     pid = _record(tdb, predictor)
     p = _status(tdb, pid)
     assert pd.isna(p["market_line"]) and pd.isna(p["market_snapshot_id"]) and pd.isna(p["prob_over"])
-    reasons = {r["reason"] for r in json.loads(p["details_json"])["market"]["rejected_snapshots"]}
-    assert reasons == {"timestamp in the future", "mismatched lines"}
+    m = json.loads(p["details_json"])["market"]
+    # the snapshot stored after the prediction is never even considered (F1); the invalid one is rejected
+    assert {r["reason"] for r in m["rejected_snapshots"]} == {"mismatched lines"}
+    assert m["stored_after_prediction"] == [late]
 
 
 @pytest.mark.parametrize("status,tip,reason", [
@@ -528,8 +530,8 @@ def test_e3_missing_over_or_under_is_not_attached(tdb, predictor):
 def test_e3_odds_observed_after_the_prediction_are_never_used(tdb, predictor):
     _g1(tdb)
     early = _total_market(tdb, "G1", 220.5, captured=T0 - timedelta(minutes=10))
-    _total_market(tdb, "G1", 223.5, captured=T0 + timedelta(minutes=3))           # newer, but after prediction
-    _total_market(tdb, "G1", 221.0, captured=T0 + timedelta(minutes=2), book="Test Book B")
+    after_a = _total_market(tdb, "G1", 223.5, captured=T0 + timedelta(minutes=3))   # newer, but after prediction
+    after_b = _total_market(tdb, "G1", 221.0, captured=T0 + timedelta(minutes=2), book="Test Book B")
     # an older snapshot re-observed only AFTER the prediction does not become current at prediction time
     _total_market(tdb, "G1", 219.5, captured=T0 - timedelta(minutes=40), book="Test Book C",
                   observed=(T0 + timedelta(minutes=1),))
@@ -539,7 +541,9 @@ def test_e3_odds_observed_after_the_prediction_are_never_used(tdb, predictor):
     books = {b["bookmaker"]: b for b in m["bookmakers"]}
     assert books[K("Test Book A")]["snapshot_id"] == early and books[K("Test Book A")]["line"] == 220.5
     assert books[K("Test Book C")]["snapshot_id"] == sc
-    assert K("Test Book B") not in books and m["unavailable"][K("Test Book B")].startswith("Decision-time odds unavailable")
+    # Test Book B's only snapshot was stored after the prediction: it is never considered at all (F1)
+    assert K("Test Book B") not in books and K("Test Book B") not in m["unavailable"]
+    assert sorted(m["stored_after_prediction"]) == sorted([after_a, after_b])
     assert all(b["observed_at_utc"] <= _iso(T0) for b in books.values())
     assert p["market_bookmaker"] == K("Test Book A")      # B (first in order) had nothing usable at T0
 

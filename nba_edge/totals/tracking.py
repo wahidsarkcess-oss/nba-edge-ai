@@ -35,12 +35,14 @@ import pandas as pd
 
 from nba_edge.config import PROJECT_ROOT
 from nba_edge.db import get_connection, read_sql
-from nba_edge.markets import config as mcfg
 from nba_edge.totals import evaluation as ev
+from nba_edge.totals import market_config as mc
 from nba_edge.totals import markets as M
 from nba_edge.totals import schema
 from nba_edge.totals.config import FEATURE_VERSION, TotalsConfig, models_dir
 from nba_edge.totals.data import eligible_games
+from nba_edge.totals.integrity import (ModelVersionError, PinIntegrityError, exact_version_folder,  # noqa: F401
+                                       pin_mismatches, version_pin)
 from nba_edge.totals.probability import TotalDistribution, pit_summary
 
 DEFAULT_VERSION = "t002_20261116-111426"
@@ -72,27 +74,37 @@ def _rel(path: Path) -> str:
 
 # ---------------------------------------------------------------- model artifact + residual distribution
 
+def _exact_version_folder(version: str) -> str:
+    """``version`` if it exactly names an existing folder in the models directory (``integrity.exact_version_folder``)."""
+    return exact_version_folder(models_dir(), version)
+
+
 class TotalsPredictor:
     """A saved totals research version: model + out-of-sample residuals of that exact model."""
 
     def __init__(self, version: str = DEFAULT_VERSION, cfg: TotalsConfig | None = None):
-        vdir = models_dir() / version
+        vdir = models_dir() / _exact_version_folder(version)
+        version_pin(version)                  # an alias of a pinned name raises PinIntegrityError (never "unpinned")
         mpath = vdir / "model.joblib"
         if not mpath.exists():
-            raise FileNotFoundError(f"totals model {version} not found in {models_dir()}")
+            raise ModelVersionError(f"totals model {version} not found in {models_dir()}")
         self.version, self.cfg = version, cfg or TotalsConfig()
-        self.meta = json.loads((vdir / "metadata.json").read_text(encoding="utf-8"))
+        self.metadata_path = vdir / "metadata.json"
+        self.metadata_sha256 = _sha256(self.metadata_path)
         self.artifact, self.artifact_sha256 = mpath, _sha256(mpath)
-        self.model = joblib.load(mpath)
-        self.name = "totals:" + getattr(self.model, "name", type(self.model).__name__)
         self.residual_path, resid = self._residual_frame(vdir)
         self.residual_sha256 = _sha256(self.residual_path)
+        self._check_pin()                 # a pinned version with ANY changed file is refused before anything is loaded
+        self.meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
+        self.model = joblib.load(mpath)
+        self.name = "totals:" + getattr(self.model, "name", type(self.model).__name__)
         self.q = {k: ev.residual_quantiles(resid[a], resid[p]) for k, a, p in (
             ("total", "total", "pred_total"), ("margin", "margin", "pred_margin"),
             ("home", "home_pts", "pred_home_pts"), ("away", "away_pts", "pred_away_pts"))}
         self.dist = TotalDistribution(resid["total"] - resid["pred_total"], "empirical")
         self.distribution = {"method": "empirical", "residual_source": _rel(self.residual_path),
-                             "residual_sha256": self.residual_sha256, "n": int(len(resid)),
+                             "residual_sha256": self.residual_sha256, "metadata_sha256": self.metadata_sha256,
+                             "n": int(len(resid)),
                              "mean": self.dist.mean, "sd": self.dist.sd, "bandwidth": self.dist.bandwidth,
                              "season": sorted(resid["season"].unique().tolist()) if "season" in resid else None,
                              "quantiles_total": self.q["total"]}
@@ -116,9 +128,19 @@ class TotalsPredictor:
             return sorted(set(m.total_est.features) | set(m.margin_est.features))
         return list(m.features)
 
+    def _check_pin(self) -> None:
+        """For a pinned version (``integrity.TRUSTED_VERSIONS``) the hold-out file, metadata.json and model.joblib
+        must ALL match their trusted hashes."""
+        bad = pin_mismatches(self.version, self.residual_sha256, self.metadata_sha256, self.artifact_sha256)
+        if bad:
+            raise PinIntegrityError(f"pinned totals model {self.version}: {', '.join(bad)} do not match the trusted "
+                                    "pin; the model is not loaded and nothing can be predicted or recorded")
+
     def verify(self) -> None:
-        if _sha256(self.artifact) != self.artifact_sha256 or _sha256(self.residual_path) != self.residual_sha256:
+        if (_sha256(self.artifact) != self.artifact_sha256 or _sha256(self.residual_path) != self.residual_sha256
+                or _sha256(self.metadata_path) != self.metadata_sha256):
             raise RuntimeError(f"totals artifact {self.version} changed on disk after loading")
+        self._check_pin()
 
     def predict_frame(self, frame: pd.DataFrame) -> pd.DataFrame:
         p = self.model.predict(frame)
@@ -157,11 +179,13 @@ def market_evidence(game_id: str, created_at: str, projection: float, predictor:
     """Decision-time bookmaker TOTAL lines for one prediction, selected per bookmaker by the E1 reader.
 
     The reader's clock is the prediction time, so a snapshot is usable only if it is valid and complete, from an
-    allowlisted bookmaker, captured before tipoff, and OBSERVED at or before the prediction (and not stale). Every
+    allowlisted bookmaker, captured before tipoff, OBSERVED at or before the prediction (and not stale) and already
+    STORED in the database at the prediction time (``stored_before``): a snapshot imported later is never attached,
+    whatever its capture timestamp says. Every
     bookmaker's evidence is kept separately with model probabilities at THAT bookmaker's own line; lines and prices
     of different bookmakers are never combined. ``reference_bookmaker`` names the one bookmaker whose line goes
     into the prediction row's market columns (first available in ``market_config.REFERENCE_ORDER``)."""
-    sel = M.select_total_lines(game_id, created_at, db_path, now=created_at)
+    sel = M.select_total_lines(game_id, created_at, db_path, now=created_at, stored_before=created_at)
     avail = {b: e["decision"] for b, e in sel["bookmakers"].items() if e["decision"]["available"]}
     prov = M.snapshot_provenance([e["snapshot_id"] for e in avail.values()], db_path)
     books = []
@@ -179,16 +203,19 @@ def market_evidence(game_id: str, created_at: str, projection: float, predictor:
     ref = M.reference_line(sel, "decision")
     ref_name = ref["bookmaker"] if ref else (books[0]["bookmaker"] if books else None)
     return {"version": MARKET_EVIDENCE_VERSION, "prediction_created_at_utc": sel["prediction_created_at_utc"],
-            "tipoff_utc": sel["tipoff_utc"], "decision_max_age_minutes": mcfg.decision_max_age_minutes(),
-            "rule": "per bookmaker: latest valid pre-tipoff snapshot observed at or before the prediction time and "
-                    "no older than decision_max_age_minutes; model probabilities at each bookmaker's own line",
+            "tipoff_utc": sel["tipoff_utc"], "decision_max_age_minutes": sel["decision_max_age_minutes"],
+            "decision_limit_source": mc.decision_limit()["source"],
+            "rule": "per bookmaker: latest valid pre-tipoff snapshot observed at or before the prediction time, "
+                    "already stored at that time, and no older than decision_max_age_minutes; model probabilities at "
+                    "each bookmaker's own line",
             "reference_bookmaker": ref_name,
             "reference_rule": "first available bookmaker in market_config.REFERENCE_ORDER, then identity key "
                               "(tie-break only); bookmaker = identity 'provider:region:Name'",
             "bookmakers": books,
             "unavailable": {b: e["decision"]["reason"] for b, e in sel["bookmakers"].items()
                             if not e["decision"]["available"]},
-            "rejected_snapshots": sel["rejected"]}
+            "rejected_snapshots": sel["rejected"],
+            "stored_after_prediction": sel["stored_after"]}
 
 
 class MarketEvidenceMissing(RuntimeError):
@@ -207,11 +234,11 @@ def market_readiness(game_date: str, db_path: Path | None = None, now=None) -> d
     (observation + NBA_EDGE_DECISION_MAX_AGE_MINUTES). Nothing is written, fetched or imported."""
     now = now or _now()
     at = _iso(now)
-    max_age = mcfg.decision_max_age_minutes()
+    max_age = mc.decision_max_age_minutes()
     fx, skipped = predictable_fixtures(game_date, db_path, now)
     games = []
     for r in fx.to_dict(orient="records"):
-        sel = M.select_total_lines(r["game_id"], at, db_path, now=at)
+        sel = M.select_total_lines(r["game_id"], at, db_path, now=at, stored_before=at)
         books = []
         for key, e in sorted(sel["bookmakers"].items()):
             d = e["decision"]
@@ -377,6 +404,8 @@ def record_all_or_nothing(preds: list[dict], predictor: TotalsPredictor, db_path
             rows.append(build_totals_row(p, predictor, db_path, now, require_market=True))
         except (EvidenceUnavailable, ValueError) as exc:
             raise RecordingRefused(f"validation failed: {exc}", gid) from exc
+        except Exception as exc:                                # e.g. artifact verification, database read errors
+            raise RecordingRefused(f"validation failed: {type(exc).__name__}: {exc}", gid) from exc
     ids, current = [], None
     try:
         with get_connection(db_path) as conn:
@@ -396,6 +425,7 @@ def predict_day(game_date: str, version: str = DEFAULT_VERSION, db_path: Path | 
     re-validated and written atomically (``record_all_or_nothing``; failure -> ``RecordingRefused``, nothing
     recorded). Without ``require_market`` each row is recorded on its own, as before."""
     from nba_edge.totals.freshness import require_fresh_results
+    mc.decision_max_age_minutes()      # an invalid totals setting refuses the run before anything else (no writes)
     if require_market:
         now = now or _now()
         ready = market_readiness(game_date, db_path, now)

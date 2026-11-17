@@ -22,12 +22,14 @@ def _load(db: str, threshold: float) -> dict:
 
 try:
     threshold = MM.alignment_points()
-except ValueError as exc:
+    data = _load(str(get_db_path()), threshold)
+except ValueError as exc:                     # e.g. a weakened decision-time setting is refused, never applied
     st.error(str(exc), icon=":material/error:")
     st.stop()
-data = _load(str(get_db_path()), threshold)
 comp, unmatched, best, hist = data["comparisons"], data["unmatched"], data["best"], data["history"]
 summ, cov = data["summary"], data["coverage"]
+if data.get("decision_age_note"):
+    st.warning(data["decision_age_note"], icon=":material/tune:")
 
 # ---------------------------------------------------------------- market evidence coverage
 with st.container(horizontal=True):
@@ -35,12 +37,13 @@ with st.container(horizontal=True):
     st.metric("With valid market evidence", summ["with_market"], border=True, icon=":material/storefront:")
     st.metric("Without market evidence", summ["without_market"], border=True, icon=":material/block:")
     st.metric("Valid bookmaker comparisons", summ["comparisons"], border=True, icon=":material/compare_arrows:")
-    st.metric("Rejected quotes", summ["rejected_quotes"], border=True, icon=":material/report:")
-    st.metric("Stale quotes", summ["stale_quotes"], border=True, icon=":material/schedule:")
+    st.metric("Rejected snapshots", summ["rejected_snapshots"], border=True, icon=":material/report:")
+    st.metric("Stale bookmaker lines", summ["stale_lines"], border=True, icon=":material/schedule:")
 st.caption(f"Decision-time lines must be observed at or before the prediction and no more than "
            f"{data['decision_max_age_minutes']} minutes earlier. Totals predictions recorded with stored evidence are "
            "compared only with that stored evidence (re-checked); odds imported later are never attached. Rejected "
-           "and stale counts include snapshots rejected when the prediction was made.")
+           "snapshots (unique snapshot IDs, including those rejected when a prediction was made) and stale bookmaker "
+           "lines (unique game and bookmaker) are each counted once, however many predictions share them.")
 
 # ---------------------------------------------------------------- summary of differences
 per_pred = comp.drop_duplicates(["prediction_id", "source", "bookmaker", "line"]) if len(comp) else comp
@@ -109,7 +112,9 @@ else:
                                     "Under": st.column_config.NumberColumn(format="%.2f")})
 
         st.subheader("Best prices per exact line", divider="gray")
-        b = best[best["prediction_id"].isin(v["prediction_id"])]
+        # predictions are identified by (source, prediction_id): the two prediction tables number rows independently
+        shown = set(zip(v["source"], v["prediction_id"].astype(int)))
+        b = best[[(s, int(i)) in shown for s, i in zip(best["source"], best["prediction_id"])]]
         st.dataframe(b.rename(columns={"matchup": "Game", "line": "Line", "best_over": "Best OVER",
                                        "best_over_by": "OVER bookmaker", "best_under": "Best UNDER",
                                        "best_under_by": "UNDER bookmaker", "verified_bookmakers": "Verified bookmakers",
@@ -125,11 +130,11 @@ else:
 
         # -------------------------------------------------------- game detail
         st.subheader("Game detail", divider="gray")
-        keys = v.drop_duplicates("prediction_id")
-        opts = {int(r.prediction_id): f"{r.matchup} · {r.source_label} {r.model_version} · predicted "
-                                      f"{r.prediction_time_utc}" for r in keys.itertuples()}
-        pid = st.selectbox("Prediction", list(opts), format_func=opts.get, key="mm_detail")
-        d = v[v["prediction_id"] == pid]
+        keys = v.drop_duplicates(["source", "prediction_id"])
+        opts = {f"{r.matchup} · {r.source_label} {r.model_version} · predicted {r.prediction_time_utc} · "
+                f"#{int(r.prediction_id)}": (r.source, int(r.prediction_id)) for r in keys.itertuples()}
+        src, pid = opts[st.selectbox("Prediction", list(opts), key="mm_detail")]
+        d = v[(v["source"] == src) & (v["prediction_id"] == pid)]
         first = d.iloc[0]
         with st.container(horizontal=True):
             st.metric("Model projected total", f"{first['pred_total']:.1f}", border=True)
@@ -163,10 +168,10 @@ with st.expander(f"Market evidence per projection ({len(cov)})"):
         st.dataframe(cov.rename(columns={
             "matchup": "Game", "source_label": "Model", "model_version": "Version", "pred_total": "Model total",
             "prediction_time_utc": "Predicted (UTC)", "status": "Market evidence", "evidence_basis": "Evidence",
-            "valid_bookmakers": "Valid bookmakers", "rejected_quotes": "Rejected", "stale_quotes": "Stale",
-            "reason": "Why no comparison"})[["Game", "Model", "Version", "Model total", "Predicted (UTC)",
-                                              "Market evidence", "Valid bookmakers", "Rejected", "Stale", "Evidence",
-                                              "Why no comparison"]],
+            "valid_bookmakers": "Valid bookmakers", "rejected_snapshots": "Rejected snapshots",
+            "stale_lines": "Stale bookmaker lines", "reason": "Why no comparison"})[[
+                "Game", "Model", "Version", "Model total", "Predicted (UTC)", "Market evidence", "Valid bookmakers",
+                "Rejected snapshots", "Stale bookmaker lines", "Evidence", "Why no comparison"]],
             hide_index=True, width="stretch", alt="Market evidence per projection",
             column_config={"Model total": st.column_config.NumberColumn(format="%.1f")})
 
