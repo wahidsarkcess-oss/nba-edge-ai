@@ -191,6 +191,46 @@ def market_evidence(game_id: str, created_at: str, projection: float, predictor:
             "rejected_snapshots": sel["rejected"]}
 
 
+class MarketEvidenceMissing(RuntimeError):
+    """Raised by ``predict_day(require_market=True)`` before anything is recorded when a fixture has no valid
+    decision-time totals evidence. ``report`` is the ``market_readiness`` result."""
+
+    def __init__(self, report: dict):
+        self.report = report
+        missing = [g["game_id"] for g in report["games"] if not g["ready"]]
+        super().__init__(f"no valid decision-time totals line for {len(missing)} fixture(s): {', '.join(missing)}")
+
+
+def market_readiness(game_date: str, db_path: Path | None = None, now=None) -> dict:
+    """Read-only check: for each predictable fixture of ``game_date``, the decision-time totals evidence that a
+    prediction made at ``now`` would carry (same E1 rules as recording). Each usable line shows when it expires
+    (observation + NBA_EDGE_DECISION_MAX_AGE_MINUTES). Nothing is written, fetched or imported."""
+    now = now or _now()
+    at = _iso(now)
+    max_age = mcfg.decision_max_age_minutes()
+    fx, skipped = predictable_fixtures(game_date, db_path, now)
+    games = []
+    for r in fx.to_dict(orient="records"):
+        sel = M.select_total_lines(r["game_id"], at, db_path, now=at)
+        books = []
+        for key, e in sorted(sel["bookmakers"].items()):
+            d = e["decision"]
+            if d["available"]:
+                exp = M.parse_utc(d["observed_at_utc"]) + pd.Timedelta(minutes=max_age)
+                books.append({"bookmaker": key, "line": d["line"], "over_odds": d["over_odds"],
+                              "under_odds": d["under_odds"], "observed_at_utc": d["observed_at_utc"],
+                              "usable_until_utc": M._iso(exp)})
+        games.append({"game_id": r["game_id"], "matchup": f"{r['away_team']} @ {r['home_team']}",
+                      "tipoff_utc": r["tipoff_utc"], "ready": bool(books), "bookmakers": books,
+                      "unavailable": {b: e["decision"]["reason"] for b, e in sel["bookmakers"].items()
+                                      if not e["decision"]["available"]},
+                      "rejected": [{"bookmaker": x.get("bookmaker"), "reason": x.get("reason")}
+                                   for x in sel["rejected"]]})
+    return {"checked_at_utc": at, "game_date": game_date, "decision_max_age_minutes": max_age, "games": games,
+            "skipped": skipped, "ready": sum(g["ready"] for g in games),
+            "not_ready": sum(not g["ready"] for g in games)}
+
+
 def _reference_market(evidence: dict) -> dict | None:
     name = evidence["reference_bookmaker"]
     return next((b for b in evidence["bookmakers"] if b["bookmaker"] == name), None)
@@ -248,10 +288,41 @@ def predict_fixtures(fixtures: pd.DataFrame, predictor: TotalsPredictor, history
     return preds, skipped
 
 
-def record_totals_prediction(pred: dict, predictor: TotalsPredictor, db_path: Path | None = None, now=None) -> int:
+class RecordingRefused(RuntimeError):
+    """An all-or-nothing (``require_market``) recording run was refused or rolled back. ``recorded`` is always 0:
+    the run's single transaction was never committed. ``game_id`` names the fixture that failed, if any."""
+
+    def __init__(self, reason: str, game_id: str | None = None):
+        self.reason, self.game_id, self.recorded = reason, game_id, 0
+        where = f" ({game_id})" if game_id else ""
+        super().__init__(f"{reason}{where}; nothing was recorded (the whole run was rolled back)")
+
+
+class EvidenceUnavailable(ValueError):
+    """Raised while building a row that requires market evidence when no valid decision-time line exists."""
+
+
+def _insert_row(conn, row: dict) -> int:
+    c = conn.execute(f"INSERT INTO totals_predictions({','.join(row)}) VALUES ({','.join('?' * len(row))})",
+                     tuple(row.values()))
+    return int(c.lastrowid)
+
+
+def record_totals_prediction(pred: dict, predictor: TotalsPredictor, db_path: Path | None = None, now=None,
+                             require_market: bool = False) -> int:
     """Append one immutable prediction row. ``pred`` comes from ``predict_fixtures``. Decision-time bookmaker
     evidence is attached automatically (``market_evidence``); without a usable genuine line every market and
     probability column is NULL - the projection is never used as a line."""
+    row = build_totals_row(pred, predictor, db_path, now, require_market=require_market)
+    with get_connection(db_path) as conn:
+        return _insert_row(conn, row)
+
+
+def build_totals_row(pred: dict, predictor: TotalsPredictor, db_path: Path | None = None, now=None,
+                     require_market: bool = False) -> dict:
+    """The complete prediction row for one fixture (fixture checks, artifact verification, decision-time evidence).
+    Nothing is written. With ``require_market`` a fixture without a valid decision-time line raises
+    ``EvidenceUnavailable``."""
     from nba_edge.fixtures import is_predictable
     now = now or _now()
     created = _iso(now)
@@ -266,6 +337,8 @@ def record_totals_prediction(pred: dict, predictor: TotalsPredictor, db_path: Pa
         raise ValueError(f"{fx['game_id']}: {why}")
     predictor.verify()
     evidence = market_evidence(fx["game_id"], created, pr["pred_total"], predictor, db_path)
+    if require_market and not evidence["bookmakers"]:
+        raise EvidenceUnavailable(f"no valid decision-time totals line at {created}")
     market = _reference_market(evidence)
     probs = market["model_probabilities"] if market else {"over": None, "under": None, "push": None}
     row = {
@@ -289,15 +362,45 @@ def record_totals_prediction(pred: dict, predictor: TotalsPredictor, db_path: Pa
         "details_json": json.dumps({"research_only": True, "fixture_status_at_prediction": cur["status"],
                                     "market": evidence, "results_freshness": pred.get("freshness")}, default=str),
     }
-    with get_connection(db_path) as conn:
-        c = conn.execute(f"INSERT INTO totals_predictions({','.join(row)}) VALUES ({','.join('?' * len(row))})",
-                         tuple(row.values()))
-        return int(c.lastrowid)
+    return row
+
+
+def record_all_or_nothing(preds: list[dict], predictor: TotalsPredictor, db_path: Path | None = None,
+                          now=None) -> list[int]:
+    """Atomic recording for ``require_market`` runs: every row is built and its market evidence re-validated BEFORE
+    anything is written, then all rows are inserted in ONE transaction. Any failure (missing evidence, a fixture
+    check, an insertion error) rolls the whole transaction back and raises ``RecordingRefused`` - no partial rows."""
+    rows = []
+    for p in preds:
+        gid = p["fixture"]["game_id"]
+        try:
+            rows.append(build_totals_row(p, predictor, db_path, now, require_market=True))
+        except (EvidenceUnavailable, ValueError) as exc:
+            raise RecordingRefused(f"validation failed: {exc}", gid) from exc
+    ids, current = [], None
+    try:
+        with get_connection(db_path) as conn:
+            for row in rows:
+                current = row["game_id"]
+                ids.append(_insert_row(conn, row))
+    except Exception as exc:                                    # get_connection rolled the transaction back
+        raise RecordingRefused(f"insertion failed: {exc}", current) from exc
+    return ids
 
 
 def predict_day(game_date: str, version: str = DEFAULT_VERSION, db_path: Path | None = None, now=None,
-                record: bool = True) -> dict:
+                record: bool = True, require_market: bool = False) -> dict:
+    """Project (and, if ``record``, record) every predictable fixture of ``game_date``. With ``require_market`` the
+    whole run is refused (``MarketEvidenceMissing``, nothing recorded) unless every fixture has valid decision-time
+    totals evidence at one fixed prediction time, which is then used for every recorded row; the rows are then
+    re-validated and written atomically (``record_all_or_nothing``; failure -> ``RecordingRefused``, nothing
+    recorded). Without ``require_market`` each row is recorded on its own, as before."""
     from nba_edge.totals.freshness import require_fresh_results
+    if require_market:
+        now = now or _now()
+        ready = market_readiness(game_date, db_path, now)
+        if ready["not_ready"]:
+            raise MarketEvidenceMissing(ready)
     fx, skipped = predictable_fixtures(game_date, db_path, now)
     if not len(fx):
         return {"model_version": version, "predicted": 0, "recorded_ids": [], "skipped": skipped, "predictions": [],
@@ -311,7 +414,14 @@ def predict_day(game_date: str, version: str = DEFAULT_VERSION, db_path: Path | 
     ids = []
     for p in preds:
         p["freshness"] = summary
-        if record:
+    if record and require_market:
+        ids = record_all_or_nothing(preds, predictor, db_path, now)
+    for i, p in enumerate(preds):
+        if record and require_market:
+            details = json.loads(read_sql("SELECT details_json FROM totals_predictions WHERE prediction_id=?",
+                                          (ids[i],), path=db_path)["details_json"].iloc[0])
+            p["market"] = details["market"]
+        elif record:
             ids.append(record_totals_prediction(p, predictor, db_path, now))
             details = json.loads(read_sql("SELECT details_json FROM totals_predictions WHERE prediction_id=?",
                                           (ids[-1],), path=db_path)["details_json"].iloc[0])

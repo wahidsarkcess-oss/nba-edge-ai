@@ -300,7 +300,12 @@ def test_page_populated(mdb):
     assert list(main.columns[:8]) == ["Game", "Model total", "Market line", "Difference", "Bookmaker", "Over", "Under",
                                       "Status"]
     assert sorted(main["Market line"]) == [221.5, 222.5] and set(main["Status"]) == {MM.ABOVE}
-    assert {m.label for m in at.metric} >= {"Games with decision-time lines", MM.ABOVE, MM.BELOW, MM.ALIGNED}
+    labels = {m.label for m in at.metric}
+    assert labels >= {"With valid market evidence", "Without market evidence", "Valid bookmaker comparisons",
+                      "Rejected quotes", "Stale quotes", MM.ABOVE, MM.BELOW, MM.ALIGNED}
+    assert next(m.value for m in at.metric if m.label == "Valid bookmaker comparisons") == "2"
+    cov = next(d.value for d in at.dataframe if "Why no comparison" in d.value.columns)
+    assert cov["Market evidence"].tolist() == [MM.WITH_MARKET] and cov["Valid bookmakers"].tolist() == [2]
     at.multiselect(key="mm_books").select("synthetic:-:Test Book B").run()
     assert not at.exception and at.dataframe[0].value["Bookmaker"].tolist() == ["synthetic:-:Test Book B"]
     assert not [b for b in at.button]

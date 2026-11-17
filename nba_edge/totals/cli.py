@@ -25,6 +25,23 @@ def _fmt_table(metrics: dict, keys=("n", "total_mae", "total_rmse", "total_bias"
     return "\n".join(rows)
 
 
+def _print_readiness(r: dict) -> None:
+    print(f"market readiness for {r['game_date']} at {r['checked_at_utc']} (decision-time lines must be observed at "
+          f"most {r['decision_max_age_minutes']} min before the prediction): {r['ready']} ready, "
+          f"{r['not_ready']} without a valid line")
+    for g in r["games"]:
+        print(f"  {g['game_id']} {g['matchup']} (tipoff {g['tipoff_utc']}): {'READY' if g['ready'] else 'NO LINE'}")
+        for b in g["bookmakers"]:
+            print(f"      {b['bookmaker']}: line {b['line']} over {b['over_odds']} / under {b['under_odds']} observed "
+                  f"{b['observed_at_utc']} - usable until {b['usable_until_utc']}")
+        for b, why in sorted(g["unavailable"].items()):
+            print(f"      {b}: {why}")
+        for x in g["rejected"]:
+            print(f"      rejected snapshot ({x['bookmaker']}): {x['reason']}")
+    for s in r["skipped"]:
+        print(f"  skipped {s['game_id']}: {s['reason']}")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nba_edge.totals.cli")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -44,6 +61,13 @@ def main(argv: list[str] | None = None) -> int:
     pd_.add_argument("--date", required=True)
     pd_.add_argument("--version", default=None)
     pd_.add_argument("--dry-run", action="store_true")
+    pd_.add_argument("--require-market", action="store_true",
+                     help="all or nothing: refuse the whole run unless every fixture has a valid decision-time totals "
+                          "line, and record every row in one transaction (exit code 5 = refused or rolled back, "
+                          "nothing recorded)")
+    mr = sub.add_parser("market-readiness", help="read-only: decision-time totals evidence a prediction made now "
+                                                 "would carry, per fixture")
+    mr.add_argument("--date", required=True)
     sub.add_parser("settle", help="Phase D: settle research predictions from verified final scores")
     sub.add_parser("report", help="Phase D: model-accuracy summary per model version")
     ov = sub.add_parser("odds-validate", help="Phase E2: validate a manual totals odds CSV (read-only)")
@@ -207,11 +231,23 @@ def main(argv: list[str] | None = None) -> int:
               + ("" if r["applied"] else "  (dry run - nothing written; --apply after approval)"))
         print(MC.NOTE)
         return 0 if not r["conflicts"] else 4
+    if args.cmd == "market-readiness":
+        from nba_edge.totals import tracking
+        _print_readiness(tracking.market_readiness(args.date))
+        return 0
     if args.cmd == "predict-day":
         from nba_edge.totals import tracking
         from nba_edge.totals.freshness import FreshnessCheckError, StaleResults
         try:
-            r = tracking.predict_day(args.date, args.version or tracking.DEFAULT_VERSION, record=not args.dry_run)
+            r = tracking.predict_day(args.date, args.version or tracking.DEFAULT_VERSION, record=not args.dry_run,
+                                     require_market=args.require_market)
+        except tracking.MarketEvidenceMissing as exc:
+            print(f"refused: {exc}. Nothing was predicted or recorded.")
+            _print_readiness(exc.report)
+            return 5
+        except tracking.RecordingRefused as exc:            # atomic require-market run rolled back
+            print(f"refused: {exc}.")
+            return 5
         except StaleResults as exc:
             rep = exc.report
             print(f"refused: {rep['missing_count']} regular-season result(s) before {rep['prediction_date']} are "

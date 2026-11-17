@@ -12,34 +12,60 @@ Evidence (all measured, none invented)
                         paired comparison with EVERY prespecified simple baseline (SIMPLE_BASELINES); the interval
                         METHOD's coverage one season ahead (from metadata).
     C  freshness        the results-freshness summary recorded with the prediction at prediction time.
-    D  model evidence   prospective settled record of the same source and version, counting only results that were
-                        AVAILABLE (settled) before the prediction was made - never tipoff time, never the prediction's
-                        own game; prospective interval coverage once enough settled games exist.
+    D  prospective      settled predictions of the same source and version whose results were AVAILABLE (settled)
+                        before the prediction was made - never tipoff time, never the prediction's own game.
     E  market           totals model: ONLY the decision-time evidence stored with the prediction (E3,
-                        ``details_json['market']``) - later imports can never count. Winner engine: decision-time lines
-                        restricted to evidence already stored when the prediction was made. Otherwise
-                        "Market evidence unavailable."
+                        ``details_json['market']``), re-validated independently (``markets.validate_stored_evidence``:
+                        verified identity, explicit UTC timestamps, captured <= observed <= prediction, observed no more
+                        than NBA_EDGE_DECISION_MAX_AGE_MINUTES (60) before it, before tipoff, valid exact-line prices).
+                        Later imports can never count. Winner engine: decision-time lines restricted to evidence already
+                        stored when the prediction was made. Otherwise "Market evidence unavailable."
 
-Statistics (z = CONF_Z, default 1.96; clustered standard errors, clusters = NBA_EDGE_CONF_CLUSTER week|date,
-default week, because games in the same period share the league scoring environment)
-    clustered SE of a mean   sqrt(sum_g (sum_{i in g} (x_i - xbar))^2) / n * sqrt(G / (G - 1))
-    better than baselines    intersection-union test: for EVERY simple baseline b, mean(|e_model| - |e_b|) + z * SE_cl < 0
-                             (no multiplicity correction is needed for an intersection-union test). ridge_base and the
-                             winner engine are fitted models, not simple baselines, and are not part of this claim.
-    bias warning             only if |mean(e)| > z * SE_cl
-    adequate evaluation      n >= (z * sd(|e|) / (eval_precision * MAE))^2          (95% CI of MAE within +/- 5%)
-    adequate prospective     n >= (z * sd(|e|) / (prospective_precision * MAE))^2   (within +/- 10%)
-    interval method          |coverage - level| <= z * sqrt(level * (1 - level) / n)
-    prospective consistency  prospective MAE <= historical MAE + z * sd(|e|) / sqrt(n_prospective), judged from
-                             min_check games; passing means NO LARGE DEGRADATION WAS DETECTED (low power for small ones)
+Clustering (NBA_EDGE_CONF_CLUSTER week|date, default week)
+    Games in the same week share the league scoring environment (rule emphasis, schedule density, injuries), so their
+    errors are correlated. Every standard error is cluster-robust (CR1):
+        SE_cl(mean x) = sqrt(sum_g (sum_{i in g} (x_i - xbar))^2) / n * sqrt(G / (G - 1))
+    and every test uses the Student-t critical value with G - 1 degrees of freedom (G = number of clusters) at the
+    two-sided level implied by z (NBA_EDGE_CONF_Z, default 1.96 -> 5%). An evaluation needs at least
+    NBA_EDGE_CONF_MIN_CLUSTERS (default 20) clusters, because CR1 standard errors are unreliable with few clusters.
+    Design effect: deff = max(1, n * SE_cl^2 / sd^2) - the factor by which correlation inflates the variance of a mean
+    relative to independent games (never credited below 1). Assumption: the hold-out season's within-week correlation
+    is representative of future seasons; weeks are treated as independent of each other.
+
+Statistics
+    better than baselines    intersection-union test: for EVERY simple baseline b, mean(|e_model| - |e_b|)
+                             + t * SE_cl < 0 (no multiplicity correction is needed for an intersection-union test).
+                             ridge_base and the winner engine are fitted models, not simple baselines.
+    bias warning             only if |mean(e)| > t * SE_cl
+    adequate evaluation      n >= deff_MAE * (z * sd(|e|) / (eval_precision * MAE))^2  (95% CI of MAE within +/- 5%,
+                             inflated by the week-cluster design effect) and G >= min_clusters
+    interval method          |coverage - level| <= t * sqrt(level * (1 - level) / n * deff_cov), deff_cov estimated
+                             from the clustering of interval hits in the hold-out season
+    prospective degradation  d = MAE_prospective - MAE_historical, SE_d = sqrt(SE_cl,p^2 + SE_cl,h^2) (independent
+                             samples, both cluster-robust), t with min(G_p, G_h) - 1 df. Judged once >= min_check games:
+                               degraded (LOW)       d - t * SE_d > 0
+                               non-inferior         d + t * SE_d < margin, margin = prospective_precision * MAE_h
+                                                    (default 10% of the historical MAE)
+                               inconclusive         otherwise (neither degradation nor non-inferiority shown)
+                             Power: the minimum detectable degradation at NBA_EDGE_CONF_POWER (default 80%) is
+                             (t + z_power) * SE_d; it is reported, and is large for small prospective samples.
+    adequate prospective     the sample at which non-inferiority can be shown with that power if there is no
+                             degradation: SE_target = margin / (t_{min_clusters-1} + z_power),
+                             n >= deff_MAE * sd(|e|)^2 / (SE_target^2 - SE_cl,h^2), plus G_p >= min_clusters
+                             (unreachable if the historical MAE itself is too imprecise).
+    prospective coverage     only predictions with a valid stored interval count (missing intervals are reported
+                             separately, never as misses); assessed once >= min_check valid intervals:
+                             |coverage - level| <= t * max(SE_cl(hits), sqrt(level * (1 - level) / n))
 Classification
-    INSUFFICIENT DATA  no exact-version evaluation, evaluation sample below the derived minimum, evidence missing or
-                       changed, freshness at prediction time not recorded or incomplete, interval missing
+    INSUFFICIENT DATA  no exact-version evaluation, evaluation sample below the derived minimum or spanning too few
+                       clusters, evidence missing or changed, freshness at prediction time not recorded or incomplete,
+                       interval missing
     LOW                any measured weakness: a simple baseline not beaten, interval method miscalibrated, interval no
-                       narrower than the spread of all games, prospective error or coverage significantly off
-    HIGH               no weakness AND stored decision-time market evidence AND an adequate, consistent prospective
-                       record
-    MEDIUM             otherwise; the explanation states which evidence is missing. Missing evidence never raises it.
+                       narrower than the spread of all games, significant prospective degradation or miscoverage
+    HIGH               no weakness AND valid stored decision-time market evidence AND prospective non-inferiority on an
+                       adequate sample (games and clusters) AND assessed, consistent prospective interval coverage
+    MEDIUM             otherwise; the explanation lists the evidence available and the evidence missing. Missing
+                       evidence never raises confidence.
 """
 
 from __future__ import annotations
@@ -53,8 +79,10 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from nba_edge.config import PROJECT_ROOT
+from nba_edge.totals import markets as M
 from nba_edge.totals.data import connect_readonly, read_sql_ro
 
 HIGH, MEDIUM, LOW, INSUFFICIENT = "HIGH", "MEDIUM", "LOW", "INSUFFICIENT DATA"
@@ -71,10 +99,16 @@ class ConfidenceConfig:
     prospective_precision: float = 0.10
     min_check: int = 30
     cluster: str = "week"
+    min_clusters: int = 20
+    power: float = 0.80
 
     def __post_init__(self):
         if self.cluster not in ("week", "date"):
             raise ValueError("cluster must be 'week' or 'date'")
+        if not 0 < self.power < 1:
+            raise ValueError("power must be between 0 and 1")
+        if self.min_clusters < 2:
+            raise ValueError("min_clusters must be at least 2")
 
     @classmethod
     def from_env(cls) -> ConfidenceConfig:
@@ -88,7 +122,8 @@ class ConfidenceConfig:
             return v
         return cls(num("NBA_EDGE_CONF_Z", 1.96), num("NBA_EDGE_CONF_EVAL_PRECISION", 0.05),
                    num("NBA_EDGE_CONF_PROSPECTIVE_PRECISION", 0.10), num("NBA_EDGE_CONF_MIN_CHECK", 30, int),
-                   os.environ.get("NBA_EDGE_CONF_CLUSTER", "week"))
+                   os.environ.get("NBA_EDGE_CONF_CLUSTER", "week"), num("NBA_EDGE_CONF_MIN_CLUSTERS", 20, int),
+                   num("NBA_EDGE_CONF_POWER", 0.80))
 
 
 def _sha(path: Path) -> str:
@@ -99,6 +134,8 @@ def _has(db_path, table: str) -> bool:
     with connect_readonly(db_path) as conn:
         return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
 
+
+# ---------------------------------------------------------------- clustered inference
 
 def clustered_se(x, groups) -> float:
     """Cluster-robust standard error of the mean of ``x`` (CR1 small-sample factor G / (G - 1))."""
@@ -116,6 +153,30 @@ def cluster_labels(dates, kind: str):
     if d.isna().any():
         return None
     return d.dt.strftime("%Y-%m-%d").values if kind == "date" else d.dt.to_period("W").astype(str).values
+
+
+def design_effect(x, groups) -> float:
+    """Variance inflation of a mean caused by within-cluster correlation: max(1, n * SE_cl^2 / sd^2)."""
+    x = np.asarray(x, float)
+    if groups is None or len(x) < 2:
+        return 1.0
+    sd = float(np.std(x, ddof=1))
+    se = clustered_se(x, groups)
+    if sd == 0 or not math.isfinite(se):
+        return 1.0 if sd == 0 else math.inf
+    return max(1.0, len(x) * se ** 2 / sd ** 2)
+
+
+def t_crit(cfg: ConfidenceConfig, clusters) -> float:
+    """Two-sided Student-t critical value with clusters - 1 df at the level implied by ``cfg.z``."""
+    if clusters is None or clusters < 2:
+        return math.inf
+    alpha = 2 * (1 - stats.norm.cdf(cfg.z))
+    return float(stats.t.ppf(1 - alpha / 2, clusters - 1))
+
+
+def _z_power(cfg: ConfidenceConfig) -> float:
+    return float(stats.norm.ppf(cfg.power))
 
 
 # ---------------------------------------------------------------- B: exact-version out-of-sample evidence
@@ -145,12 +206,17 @@ def evaluation_evidence(distribution_json: str | None, cfg: ConfidenceConfig) ->
     abs_e = err.abs()
     n = int(len(sel))
     groups = cluster_labels(sel["game_date"], cfg.cluster) if "game_date" in sel else None
-    bias = float(err.mean())
+    clusters = int(len(set(groups))) if groups is not None else None
+    crit = t_crit(cfg, clusters)
+    rq = np.quantile(err, [0.1, 0.9])
+    hits = ((err >= rq[0]) & (err <= rq[1])).astype(float)
     ev = {"n": n, "season": ", ".join(sorted(sel["season"].astype(str).unique())) if "season" in sel else "",
           "kind": meta.get("kind"), "disclosure": meta.get("disclosure"), "mae": float(abs_e.mean()),
-          "rmse": float(np.sqrt((err ** 2).mean())), "bias": bias, "sd_abs_error": float(abs_e.std(ddof=1)),
-          "cluster": cfg.cluster, "clusters": int(len(set(groups))) if groups is not None else None,
-          "bias_se": clustered_se(err, groups) if groups is not None else None, "baselines": {}}
+          "rmse": float(np.sqrt((err ** 2).mean())), "bias": float(err.mean()), "sd_abs_error": float(abs_e.std(ddof=1)),
+          "cluster": cfg.cluster, "clusters": clusters, "t_crit": crit,
+          "bias_se": clustered_se(err, groups) if groups is not None else None,
+          "mae_se": clustered_se(abs_e, groups) if groups is not None else float(abs_e.std(ddof=1) / math.sqrt(n)),
+          "deff_mae": design_effect(abs_e, groups), "deff_coverage": design_effect(hits, groups), "baselines": {}}
     for b in SIMPLE_BASELINES:
         bb = h[h["model"] == b].set_index("game_id").reindex(sel.index)
         if bb["pred_total"].isna().any() or groups is None:
@@ -160,7 +226,6 @@ def evaluation_evidence(distribution_json: str | None, cfg: ConfidenceConfig) ->
         ev["baselines"][b] = {"mae": float((bb["pred_total"] - bb["total"]).abs().mean()),
                               "mean_diff": float(diff.mean()), "se": clustered_se(diff, groups)}
     q = np.quantile(sel["total"], [0.1, 0.9])
-    rq = np.quantile(err, [0.1, 0.9])
     cov = ((meta.get("holdout_metrics") or {}).get("selected") or {}).get("interval_coverage") or {}
     ev.update(unconditional_width=float(q[1] - q[0]), model_width=float(rq[1] - rq[0]),
               method_coverage=cov.get("total"), coverage_level=cov.get("level"),
@@ -170,14 +235,24 @@ def evaluation_evidence(distribution_json: str | None, cfg: ConfidenceConfig) ->
 
 
 def derived_thresholds(ev: dict, cfg: ConfidenceConfig) -> dict:
+    """Sample requirements derived from the model's own evaluation data, inflated by the week-cluster design effect."""
     z, mae, sd = cfg.z, ev["mae"], ev["sd_abs_error"]
-    t = {"z": z, "min_eval_games": math.ceil((z * sd / (cfg.eval_precision * mae)) ** 2),
-         "min_prospective_games": math.ceil((z * sd / (cfg.prospective_precision * mae)) ** 2),
-         "min_check": cfg.min_check, "eval_precision": cfg.eval_precision,
-         "prospective_precision": cfg.prospective_precision, "cluster": cfg.cluster}
+    deff = ev.get("deff_mae", 1.0)
+    n_iid_eval = (z * sd / (cfg.eval_precision * mae)) ** 2
+    margin = cfg.prospective_precision * mae
+    se_target = margin / (t_crit(cfg, cfg.min_clusters) + _z_power(cfg))
+    se_h = ev.get("mae_se") or 0.0
+    min_prosp = (math.ceil(deff * sd ** 2 / (se_target ** 2 - se_h ** 2)) if se_target > se_h and math.isfinite(deff)
+                 else None)
+    t = {"z": z, "min_eval_games_iid": math.ceil(n_iid_eval),
+         "min_eval_games": math.ceil(n_iid_eval * deff) if math.isfinite(deff) else None,
+         "min_prospective_games": min_prosp, "min_clusters": cfg.min_clusters, "design_effect": deff,
+         "noninferiority_margin": margin, "power": cfg.power, "min_check": cfg.min_check,
+         "eval_precision": cfg.eval_precision, "prospective_precision": cfg.prospective_precision,
+         "cluster": cfg.cluster}
     if ev.get("coverage_level") and ev.get("n"):
         p = float(ev["coverage_level"])
-        t["coverage_tolerance"] = z * math.sqrt(p * (1 - p) / ev["n"])
+        t["coverage_tolerance"] = ev.get("t_crit", z) * math.sqrt(p * (1 - p) / ev["n"] * ev.get("deff_coverage", 1.0))
     return t
 
 
@@ -223,36 +298,43 @@ def prospective_record(preds: pd.DataFrame, row: dict) -> pd.DataFrame:
     return same.sort_values("created_ts").groupby("game_id").tail(1)
 
 
-def stored_market_evidence(row: dict) -> dict | None:
-    """Decision-time market evidence stored with a totals prediction (E3). Only entries observed at or before the
-    prediction time count; anything else (or no stored evidence) means unavailable."""
+def stored_market_evidence(row: dict, db_path: Path | None = None) -> dict:
+    """Independently re-validated decision-time market evidence stored with a totals prediction (E3); every
+    referenced snapshot must exist and belong to the prediction's fixture."""
     try:
-        m = (json.loads(row.get("details_json") or "{}") or {}).get("market") or {}
+        d = json.loads(row.get("details_json") or "{}") or {}
     except ValueError:
-        return None
-    created = row.get("created_ts")
-    books = []
-    for b in m.get("bookmakers") or []:
-        obs = pd.to_datetime(b.get("observed_at_utc"), utc=True, errors="coerce")
-        if b.get("bookmaker") and b.get("snapshot_id") is not None and pd.notna(obs) and pd.notna(created) \
-                and obs <= created:
-            books.append((created - obs).total_seconds() / 60)
-    if not books:
-        return None
-    return {"available": True, "bookmakers": len(books), "age_min": float(min(books)), "basis": "stored with prediction"}
+        d = {}
+    chk = M.validate_stored_evidence(d.get("market") if isinstance(d, dict) else None, row.get("created_raw"),
+                                     row.get("tipoff_utc"), game_id=row.get("game_id"), db_path=db_path)
+    out = {"available": bool(chk["valid"]), "status": chk["status"], "rejected": chk["rejected"],
+           "basis": "stored with prediction"}
+    if chk["valid"]:
+        out.update(bookmakers=len(chk["valid"]), age_min=float(min(e["age_min"] for e in chk["valid"])))
+    return out
+
+
+def _valid_intervals(pr: pd.DataFrame, level) -> pd.DataFrame:
+    lo, hi = pd.to_numeric(pr["total_lo"], errors="coerce"), pd.to_numeric(pr["total_hi"], errors="coerce")
+    ok = lo.notna() & hi.notna() & (lo < hi) & pr["interval_level"].notna()
+    if level is not None:
+        ok &= pd.to_numeric(pr["interval_level"], errors="coerce").sub(float(level)).abs() < 1e-9
+    return pr[ok]
 
 
 # ---------------------------------------------------------------- classification
 
 def assess(row: dict, preds: pd.DataFrame, market: dict | None, cfg: ConfidenceConfig,
-           evidence_cache: dict | None = None) -> dict:
+           evidence_cache: dict | None = None, db_path: Path | None = None) -> dict:
     """Classification, reasons and warnings for one prediction, from measured evidence only. ``market`` is used only
     for winner-engine rows; totals-model rows use the evidence stored with the prediction."""
     reasons, warnings, insufficient, weak = [], [], [], []
+    missing_ev = []
     out = {"source": row["source"], "prediction_id": int(row["prediction_id"]), "game_id": row["game_id"],
            "matchup": row.get("matchup"), "model_version": row["model_version"], "pred_total": row.get("pred_total"),
            "interval": None, "interval_width": None, "eval_n": None, "eval_period": None,
-           "freshness": "not recorded", "market": MARKET_UNAVAILABLE, "prospective_n": 0, "evidence_basis": None}
+           "freshness": "not recorded", "market": MARKET_UNAVAILABLE, "prospective_n": 0, "evidence_basis": None,
+           "historical_evidence": "none", "prospective_evidence": "none"}
     lo, hi = row.get("total_lo"), row.get("total_hi")
     width = float(hi) - float(lo) if pd.notna(lo) and pd.notna(hi) else None
     if width is not None:
@@ -273,17 +355,24 @@ def assess(row: dict, preds: pd.DataFrame, market: dict | None, cfg: ConfidenceC
     hist_reason = None
     if ev is not None:
         t = ev["thresholds"]
+        crit = ev["t_crit"]
         out.update(eval_n=ev["n"], eval_period=ev["season"], eval_mae=ev["mae"], eval_rmse=ev["rmse"],
-                   eval_bias=ev["bias"], eval_bias_se=ev["bias_se"])
-        if ev["n"] < t["min_eval_games"]:
-            insufficient.append(f"evaluation sample {ev['n']} games is below the derived minimum "
-                                f"{t['min_eval_games']}")
+                   eval_bias=ev["bias"], eval_bias_se=ev["bias_se"], eval_clusters=ev["clusters"],
+                   design_effect=ev["deff_mae"])
+        weeks = f", {ev['clusters']} {ev['cluster']} clusters" if ev["clusters"] else ""
+        out["historical_evidence"] = (f"out-of-sample: {ev['n']} games{weeks} ({ev['season']}); MAE {ev['mae']:.1f}")
+        if t["min_eval_games"] is None or ev["n"] < t["min_eval_games"]:
+            insufficient.append(f"evaluation sample {ev['n']} games is below the cluster-adjusted minimum "
+                                f"{t['min_eval_games']} (design effect {ev['deff_mae']:.2f})")
+        elif ev["clusters"] is not None and ev["clusters"] < cfg.min_clusters:
+            insufficient.append(f"evaluation spans only {ev['clusters']} {ev['cluster']} clusters "
+                                f"(at least {cfg.min_clusters} needed for clustered inference)")
         else:
-            hist_reason = (f"out-of-sample evaluation on {ev['n']} games ({ev['season']}): MAE {ev['mae']:.1f}, "
-                           f"RMSE {ev['rmse']:.1f}")
+            hist_reason = (f"out-of-sample evaluation on {ev['n']} games{weeks} ({ev['season']}): MAE "
+                           f"{ev['mae']:.1f}, RMSE {ev['rmse']:.1f}")
             reasons.append(hist_reason)
         missing = [b for b, v in ev["baselines"].items() if v is None]
-        failed = [b for b, v in ev["baselines"].items() if v is not None and not (v["mean_diff"] + cfg.z * v["se"] < 0)]
+        failed = [b for b, v in ev["baselines"].items() if v is not None and not (v["mean_diff"] + crit * v["se"] < 0)]
         if missing:
             weak.append(f"comparison with simple baseline(s) unavailable: {', '.join(missing)}")
         if failed:
@@ -300,7 +389,7 @@ def assess(row: dict, preds: pd.DataFrame, market: dict | None, cfg: ConfidenceC
                 weak.append(text + " - miscalibrated")
         else:
             weak.append("interval method coverage not evaluated")
-        if ev["bias_se"] is not None and abs(ev["bias"]) > cfg.z * ev["bias_se"]:
+        if ev["bias_se"] is not None and abs(ev["bias"]) > crit * ev["bias_se"]:
             warnings.append(f"projections averaged {ev['bias']:+.1f} points versus actual totals in evaluation "
                             f"({ev['cluster']}-clustered SE {ev['bias_se']:.2f})")
         if ev.get("disclosure"):
@@ -334,35 +423,69 @@ def assess(row: dict, preds: pd.DataFrame, market: dict | None, cfg: ConfidenceC
     # D: prospective record (results available before the prediction)
     pr = prospective_record(preds, row)
     n_pr = int(len(pr))
-    out["prospective_n"] = n_pr
-    prospective_ok, prospective_reason = False, None
+    groups_p = cluster_labels(pr["game_date"], cfg.cluster) if n_pr else None
+    g_p = int(len(set(groups_p))) if groups_p is not None else 0
+    out.update(prospective_n=n_pr, prospective_clusters=g_p)
+    prospective_ok, coverage_ok, prospective_reason = False, False, None
     if ev is not None:
         t = ev["thresholds"]
-        if n_pr >= t["min_check"]:
-            p_err = pr["pred_total"].astype(float) - pr["actual_total"].astype(float)
-            p_mae = float(p_err.abs().mean())
-            limit = ev["mae"] + cfg.z * ev["sd_abs_error"] / math.sqrt(n_pr)
-            inside = ((pr["actual_total"] >= pr["total_lo"]) & (pr["actual_total"] <= pr["total_hi"])).mean()
-            level = float(pr["interval_level"].iloc[0]) if pr["interval_level"].notna().any() else None
-            out["prospective_mae"], out["prospective_coverage"] = p_mae, float(inside)
-            if level:
-                tol = cfg.z * math.sqrt(level * (1 - level) / n_pr)
-                cov_text = f"prospective interval coverage {inside:.0%} on {n_pr} games (nominal {level:.0%})"
-                (reasons if abs(inside - level) <= tol else weak).append(
-                    cov_text if abs(inside - level) <= tol else cov_text + " - outside tolerance")
-            if p_mae > limit:
-                weak.append(f"prospective error is elevated: MAE {p_mae:.1f} on {n_pr} games versus "
-                            f"{ev['mae']:.1f} historically")
-            elif n_pr >= t["min_prospective_games"]:
+        need_n = t["min_prospective_games"]
+        need = (f"{need_n} games across at least {cfg.min_clusters} {cfg.cluster}s" if need_n is not None else
+                "not reachable: the historical MAE is too imprecise for a non-inferiority test")
+        out["prospective_evidence"] = f"{n_pr} settled game(s) in {g_p} {cfg.cluster}(s); needed: {need}"
+        if n_pr >= cfg.min_check and g_p >= 2:
+            abs_p = (pr["pred_total"].astype(float) - pr["actual_total"].astype(float)).abs()
+            p_mae = float(abs_p.mean())
+            se_d = math.sqrt(clustered_se(abs_p, groups_p) ** 2 + (ev["mae_se"] or 0.0) ** 2)
+            df_clusters = min(g_p, ev["clusters"] or g_p)
+            c = t_crit(cfg, df_clusters)
+            d = p_mae - ev["mae"]
+            ci = (d - c * se_d, d + c * se_d)
+            mdd = (c + _z_power(cfg)) * se_d
+            out.update(prospective_mae=p_mae, prospective_diff=d, prospective_ci=ci, prospective_mdd=mdd)
+            summary = (f"prospective MAE {p_mae:.1f} on {n_pr} games ({g_p} {cfg.cluster}s) versus "
+                       f"{ev['mae']:.1f} historically (difference {d:+.1f}, 95% CI {ci[0]:+.1f} to {ci[1]:+.1f})")
+            if ci[0] > 0:
+                weak.append(f"prospective error is elevated: {summary}")
+            elif need_n is not None and n_pr >= need_n and g_p >= cfg.min_clusters and \
+                    ci[1] < t["noninferiority_margin"]:
                 prospective_ok = True
-                prospective_reason = (f"adequate prospective record: MAE {p_mae:.1f} on {n_pr} settled games "
-                                      f"(>= {t['min_prospective_games']} required; {HIGH_NOTE})")
+                prospective_reason = (f"adequate prospective record: {summary}; upper bound below the "
+                                      f"{t['noninferiority_margin']:.1f}-point margin ({HIGH_NOTE})")
                 reasons.append(prospective_reason)
-        if not prospective_ok and not any(w.startswith("prospective error") for w in weak):
-            warnings.append(f"prospective validation: {n_pr} settled game(s) so far; "
-                            f"{t['min_prospective_games']} needed")
+            else:
+                warnings.append(f"prospective validation inconclusive: {summary}; degradation smaller than "
+                                f"{mdd:.1f} points cannot be reliably detected yet; needed: {need}")
+        else:
+            warnings.append(f"prospective validation: {n_pr} settled game(s) so far; needed: {need}")
+        # prospective interval coverage - valid intervals only
+        level = row.get("interval_level") if pd.notna(row.get("interval_level")) else None
+        vi = _valid_intervals(pr, level) if n_pr else pr
+        n_missing = n_pr - int(len(vi))
+        out["prospective_interval_missing"] = n_missing
+        if n_missing:
+            warnings.append(f"{n_missing} settled prediction(s) without a valid stored interval (excluded from "
+                            "coverage, not counted as misses)")
+        g_v = cluster_labels(vi["game_date"], cfg.cluster) if len(vi) else None
+        n_gv = int(len(set(g_v))) if g_v is not None else 0
+        if len(vi) >= cfg.min_check and n_gv >= 2 and level:
+            hits = ((vi["actual_total"].astype(float) >= vi["total_lo"].astype(float))
+                    & (vi["actual_total"].astype(float) <= vi["total_hi"].astype(float))).astype(float)
+            inside = float(hits.mean())
+            se = max(clustered_se(hits, g_v), math.sqrt(level * (1 - level) / len(vi)))
+            tol = t_crit(cfg, n_gv) * se
+            out["prospective_coverage"] = inside
+            cov_text = f"prospective interval coverage {inside:.0%} on {len(vi)} games (nominal {level:.0%})"
+            if abs(inside - level) <= tol:
+                coverage_ok = True
+                reasons.append(cov_text)
+            else:
+                weak.append(cov_text + " - outside tolerance")
+        elif n_pr:
+            warnings.append(f"prospective interval coverage not assessed: {len(vi)} valid interval(s) "
+                            f"({cfg.min_check} needed)")
     # E: market evidence
-    mk = stored_market_evidence(row) if row["source"] == "totals_model" else market
+    mk = stored_market_evidence(row, db_path) if row["source"] == "totals_model" else market
     market_reason = None
     if mk and mk.get("available"):
         out["market"] = (f"decision-time line {mk.get('basis', 'available')} ({mk['bookmakers']} bookmaker(s), "
@@ -371,31 +494,40 @@ def assess(row: dict, preds: pd.DataFrame, market: dict | None, cfg: ConfidenceC
             if row["source"] == "totals_model" else "genuine decision-time market evidence (stored before prediction)"
         reasons.append(market_reason)
     else:
+        rej = (mk or {}).get("rejected") or []
+        if rej:
+            out["market"] = "stored market evidence rejected: " + "; ".join(sorted({r["reason"] for r in rej}))
+            warnings.append(out["market"])
         warnings.append(MARKET_UNAVAILABLE)
 
     # classification and explanation (decisive reasons are never truncated)
+    if not prospective_ok:
+        missing_ev.append("prospective validation (" + out["prospective_evidence"] + ")")
+    elif not coverage_ok:
+        missing_ev.append("assessed prospective interval coverage")
+    if not market_reason:
+        missing_ev.append("market evidence (" + (out["market"] if out["market"] != MARKET_UNAVAILABLE
+                                                 else "none valid stored with the prediction") + ")")
     if insufficient:
-        cls, basis, lead = INSUFFICIENT, "insufficient evidence", insufficient
+        cls, basis = INSUFFICIENT, "insufficient evidence"
+        explanation = f"{cls}: " + "; ".join(x.rstrip(".") for x in insufficient)
     elif weak:
-        cls, basis, lead = LOW, "measured weakness", weak
-    elif prospective_ok and market_reason:
+        cls, basis = LOW, "measured weakness"
+        explanation = f"{cls}: " + "; ".join(x.rstrip(".") for x in weak)
+    elif prospective_ok and coverage_ok and market_reason:
         cls, basis = HIGH, "historical, prospective and market evidence"
-        lead = [prospective_reason, market_reason, hist_reason]
+        explanation = f"{cls}: " + "; ".join(x.rstrip(".") for x in (prospective_reason, market_reason, hist_reason))
     else:
-        has_pr, has_mk = n_pr >= (ev["thresholds"]["min_prospective_games"] if ev else math.inf), bool(market_reason)
-        if not has_pr and not has_mk:
-            basis = "historical evidence only"
-        elif has_mk:
-            basis = "historical and market evidence; prospective validation incomplete"
-        else:
-            basis = "historical and prospective evidence; market evidence unavailable"
+        has_pr, has_mk = prospective_ok and coverage_ok, bool(market_reason)
+        basis = ("historical evidence only" if not has_pr and not has_mk else
+                 "historical and market evidence; prospective validation incomplete" if has_mk else
+                 "historical and prospective evidence; market evidence unavailable")
         cls = MEDIUM
-        lead = [hist_reason] + [w for w in warnings if w.startswith("prospective validation") or w == MARKET_UNAVAILABLE]
-        lead = [x for x in lead if x]
-    label = f"{cls} ({basis})" if cls == MEDIUM else cls
-    out.update(classification=cls, evidence_basis=basis,
-               explanation=f"{label}: " + "; ".join(x.rstrip(".") for x in lead if x) + ".",
-               reasons=reasons, warnings=warnings + weak + insufficient,
+        available = [x for x in (hist_reason, prospective_reason if has_pr else None, market_reason) if x]
+        explanation = (f"{cls} ({basis}): available - " + "; ".join(x.rstrip(".") for x in available)
+                       + ". Missing - " + "; ".join(x.rstrip(".") for x in missing_ev))
+    out.update(classification=cls, evidence_basis=basis, explanation=explanation.rstrip(".") + ".",
+               missing_evidence=missing_ev, reasons=reasons, warnings=warnings + weak + insufficient,
                thresholds=ev["thresholds"] if ev else None)
     return out
 
@@ -416,6 +548,6 @@ def assess_all(db_path: Path | None = None, comparisons: pd.DataFrame | None = N
             mk[int(pid)] = {"available": True, "bookmakers": int(d["bookmaker"].nunique()),
                             "age_min": float(d["age_at_prediction_min"].min()), "basis": "stored before prediction"}
     cache: dict = {}
-    rows = [assess(r, preds, mk.get(int(r["prediction_id"])) if r["source"] == "winner_engine" else None, cfg, cache)
-            for r in preds.to_dict(orient="records")]
+    rows = [assess(r, preds, mk.get(int(r["prediction_id"])) if r["source"] == "winner_engine" else None, cfg, cache,
+                   db_path) for r in preds.to_dict(orient="records")]
     return pd.DataFrame(rows)

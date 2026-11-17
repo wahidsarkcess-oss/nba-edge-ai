@@ -94,7 +94,40 @@ exits with code 3. The summary is stored in `details_json['results_freshness']`.
 - **Decision time**: the latest valid snapshot observed at or before the prediction, and no more than 60 minutes old.
 - **Stored-before cutoff**: snapshots stored after the prediction was made are ignored, even if their observation
   time is earlier. Model vs Market reports how many such snapshots were left out.
-- **Closing**: the latest snapshot observed before tip-off and within 60 minutes of it.
+- **Closing**: the latest snapshot observed before tip-off and within 60 minutes of it. Closing odds are never used
+  as a substitute for decision-time evidence.
+
+### Why the recorded predictions have no market comparison
+
+The eight live t002 predictions recorded their market evidence correctly: the recorder looked for decision-time
+totals lines and found none, so it stored an empty evidence block. The scheduled pipeline's odds source (`nba_cdn`)
+supplies moneyline and spread markets only, never totals. Genuine totals lines can come only from an approved Odds API
+capture or a validated manual CSV import, and nothing had been imported within 60 minutes before those predictions.
+The one genuine capture was taken almost four hours before them, so it would have been stale even if it had been
+imported.
+
+### Attaching evidence to future predictions (complete; needs a live run to validate)
+
+- At recording time, `record_totals_prediction` selects each bookmaker's decision-time line and stores it in
+  `details_json['market']`. A bookmaker's line is kept only when it is allowlisted, pairs one Over and one Under on
+  the identical line with valid prices, belongs to the same fixture, was captured before tip-off and was observed no
+  more than 60 minutes before the prediction. The stored entry keeps the bookmaker identity, region, provider,
+  snapshot ID, external event ID, capture and observation timestamps, and provenance. Rejected snapshots and
+  unavailable bookmakers are stored with their reasons.
+- `market-readiness --date YYYY-MM-DD` is a read-only check. For each predictable fixture it shows which bookmakers
+  would supply a valid line if a prediction were made now, and until when each line stays usable.
+- `predict-day --require-market` is all or nothing:
+  - It refuses the run (exit code 5) unless every fixture has a valid decision-time line at one fixed prediction
+    time, which all rows of the run then share.
+  - It then builds every row and re-validates each fixture and its market evidence before writing anything.
+  - It inserts all rows in one database transaction. If any fixture fails validation, or any insertion fails, the
+    whole transaction is rolled back and the run ends with exit code 5. The message says that nothing was recorded
+    and names the fixture that failed.
+  - Ordinary `predict-day` runs without the flag still record each row on its own, as before.
+- The stored timestamp is the readiness time, not the moment of insertion, which is later by however long the
+  model takes to run.
+- Evidence is never attached later. Predictions recorded without usable lines, including the eight live t002
+  predictions, keep their empty evidence permanently.
 
 ### Capture and import safeguards (complete)
 
@@ -125,15 +158,34 @@ mixed with full-game lines. If no totals markets are stored, it says so.
 
 For each stored projection and each bookmaker's decision-time line: difference = model total − bookmaker line,
 labelled above, below or aligned. "Aligned" means |difference| ≤ 2.0 points by default
-(`NBA_EDGE_TOTALS_ALIGNMENT_POINTS`). The page also shows best prices per exact line, projections that could not be
-compared (with reasons) and historical accuracy on settled games.
+(`NBA_EDGE_TOTALS_ALIGNMENT_POINTS`).
+
+Which evidence is used:
+
+- **Totals predictions recorded with stored evidence** are compared only with that stored evidence. Each entry is
+  re-checked independently by `markets.validate_stored_evidence`: verified identity, explicit UTC timestamps,
+  captured ≤ observed ≤ prediction, observed at most 60 minutes before the prediction, before tip-off, and one exact
+  line with valid prices. Each bookmaker and each snapshot counts once, and the evidence's recorded time must match
+  the prediction. Every referenced snapshot must still exist and belong to the prediction's own fixture. The fixture
+  is resolved as the reader does: the snapshot's game ID, or a confirmed event mapping. A missing snapshot or one
+  for another fixture is rejected with that reason, and Confidence applies the same check.
+- **Rows without stored evidence** (winner-engine predictions and totals rows recorded before E3) are re-derived from
+  odds that were already stored when the prediction was made. The table labels these rows.
+
+The page shows how many projections have valid market evidence and how many do not, the number of valid bookmaker
+comparisons, and the rejected and stale quotes. Each comparison row shows the bookmaker, exact line, Over and Under
+prices, observation time, age at prediction, freshness and model projection. A per-projection table explains why each
+projection without a comparison has none. The page also shows best prices per exact line and historical accuracy on
+settled games.
 
 A difference only describes disagreement. It says nothing about which number will be closer to the result. There are
 currently no real comparisons, because no stored prediction has decision-time market evidence.
 
 ### Prediction Confidence (complete; evidence currently limited)
 
-This page appears on its own and also as a section of Model vs Market Totals. For details see section 6.
+This page appears on its own and also as a section of Model vs Market Totals. For each prediction it shows the
+classification, explanation, historical evidence, prospective evidence, market evidence and data freshness. For
+details see section 6.
 
 ---
 
@@ -146,41 +198,89 @@ Inputs:
 
 1. **Exact-version evaluation**. Hold-out evidence for the exact model version is located from its metadata and
    verified by SHA256. The page shows MAE, RMSE and bias with week-clustered (CR1) standard errors. An
-   intersection–union test requires the model to beat **every** simple baseline in `SIMPLE_BASELINES` with clustered
-   95% intervals. Fitted models (`NOT_SIMPLE`) are not part of the comparison, so no claim of superiority over all
-   models is made.
-2. **Derived thresholds**. Minimum sample sizes come from each model's own error spread and configurable precision
-   targets. For t002 they are 884 evaluation games, 221 prospective games and a coverage tolerance of ±0.022.
+   intersection–union test requires the model to beat **every** simple baseline in `SIMPLE_BASELINES`, with clustered
+   95% intervals and Student-t critical values (G − 1 degrees of freedom for G weekly clusters). Fitted models
+   (`NOT_SIMPLE`) are not part of the comparison, so no claim of superiority over all models is made.
+2. **Cluster-aware thresholds**. Games in the same week share the scoring environment, so their errors are correlated.
+   The design effect, deff = max(1, n·SE²_clustered / sd²), measures how much that correlation inflates the variance
+   of the MAE on the model's own evaluation season. Every minimum is the independent-games requirement multiplied by
+   deff, and an evaluation also needs at least 20 weekly clusters.
+   - For t002: 25 weeks and deff 1.22, so 1,081 evaluation games are needed against 1,230 available.
+   - The coverage tolerance is ±0.028, widened by the clustering of interval hits.
+   - The prospective minimum is 1,193 games across at least 20 weeks.
+
    Settings: `NBA_EDGE_CONF_Z`, `NBA_EDGE_CONF_EVAL_PRECISION`, `NBA_EDGE_CONF_PROSPECTIVE_PRECISION`,
-   `NBA_EDGE_CONF_MIN_CHECK`, `NBA_EDGE_CONF_CLUSTER`.
+   `NBA_EDGE_CONF_MIN_CHECK`, `NBA_EDGE_CONF_CLUSTER`, `NBA_EDGE_CONF_MIN_CLUSTERS`, `NBA_EDGE_CONF_POWER`.
 3. **Data freshness**: the freshness result recorded with the prediction.
 4. **Prospective record**: settled predictions of the same version whose settlement happened *before* this prediction
-   was created. It never uses tip-off time or the prediction's own game.
-5. **Market evidence**: only decision-time evidence stored with the prediction. Odds imported later never count.
+   was created. It never uses tip-off time or the prediction's own game. The test compares prospective MAE with
+   historical MAE. The difference d gets a standard error combining cluster-robust errors from both samples, and the
+   critical value uses min(G_prospective, G_historical) − 1 degrees of freedom. The test runs once at least 30
+   prospective games exist:
+   - **Degraded (LOW)**: the whole 95% interval for d is above zero.
+   - **Non-inferior (needed for HIGH)**: the upper bound is below the margin, 10% of the historical MAE (1.5 points
+     for t002). This also needs the cluster-adjusted minimum number of games and at least 20 weeks.
+   - **Inconclusive**: anything else. The smallest degradation detectable with 80% power, (t + z₀.₈)·SE, is reported.
+
+   The prospective minimum is the sample size at which non-inferiority can be shown with 80% power if performance is
+   unchanged. It allows for the historical MAE's own uncertainty.
+5. **Prospective interval coverage**: only settled predictions with a valid stored interval count. Missing intervals
+   are reported separately and are never counted as misses. Coverage is tested once at least 30 valid intervals
+   exist, using the larger of the clustered and binomial standard errors.
+6. **Market evidence**: only decision-time evidence stored with the prediction, re-checked independently with the
+   same rules as Model vs Market. Odds imported later never count. Stale, inconsistent or malformed entries are
+   rejected, and the reason is shown.
 
 Classes, checked in this order:
 
-- **INSUFFICIENT DATA**: no exact-version evaluation, too small a sample, changed evidence files or no recorded
-  freshness.
-- **LOW**: any measured weakness, for example failing a baseline, significant bias, coverage outside tolerance,
-  degradation in the prospective record or stale data.
-- **HIGH**: no weakness *and* stored market evidence *and* an adequate, consistent prospective record. This means no
-  large degradation has been detected. It does not guarantee future performance.
-- **MEDIUM**: everything else. The evidence basis says what is missing, for example "historical evidence only".
+- **INSUFFICIENT DATA**: no exact-version evaluation, too small a sample after the cluster adjustment, too few
+  weeks, changed evidence files or no recorded freshness.
+- **LOW**: any measured weakness, and the explanation names it: failing a baseline, interval miscalibration,
+  significant prospective degradation or miscoverage. Significant bias appears as a warning.
+- **HIGH**: no weakness *and* valid stored market evidence *and* prospective non-inferiority on an adequate sample
+  *and* assessed, consistent prospective interval coverage. This means no large degradation has been detected. It
+  does not guarantee future performance.
+- **MEDIUM**: everything else. The explanation lists the evidence available and the evidence missing.
 
 Missing evidence never raises confidence.
 
 Current state: the eight live t002 predictions are MEDIUM ("historical evidence only"). Older winner-engine rows are
-INSUFFICIENT DATA. HIGH cannot be reached until there are at least 221 settled prospective predictions and stored
-decision-time market evidence.
+INSUFFICIENT DATA. HIGH cannot be reached until there are about 1,200 settled prospective t002 predictions spread
+over at least 20 weeks, plus valid stored decision-time market evidence. That is roughly one regular season of
+recording.
 
 ### Statistical limitations
 
-- One hold-out season. Clustering by week reduces, but does not remove, the effect of correlated games.
-- Thresholds depend on precision targets, which are a judgement call. They are configurable, and the derived values
-  are shown on the page.
-- The prospective record is empty today. Its tests become meaningful only after hundreds of settled predictions.
-- Interval coverage is the coverage of the method, tested one season ahead. It is not a per-game probability.
+- **One hold-out season.** The design effect is estimated from one season and assumed to hold in future seasons.
+  Weeks are treated as independent of each other.
+- **The design-effect estimate is noisy, and t002's adequacy depends on it.** With about 25 weekly clusters the
+  estimate varies a lot. Using t002's own week sizes:
+  - on independent data (true value 1.0) the estimate ranges from 1.00 to 1.53 (5th to 95th percentile);
+  - at a true value of 1.22 it ranges from 1.00 to 1.86, and it falls below the true value about half the time.
+
+  t002's point estimate of 1.22 gives a minimum of 1,081 evaluation games against 1,230 available. An approximate 95%
+  upper bound of 2.12 would require about 1,872, and t002 would then be INSUFFICIENT DATA. The requirement uses the
+  point estimate, so adequate means adequate at the estimated design effect, not at a conservative bound.
+- **Flooring at 1 is only partly conservative.** It stops a noisy estimate below 1 from lowering a sample-size
+  requirement. It does not protect against underestimating the true design effect.
+- **Coverage tolerances lean lenient.** The method-coverage tolerance is widened by the design effect of interval
+  hits, floored at 1. The prospective coverage tolerance uses the larger of the clustered and binomial standard
+  errors. Both choices widen the band, so miscalibration is harder to flag: a coverage result inside tolerance means
+  no significant miscalibration was found, not that calibration was shown. The method-coverage design effect is
+  estimated from hold-out residual-interval hits, which approximates the clustering of the one-season-ahead method.
+- **The evaluation-precision check uses z, not t.** It uses z = 1.96 rather than a Student-t value, which makes that
+  requirement about 10% smaller than a t-based version.
+- **Some gaps are not guarded.** Significant historical bias is a warning and does not block HIGH. Prospective bias
+  is not tested separately. The `NBA_EDGE_CONF_*` settings are only checked for being positive, so a loosened
+  configuration would lower the bar; the derived values are always shown on the page.
+- **Few clusters.** CR1 standard errors are unreliable with few clusters. Student-t critical values and the 20-week
+  minimum reduce, but do not remove, that risk.
+- **Judgement calls.** Precision targets, the 10% non-inferiority margin and 80% power are choices, not facts. They
+  are configurable, and the derived values are shown on the page.
+- **Low early power.** The prospective record is empty today. Early prospective tests can only detect large
+  degradation.
+- **Coverage is of the method.** Interval coverage describes the method, tested one season ahead. It is not a
+  per-game probability.
 
 ---
 
@@ -235,6 +335,7 @@ $env:NBA_EDGE_DB_PATH = "<dev-worktree>\data\db\nba_edge_devcopy.db"
 ..\nba-edge-ai\.venv\Scripts\python.exe -m nba_edge.totals.cli report
 ..\nba-edge-ai\.venv\Scripts\python.exe -m nba_edge.totals.cli market-report
 ..\nba-edge-ai\.venv\Scripts\python.exe -m nba_edge.totals.cli odds-api-quota
+..\nba-edge-ai\.venv\Scripts\python.exe -m nba_edge.totals.cli market-readiness --date YYYY-MM-DD
 ..\nba-edge-ai\.venv\Scripts\python.exe -m nba_edge.totals.cli market-compare          # dry run (no --apply)
 ..\nba-edge-ai\.venv\Scripts\python.exe -m nba_edge.totals.cli migrate                 # dry run (no --apply)
 ```
@@ -255,7 +356,7 @@ Tests:
 ```
 
 **Commands that write or use quota.** Each needs separate approval and a backup, and none should be run casually:
-`predict-day` (without `--dry-run`), `settle`, `odds-import`, `odds-api-import`, `odds-api-capture-once`,
+`predict-day` (without `--dry-run`, with or without `--require-market`), `settle`, `odds-import`, `odds-api-import`, `odds-api-capture-once`,
 `market-compare --apply`, `migrate --apply`, `train-baseline`, `compare`, `holdout`. Dashboard pages that offer
 refresh or import actions elsewhere in the app (for example Market Dashboard) are outside this module. Do not use them
 against the live database during research.

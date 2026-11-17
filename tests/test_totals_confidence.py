@@ -15,6 +15,7 @@ from streamlit.testing.v1 import AppTest
 
 from nba_edge.db import get_connection
 from nba_edge.totals import confidence as K
+from nba_edge.totals import market_config as mc
 from nba_edge.totals import schema as totals_schema
 
 APP = str(Path(__file__).resolve().parent.parent / "streamlit_app.py")
@@ -22,7 +23,7 @@ T0 = datetime(2031, 1, 20, 12, tzinfo=UTC)
 FRESH = {"prediction_date": "2031-01-20", "expected_games": 300, "postponed_or_cancelled": 0,
          "latest_complete_date": "2031-01-19"}
 CFG = K.ConfidenceConfig()
-SMALL = K.ConfidenceConfig(prospective_precision=0.5, min_check=5)     # small prospective needs for HIGH tests
+SMALL = K.ConfidenceConfig(prospective_precision=0.5, min_check=5, min_clusters=8)   # small needs for HIGH tests
 # Real t002 hold-out file for the replica test: NBA_EDGE_T002_HOLDOUT, else the repository's artifacts folder.
 # The test is skipped when the file is not present (artifacts are not under version control).
 T002 = Path(os.environ.get("NBA_EDGE_T002_HOLDOUT") or Path(__file__).resolve().parent.parent / "artifacts"
@@ -34,19 +35,22 @@ def _iso(t):
 
 
 @pytest.fixture(autouse=True)
-def _cache():
+def _cache(monkeypatch):
+    books = {f"Test Book {i}": (f"test book {i}",) for i in range(4)}      # fictional allowlist (synthetic tests)
+    monkeypatch.setattr(mc, "BOOKMAKERS", books)
+    monkeypatch.setattr(mc, "_ALIAS", {a: c for c, al in books.items() for a in (c.lower(), *al)})
     st.cache_data.clear()
     yield
     st.cache_data.clear()
 
 
-def _evidence(tmp_path, name="ev", n=1500, model_sd=15.0, base_sd=18.0, coverage=0.80, seed=0, metadata=True,
-              date_shock=0.0, bias=0.0, dates=True):
+def _evidence(tmp_path, name="ev", n=3000, model_sd=15.0, base_sd=18.0, coverage=0.80, seed=0, metadata=True,
+              date_shock=0.0, bias=0.0, dates=True, days=150):
     """Synthetic hold-out file. ``date_shock`` adds a common error to every game of a date (clustered errors)."""
     rng = np.random.default_rng(seed)
     total = rng.normal(225, 20, n)
-    game_dates = pd.date_range("2030-10-20", periods=150, freq="D")[np.arange(n) % 150].strftime("%Y-%m-%d")
-    shock = pd.Series(rng.normal(0, date_shock, 150))[np.arange(n) % 150].to_numpy() if date_shock else 0.0
+    game_dates = pd.date_range("2030-10-20", periods=days, freq="D")[np.arange(n) % days].strftime("%Y-%m-%d")
+    shock = pd.Series(rng.normal(0, date_shock, days))[np.arange(n) % days].to_numpy() if date_shock else 0.0
     ids = [f"g{i:05d}" for i in range(n)]
     frames = []
     for model, sd in (("selected", model_sd), *[(b, base_sd) for b in K.SIMPLE_BASELINES]):
@@ -77,10 +81,39 @@ def cdb(db_path):
 _N = {"n": 0}
 
 
-def _stored_market(created, minutes_before=10, books=1):
-    return {"bookmakers": [{"bookmaker": f"synthetic:-:Test Book {i}", "snapshot_id": 100 + i, "line": 221.5,
-                            "observed_at_utc": _iso(created - timedelta(minutes=minutes_before))}
-                           for i in range(books)]}
+def _book(i, created, minutes_before=10, **over):
+    ident = mc.bookmaker_identity("synthetic", f"Test Book {i}")
+    e = {"bookmaker": ident["key"], "bookmaker_name": ident["bookmaker_name"], "provider": "synthetic",
+         "region": ident["region"], "source_bookmaker": f"Test Book {i}", "snapshot_id": 100 + i, "line": 221.5,
+         "over_odds": 1.91, "under_odds": 1.91, "captured_at_utc": _iso(created - timedelta(minutes=minutes_before)),
+         "observed_at_utc": _iso(created - timedelta(minutes=minutes_before))}
+    return {**e, **over}
+
+
+def _stored_market(created, minutes_before=10, books=1, **over):
+    """SYNTHETIC decision-time evidence in the E3 storage format (fictional bookmakers, temporary databases only)."""
+    return {"version": "e3-1", "prediction_created_at_utc": _iso(created),
+            "bookmakers": [_book(i, created, minutes_before, **over) for i in range(books)]}
+
+
+def _with_snapshots(db, game, tipoff, market):
+    """Store the SYNTHETIC fixture and one bare snapshot row per stored bookmaker entry, so the evidence references
+    real rows of the same fixture (the stored-evidence check resolves every snapshot)."""
+    entries = []
+    with get_connection(db) as conn:
+        conn.execute("""INSERT OR IGNORE INTO fixtures(game_id, season, game_date, tipoff_utc, home_team_id,
+                        away_team_id, home_team, away_team, status, updated_at) VALUES (?, '2030-31', ?, ?, 1, 2,
+                        'HHH', 'AAA', 'scheduled', ?)""", (game, tipoff.strftime("%Y-%m-%d"), _iso(tipoff), _iso(T0)))
+        for e in market["bookmakers"]:
+            _N["n"] += 1
+            sid = conn.execute("""INSERT INTO odds_snapshots(provider, bookmaker, external_event_id, game_id,
+                                  captured_at_utc, commence_time_utc, pre_tipoff, raw_payload, payload_hash,
+                                  import_status, created_at_utc) VALUES ('synthetic', ?, ?, ?, ?, ?, 1, '{}', ?,
+                                  'mapped', ?)""",
+                               (e["source_bookmaker"], f"ev{_N['n']}", game, e["captured_at_utc"], _iso(tipoff),
+                                f"h{_N['n']}", e["captured_at_utc"])).lastrowid
+            entries.append({**e, "snapshot_id": sid})
+    return {**market, "bookmakers": entries}
 
 
 def _pred(db, dist, *, total=225.0, width=40.0, version="t_test", created=T0, tipoff=None, game=None,
@@ -88,7 +121,9 @@ def _pred(db, dist, *, total=225.0, width=40.0, version="t_test", created=T0, ti
     _N["n"] += 1
     game = game or f"G{_N['n']}"
     tipoff = tipoff or created + timedelta(hours=8)
-    row = {"game_id": game, "game_date": "2031-01-20", "tipoff_utc": _iso(tipoff), "home_team_id": 1, "away_team_id": 2,
+    if market and market.get("bookmakers"):
+        market = _with_snapshots(db, game, tipoff, market)
+    row = {"game_id": game, "game_date": tipoff.strftime("%Y-%m-%d"), "tipoff_utc": _iso(tipoff), "home_team_id": 1, "away_team_id": 2,
            "home_team": "HHH", "away_team": "AAA", "created_at_utc": _iso(created), "model_name": "totals:test",
            "model_version": version, "model_artifact": "x", "model_artifact_sha256": "0" * 64,
            "pred_home_pts": total / 2 + 2, "pred_away_pts": total / 2 - 2, "pred_total": total, "pred_margin": 4.0,
@@ -111,11 +146,12 @@ def _one(db, pid, comparisons=None, cfg=CFG):
     return K.assess_all(db, comparisons, cfg).set_index("prediction_id").loc[pid].to_dict()
 
 
-def _prospective(db, dist, k=12, seed=1, spread=15.0, version="t_test"):
+def _prospective(db, dist, k=60, seed=1, spread=15.0, version="t_test", shift=0.0):
+    """k settled predictions on k consecutive days ending the day before T0 (about k/7 weekly clusters)."""
     rng = np.random.default_rng(seed)
     for i in range(k):
-        created = T0 - timedelta(days=30 - i)
-        _pred(db, dist, version=version, created=created, actual=225 + rng.normal(0, spread))
+        created = T0 - timedelta(days=k + 1 - i)
+        _pred(db, dist, version=version, created=created, actual=225 + shift + rng.normal(0, spread))
 
 
 # ---------------------------------------------------------------- classifications and explanations
@@ -124,9 +160,10 @@ def test_medium_historical_evidence_only(cdb, tmp_path):
     pid = _pred(cdb, _evidence(tmp_path))
     r = _one(cdb, pid)
     assert r["classification"] == K.MEDIUM and r["evidence_basis"] == "historical evidence only"
-    assert r["explanation"].startswith("MEDIUM (historical evidence only): out-of-sample evaluation")
-    assert "prospective validation: 0 settled" in r["explanation"] and r["explanation"].endswith(
-        "Market evidence unavailable.")
+    assert r["explanation"].startswith("MEDIUM (historical evidence only): available - out-of-sample evaluation")
+    assert "Missing - prospective validation (0 settled game(s)" in r["explanation"]
+    assert r["explanation"].endswith("market evidence (none valid stored with the prediction).")
+    assert r["historical_evidence"].startswith("out-of-sample: 3000 games")
     assert r["market"] == K.MARKET_UNAVAILABLE
 
 
@@ -135,8 +172,9 @@ def test_high_explanation_names_prospective_and_stored_market_evidence(cdb, tmp_
     _prospective(cdb, dist)
     pid = _pred(cdb, dist, market=_stored_market(T0))
     r = _one(cdb, pid, cfg=SMALL)
-    assert r["classification"] == K.HIGH and r["prospective_n"] == 12
-    assert "adequate prospective record" in r["explanation"]
+    assert r["classification"] == K.HIGH and r["prospective_n"] == 60 and r["prospective_clusters"] >= 8
+    assert "adequate prospective record" in r["explanation"] and "upper bound below the" in r["explanation"]
+    assert r["prospective_ci"][1] < r["thresholds"]["noninferiority_margin"]
     assert "genuine decision-time market evidence stored with the prediction" in r["explanation"]
     assert K.HIGH_NOTE in r["explanation"] and "guarantee" in r["explanation"]
     assert r["market"].startswith("decision-time line stored with prediction")
@@ -202,13 +240,13 @@ def test_low_when_prospective_error_is_elevated(cdb, tmp_path):
 
 def test_prospective_interval_coverage_is_reported_and_tested(cdb, tmp_path):
     dist = _evidence(tmp_path)
-    for i in range(10):                                                  # all actuals far outside the intervals
-        _pred(cdb, dist, created=T0 - timedelta(days=15 - i), actual=225 + (30 if i % 2 else -30), width=20)
+    for i in range(40):                                                  # all actuals far outside the intervals
+        _pred(cdb, dist, created=T0 - timedelta(days=41 - i), actual=225 + (30 if i % 2 else -30), width=20)
     r = _one(cdb, _pred(cdb, dist), cfg=SMALL)
-    assert r["prospective_coverage"] == 0.0 and "prospective interval coverage 0% on 10 games" in r["explanation"]
+    assert r["prospective_coverage"] == 0.0 and "prospective interval coverage 0% on 40 games" in r["explanation"]
 
 
-@pytest.mark.parametrize("n,expected", [(1500, K.MEDIUM), (60, K.INSUFFICIENT)])
+@pytest.mark.parametrize("n,expected", [(3000, K.MEDIUM), (60, K.INSUFFICIENT)])
 def test_small_evaluation_sample_is_insufficient(cdb, tmp_path, n, expected):
     r = _one(cdb, _pred(cdb, _evidence(tmp_path, n=n)))
     assert r["classification"] == expected
@@ -328,8 +366,11 @@ def test_paired_baseline_comparisons_use_clustered_se(tmp_path):
 def test_thresholds_are_derived_and_configurable(tmp_path, monkeypatch):
     ev, _ = K.evaluation_evidence(_evidence(tmp_path), CFG)
     t = ev["thresholds"]
-    assert t["min_eval_games"] == math.ceil((1.96 * ev["sd_abs_error"] / (0.05 * ev["mae"])) ** 2)
-    assert t["coverage_tolerance"] == pytest.approx(1.96 * math.sqrt(0.8 * 0.2 / 1500))
+    n_iid = (1.96 * ev["sd_abs_error"] / (0.05 * ev["mae"])) ** 2
+    assert t["min_eval_games_iid"] == math.ceil(n_iid)
+    assert t["min_eval_games"] == math.ceil(n_iid * ev["deff_mae"]) and ev["deff_mae"] >= 1
+    assert t["coverage_tolerance"] == pytest.approx(ev["t_crit"] * math.sqrt(0.8 * 0.2 / 3000 * ev["deff_coverage"]))
+    assert ev["t_crit"] == pytest.approx(K.t_crit(CFG, ev["clusters"])) and ev["t_crit"] > 1.96
     monkeypatch.setenv("NBA_EDGE_CONF_CLUSTER", "date")
     assert K.ConfidenceConfig.from_env().cluster == "date"
     monkeypatch.setenv("NBA_EDGE_CONF_CLUSTER", "month")
@@ -354,10 +395,13 @@ def test_t002_recorded_predictions_stay_medium_historical_only(cdb):
     out = K.assess_all(cdb, None, CFG).set_index("prediction_id").loc[pids]
     assert set(out["classification"]) == {K.MEDIUM} and set(out["evidence_basis"]) == {"historical evidence only"}
     r = out.iloc[0]
-    assert r["explanation"].startswith("MEDIUM (historical evidence only): out-of-sample evaluation on 1230 games")
+    assert r["explanation"].startswith("MEDIUM (historical evidence only): available - out-of-sample evaluation on "
+                                       "1230 games, 25 week clusters (2025-26)")
     assert "every simple baseline" in " ".join(r["reasons"])
     assert not any(w.startswith("projections averaged") for w in r["warnings"])   # bias not significant (clustered)
-    assert r["thresholds"]["min_prospective_games"] == 221 and r["thresholds"]["min_eval_games"] == 884
+    t = r["thresholds"]
+    assert t["min_eval_games_iid"] == 884 and t["min_eval_games"] == 1081 and t["min_prospective_games"] == 1193
+    assert t["design_effect"] == pytest.approx(1.223, abs=0.001) and r["eval_clusters"] == 25
 
 
 # ---------------------------------------------------------------- empty and read-only
@@ -386,7 +430,8 @@ def test_page_shows_confidence_section(cdb, tmp_path):
     assert not at.exception, at.exception
     conf = next(d.value for d in at.dataframe if "Confidence" in d.value.columns)
     assert list(conf.columns) == ["Match", "Projected total", "80% interval", "Model", "Confidence", "Evidence basis",
-                                  "Why", "Main warnings", "Evaluation games", "Data freshness", "Market evidence"]
+                                  "Why", "Historical evidence", "Prospective evidence", "Market evidence",
+                                  "Data freshness", "Main warnings"]
     assert conf["Confidence"].tolist() == [K.MEDIUM] and conf["Evidence basis"].tolist() == ["historical evidence only"]
     assert any(e.label == "How confidence is calculated" for e in at.expander)
     assert not [b for b in at.button]
@@ -412,3 +457,103 @@ def test_dedicated_confidence_page_empty(cdb):
     assert not at.exception, at.exception
     assert any("No stored projections to assess" in i.value for i in at.info)
     assert not [b for b in at.button]
+
+
+# ---------------------------------------------------------------- cluster-aware sample sizes
+
+def test_design_effect_clustered_and_independent():
+    rng = np.random.default_rng(11)
+    groups = np.repeat(np.arange(300), 10)
+    iid = np.abs(rng.normal(0, 15, 3000))
+    assert K.design_effect(iid, groups) < 1.3 and K.design_effect(iid, None) == 1.0
+    clustered = np.abs(rng.normal(0, 15, 3000) + np.repeat(rng.normal(0, 15, 300), 10))
+    assert K.design_effect(clustered, groups) > 2.0
+    assert K.design_effect(np.full(10, 3.0), np.repeat([0, 1], 5)) == 1.0                # no variation
+
+
+def test_cluster_adjusted_minimum_can_make_a_sample_insufficient(cdb, tmp_path):
+    dist = _evidence(tmp_path, n=1500, date_shock=20.0, seed=4)
+    ev, _ = K.evaluation_evidence(dist, CFG)
+    t = ev["thresholds"]
+    assert ev["deff_mae"] > 2 and t["min_eval_games"] > t["min_eval_games_iid"]
+    assert t["min_eval_games_iid"] < ev["n"] < t["min_eval_games"]                       # passes only if iid assumed
+    r = _one(cdb, _pred(cdb, dist))
+    assert r["classification"] == K.INSUFFICIENT and "cluster-adjusted minimum" in r["explanation"]
+
+
+def test_too_few_clusters_is_insufficient(cdb, tmp_path):
+    r = _one(cdb, _pred(cdb, _evidence(tmp_path, days=60)))
+    assert r["classification"] == K.INSUFFICIENT and "spans only" in r["explanation"]
+
+
+# ---------------------------------------------------------------- prospective degradation
+
+def test_prospective_degradation_is_low(cdb, tmp_path):
+    dist = _evidence(tmp_path)
+    _prospective(cdb, dist, shift=20.0)
+    r = _one(cdb, _pred(cdb, dist, market=_stored_market(T0)), cfg=SMALL)
+    assert r["classification"] == K.LOW and "prospective error is elevated" in r["explanation"]
+    assert r["prospective_ci"][0] > 0 and "95% CI" in r["explanation"]
+
+
+def test_stable_but_small_prospective_record_is_inconclusive(cdb, tmp_path):
+    dist = _evidence(tmp_path)
+    _prospective(cdb, dist)
+    r = _one(cdb, _pred(cdb, dist, market=_stored_market(T0)), cfg=K.ConfidenceConfig(min_check=5))
+    assert r["classification"] == K.MEDIUM
+    assert r["evidence_basis"] == "historical and market evidence; prospective validation incomplete"
+    w = " ".join(r["warnings"])
+    assert "prospective validation inconclusive" in w and "cannot be reliably detected" in w
+    assert r["prospective_mdd"] > 0
+
+
+def test_prospective_sample_below_minimum_check(cdb, tmp_path):
+    dist = _evidence(tmp_path)
+    _prospective(cdb, dist, k=3)
+    r = _one(cdb, _pred(cdb, dist), cfg=SMALL)
+    assert r["classification"] == K.MEDIUM and "prospective validation: 3 settled game(s)" in " ".join(r["warnings"])
+
+
+# ---------------------------------------------------------------- missing prediction intervals
+
+def _assess_with_missing_intervals(cdb, tmp_path, missing):
+    dist = _evidence(tmp_path)
+    _prospective(cdb, dist)
+    pid = _pred(cdb, dist, market=_stored_market(T0))
+    preds = K.load_predictions(cdb)
+    others = preds.index[preds["prediction_id"] != pid][:missing]
+    preds.loc[others, ["total_lo", "total_hi"]] = np.nan                                 # e.g. legacy rows
+    row = preds[preds["prediction_id"] == pid].iloc[0].to_dict()
+    return K.assess(row, preds, None, SMALL)
+
+
+def test_missing_intervals_are_not_counted_as_misses(cdb, tmp_path):
+    r = _assess_with_missing_intervals(cdb, tmp_path, 30)
+    assert r["prospective_interval_missing"] == 30
+    assert r["prospective_coverage"] > 0.6                                               # ~0.8, not ~0.4
+    assert any("without a valid stored interval" in w for w in r["warnings"])
+    assert r["classification"] == K.HIGH
+
+
+def test_high_requires_assessed_prospective_coverage(cdb, tmp_path):
+    r = _assess_with_missing_intervals(cdb, tmp_path, 60)
+    assert "prospective_coverage" not in r or pd.isna(r.get("prospective_coverage"))
+    assert r["classification"] == K.MEDIUM and "assessed prospective interval coverage" in r["missing_evidence"]
+
+
+# ---------------------------------------------------------------- stored market evidence in confidence
+
+def test_stale_stored_market_is_rejected_and_reported(cdb, tmp_path):
+    dist = _evidence(tmp_path)
+    _prospective(cdb, dist)
+    r = _one(cdb, _pred(cdb, dist, market=_stored_market(T0, minutes_before=75)), cfg=SMALL)
+    assert r["classification"] == K.MEDIUM and r["market"].startswith("stored market evidence rejected: stale")
+    assert r["evidence_basis"] == "historical and prospective evidence; market evidence unavailable"
+
+
+def test_inconsistent_market_timestamps_are_rejected(cdb, tmp_path):
+    dist = _evidence(tmp_path)
+    _prospective(cdb, dist)
+    bad = _stored_market(T0, observed_at_utc="2031-01-20T11:50:00")                      # no timezone
+    r = _one(cdb, _pred(cdb, dist, market=bad), cfg=SMALL)
+    assert r["classification"] == K.MEDIUM and "invalid observation timestamp" in r["market"]

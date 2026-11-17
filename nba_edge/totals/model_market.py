@@ -8,11 +8,18 @@ Projection sources (never mixed in any statistic)
     winner_engine   ``predictions.pred_total`` - the winner engine's own score models (home + away points). This is a
                     stored points projection, not a conversion of the win probability.
 
-Timing (existing E1 rules, reused through ``markets.select_total_lines``)
-    A projection is compared only with each bookmaker's DECISION-TIME totals line: the latest valid pre-tipoff snapshot
-    observed at or before the prediction time and no older than NBA_EDGE_DECISION_MAX_AGE_MINUTES (default 60).
-    Odds observed after the prediction, stale odds, post-tipoff odds and unverified bookmakers are never used.
+Evidence used (decision time only; closing odds and later observations are never substitutes)
+    stored with prediction   totals-model rows recorded with E3 evidence (``details_json['market']``): ONLY the
+                             bookmaker entries stored when the prediction was made, each re-validated independently by
+                             ``markets.validate_stored_evidence`` (verified identity, explicit UTC timestamps, captured
+                             <= observed <= prediction, observed <= NBA_EDGE_DECISION_MAX_AGE_MINUTES (default 60)
+                             before the prediction, before tipoff, one exact line with valid Over and Under prices).
+                             Odds imported later can never be attached to such a prediction.
+    re-derived               rows without stored evidence (winner engine; totals rows recorded before E3): the E1 reader
+                             (``markets.select_total_lines``) restricted to snapshots and observations already STORED
+                             when the prediction was made, with the same decision-time rules.
     Projections made at or after tipoff, without a stored fixture, or whose teams differ from the fixture are excluded.
+    ``coverage`` lists every valid projection with its market-evidence status and counts of rejected and stale quotes.
 
 Difference
     model_edge = model projected total - bookmaker total line (points). Labels are neutral: "Model above market",
@@ -26,6 +33,7 @@ existed. Sample sizes are always reported.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from datetime import UTC, datetime
@@ -44,11 +52,16 @@ ALIGNMENT_ENV = "NBA_EDGE_TOTALS_ALIGNMENT_POINTS"
 DEFAULT_ALIGNMENT_POINTS = 2.0
 ABOVE, BELOW, ALIGNED = "Model above market", "Model below market", "Model aligned with market"
 CURRENT, HISTORICAL = "Current", "Historical"
+STORED, REDERIVED = "stored with prediction", "re-derived from odds stored before the prediction"
+WITH_MARKET, NO_MARKET = "valid market evidence", "no valid market evidence"
 
 COMPARISON_COLUMNS = ["source", "source_label", "prediction_id", "game_id", "game_date", "matchup", "tipoff_utc",
                       "model_version", "prediction_time_utc", "pred_total", "bookmaker", "bookmaker_name", "provider",
                       "line", "over_odds", "under_odds", "observed_at_utc", "captured_at_utc", "snapshot_id",
-                      "age_at_prediction_min", "model_edge", "label", "freshness", "actual_total"]
+                      "age_at_prediction_min", "model_edge", "label", "freshness", "actual_total", "evidence_basis"]
+COVERAGE_COLUMNS = ["source", "source_label", "prediction_id", "game_id", "game_date", "matchup", "model_version",
+                    "prediction_time_utc", "pred_total", "status", "evidence_basis", "valid_bookmakers",
+                    "rejected_quotes", "stale_quotes", "reason"]
 
 
 def alignment_points() -> float:
@@ -86,7 +99,7 @@ def _has_table(db_path, name: str) -> bool:
 
 def load_projections(db_path: Path | None = None) -> pd.DataFrame:
     cols = ["source", "prediction_id", "game_id", "model_version", "created_raw", "pred_total", "home_team_id",
-            "away_team_id", "actual_total"]
+            "away_team_id", "actual_total", "details_json"]
     frames = []
     if _has_table(db_path, "totals_predictions"):
         settled = "s.actual_total" if _has_table(db_path, "totals_settlements") else "NULL"
@@ -94,13 +107,14 @@ def load_projections(db_path: Path | None = None) -> pd.DataFrame:
                 if settled != "NULL" else "")
         frames.append(read_sql_ro(
             f"SELECT 'totals_model' AS source, p.prediction_id, p.game_id, p.model_version, p.created_at_utc AS "
-            f"created_raw, p.pred_total, p.home_team_id, p.away_team_id, {settled} AS actual_total "
+            f"created_raw, p.pred_total, p.home_team_id, p.away_team_id, {settled} AS actual_total, p.details_json "
             f"FROM totals_predictions p {join}", db_path=db_path))
     if _has_table(db_path, "predictions"):
         frames.append(read_sql_ro(
             "SELECT 'winner_engine' AS source, prediction_id, game_id, model_version, created_at AS created_raw, "
             "pred_total, home_team_id, away_team_id, CASE WHEN actual_home_pts IS NOT NULL AND actual_away_pts IS NOT "
-            "NULL THEN actual_home_pts + actual_away_pts END AS actual_total FROM predictions WHERE game_id IS NOT NULL",
+            "NULL THEN actual_home_pts + actual_away_pts END AS actual_total, NULL AS details_json FROM predictions "
+            "WHERE game_id IS NOT NULL",
             db_path=db_path))
     frames = [f for f in frames if not f.empty]
     return pd.concat(frames, ignore_index=True)[cols] if frames else pd.DataFrame(columns=cols)
@@ -133,15 +147,37 @@ def _projection_problem(p: dict, fx: pd.DataFrame) -> str | None:
 
 # ---------------------------------------------------------------- comparison
 
+def stored_market(details_json) -> dict | None:
+    """The E3 evidence block stored with a totals prediction, or None if the prediction has none (pre-E3 row)."""
+    try:
+        d = json.loads(details_json) if details_json else {}
+    except (TypeError, ValueError):
+        return None
+    return d.get("market") if isinstance(d, dict) and isinstance(d.get("market"), dict) else None
+
+
+def _row(base: dict, e: dict, edge: float, threshold: float, fresh: str, basis: str, age) -> dict:
+    return {**base, "bookmaker": e["bookmaker"], "bookmaker_name": e.get("bookmaker_name"),
+            "provider": e.get("provider"), "line": float(e["line"]), "over_odds": float(e["over_odds"]),
+            "under_odds": float(e["under_odds"]), "observed_at_utc": e["observed_at_utc"],
+            "captured_at_utc": e["captured_at_utc"], "snapshot_id": int(e["snapshot_id"]),
+            "age_at_prediction_min": age, "model_edge": round(edge, 4), "label": classify(edge, threshold),
+            "freshness": fresh, "evidence_basis": basis}
+
+
 def compare(db_path: Path | None = None, now=None, threshold: float | None = None) -> dict:
     """All valid decision-time model-vs-market comparisons, plus projections that could not be compared (with the
-    reason), best prices per exact line, and the historical evaluation."""
+    reason), per-projection market-evidence coverage, best prices per exact line and the historical evaluation."""
     threshold = alignment_points() if threshold is None else float(threshold)
     now_ts = _ts(now or datetime.now(UTC))
     stale = pd.Timedelta(minutes=mcfg.stale_minutes())
     proj = load_projections(db_path)
     fx = _fixtures(db_path) if not proj.empty else pd.DataFrame()
-    rows, unmatched = [], []
+    rows, unmatched, coverage = [], [], []
+
+    def freshness(obs, tip):
+        return CURRENT if (obs is not None and now_ts - obs <= stale and (tip is None or now_ts < tip)) else HISTORICAL
+
     for p in proj.to_dict(orient="records"):
         why = _projection_problem(p, fx)
         base = {"source": p["source"], "source_label": SOURCES[p["source"]], "prediction_id": int(p["prediction_id"]),
@@ -151,40 +187,67 @@ def compare(db_path: Path | None = None, now=None, threshold: float | None = Non
             unmatched.append({**base, "reason": why})
             continue
         f = fx.loc[p["game_id"]]
+        tip = _ts(f["tipoff_utc"])
         base.update(game_date=f["game_date"], matchup=f"{f['away_team']} @ {f['home_team']}",
                     tipoff_utc=f["tipoff_utc"], actual_total=p["actual_total"])
-        # only evidence already stored when the prediction was made (later imports never count)
-        sel = M.select_total_lines(p["game_id"], base["prediction_time_utc"], db_path, now_ts,
-                                   stored_before=base["prediction_time_utc"])
-        found = []
-        for key, e in sorted(sel["bookmakers"].items()):
-            d = e["decision"]
-            if not d["available"]:
-                continue
-            obs = _ts(d["observed_at_utc"])
-            edge = float(p["pred_total"]) - float(d["line"])
-            tip = _ts(f["tipoff_utc"])
-            fresh = CURRENT if (obs is not None and now_ts - obs <= stale and (tip is None or now_ts < tip)) \
-                else HISTORICAL
-            found.append({**base, "bookmaker": key, "bookmaker_name": d.get("bookmaker_name"),
-                          "provider": d.get("provider"), "line": float(d["line"]), "over_odds": d["over_odds"],
-                          "under_odds": d["under_odds"], "observed_at_utc": d["observed_at_utc"],
-                          "captured_at_utc": d["captured_at_utc"], "snapshot_id": int(d["snapshot_id"]),
-                          "age_at_prediction_min": round((_ts(base["prediction_time_utc"]) - obs).total_seconds() / 60,
-                                                         1) if obs is not None else None,
-                          "model_edge": round(edge, 4), "label": classify(edge, threshold), "freshness": fresh})
-        if found:
-            rows += found
+        stored = stored_market(p.get("details_json")) if p["source"] == "totals_model" else None
+        found, rejected, stale_n, reasons = [], 0, 0, []
+        if stored is not None:
+            basis = STORED
+            chk = M.validate_stored_evidence(stored, base["prediction_time_utc"], f["tipoff_utc"],
+                                             game_id=p["game_id"], db_path=db_path)
+            for e in chk["valid"]:
+                found.append(_row(base, e, float(p["pred_total"]) - float(e["line"]), threshold,
+                                  freshness(_ts(e["observed_at_utc"]), tip), basis, e["age_min"]))
+            bad = chk["rejected"] + [{"reason": r.get("reason")} for r in chk["recorded_rejections"]]
+            rejected = len(bad)
+            stale_n = (sum(M.is_stale_reason(r["reason"]) for r in bad)
+                       + sum(M.is_stale_reason(v) for v in chk["unavailable"].values()))
+            if chk["status"] == M.EVIDENCE_NONE:
+                reasons.append("no genuine decision-time totals line was stored when the prediction was made")
+            reasons += sorted({f"rejected: {r['reason']}" for r in chk["rejected"]})
+            reasons += sorted({str(v).rstrip(".") for v in chk["unavailable"].values()})
         else:
-            reasons = sorted({e["decision"]["reason"] for e in sel["bookmakers"].values()
-                              if not e["decision"]["available"]})
+            basis = REDERIVED
+            # only evidence already stored when the prediction was made (later imports never count)
+            sel = M.select_total_lines(p["game_id"], base["prediction_time_utc"], db_path, now_ts,
+                                       stored_before=base["prediction_time_utc"])
+            for key, e in sorted(sel["bookmakers"].items()):
+                d = e["decision"]
+                if not d["available"]:
+                    stale_n += M.is_stale_reason(d["reason"])
+                    reasons.append(str(d["reason"]).rstrip("."))
+                    continue
+                obs = _ts(d["observed_at_utc"])
+                age = (round((_ts(base["prediction_time_utc"]) - obs).total_seconds() / 60, 1)
+                       if obs is not None else None)
+                found.append(_row(base, {**d, "bookmaker": key}, float(p["pred_total"]) - float(d["line"]), threshold,
+                                  freshness(obs, tip), basis, age))
+            rejected = len(sel["rejected"])
+            stale_n += sum(M.is_stale_reason(r.get("reason")) for r in sel["rejected"])
+            reasons = sorted(set(reasons))
             if sel.get("stored_after"):
                 reasons.append(f"{len(sel['stored_after'])} snapshot(s) stored after the prediction not used")
-            unmatched.append({**base, "reason": "no decision-time bookmaker line"
-                              + (f" ({'; '.join(reasons)})" if reasons else "")})
+            if p["source"] == "totals_model":
+                reasons.insert(0, "no market evidence stored with this prediction (recorded before E3)")
+        rows += found
+        reason = None if found else ("no decision-time bookmaker line"
+                                     + (f" ({'; '.join(dict.fromkeys(reasons))})" if reasons else ""))
+        coverage.append({**{k: base.get(k) for k in COVERAGE_COLUMNS if k in base},
+                         "status": WITH_MARKET if found else NO_MARKET, "evidence_basis": basis,
+                         "valid_bookmakers": len(found), "rejected_quotes": rejected, "stale_quotes": stale_n,
+                         "reason": reason})
+        if not found:
+            unmatched.append({**base, "reason": reason})
     comp = pd.DataFrame(rows, columns=COMPARISON_COLUMNS)
-    return {"comparisons": comp, "unmatched": pd.DataFrame(unmatched), "best": best_prices(comp),
-            "history": evaluate(proj, comp, fx), "threshold": threshold,
+    cov = pd.DataFrame(coverage, columns=COVERAGE_COLUMNS)
+    with_mk = int((cov["status"] == WITH_MARKET).sum()) if len(cov) else 0
+    summary = {"projections": int(len(proj)), "with_market": with_mk, "without_market": int(len(proj)) - with_mk,
+               "comparisons": int(len(comp)), "rejected_quotes": int(cov["rejected_quotes"].sum()) if len(cov) else 0,
+               "stale_quotes": int(cov["stale_quotes"].sum()) if len(cov) else 0,
+               "invalid_projections": int(len(proj)) - int(len(cov))}
+    return {"comparisons": comp, "unmatched": pd.DataFrame(unmatched), "coverage": cov, "summary": summary,
+            "best": best_prices(comp), "history": evaluate(proj, comp, fx), "threshold": threshold,
             "projections": int(len(proj)), "decision_max_age_minutes": mcfg.decision_max_age_minutes()}
 
 

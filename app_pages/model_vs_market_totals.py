@@ -27,20 +27,31 @@ except ValueError as exc:
     st.stop()
 data = _load(str(get_db_path()), threshold)
 comp, unmatched, best, hist = data["comparisons"], data["unmatched"], data["best"], data["history"]
+summ, cov = data["summary"], data["coverage"]
 
-# ---------------------------------------------------------------- summary
-valid_games = comp["game_id"].nunique() if len(comp) else 0
-per_pred = comp.drop_duplicates(["prediction_id", "source", "bookmaker", "line"]) if len(comp) else comp
+# ---------------------------------------------------------------- market evidence coverage
 with st.container(horizontal=True):
-    st.metric("Projections stored", data["projections"], border=True, icon=":material/online_prediction:")
-    st.metric("Games with decision-time lines", valid_games, border=True, icon=":material/sports_basketball:")
-    for lab in (MM.ABOVE, MM.BELOW, MM.ALIGNED):
-        st.metric(lab, int((per_pred["label"] == lab).sum()) if len(per_pred) else 0, border=True)
-    st.metric("Average |difference|", f"{per_pred['model_edge'].abs().mean():.1f} pts" if len(per_pred) else "-",
-              border=True, icon=":material/straighten:")
-st.caption(f"Aligned means |difference| <= {threshold:g} points ({MM.ALIGNMENT_ENV}, default "
-           f"{MM.DEFAULT_ALIGNMENT_POINTS:g}). Decision-time lines must be observed at or before the prediction and no "
-           f"more than {data['decision_max_age_minutes']} minutes earlier. Counts are per prediction, bookmaker and line.")
+    st.metric("Projections stored", summ["projections"], border=True, icon=":material/online_prediction:")
+    st.metric("With valid market evidence", summ["with_market"], border=True, icon=":material/storefront:")
+    st.metric("Without market evidence", summ["without_market"], border=True, icon=":material/block:")
+    st.metric("Valid bookmaker comparisons", summ["comparisons"], border=True, icon=":material/compare_arrows:")
+    st.metric("Rejected quotes", summ["rejected_quotes"], border=True, icon=":material/report:")
+    st.metric("Stale quotes", summ["stale_quotes"], border=True, icon=":material/schedule:")
+st.caption(f"Decision-time lines must be observed at or before the prediction and no more than "
+           f"{data['decision_max_age_minutes']} minutes earlier. Totals predictions recorded with stored evidence are "
+           "compared only with that stored evidence (re-checked); odds imported later are never attached. Rejected "
+           "and stale counts include snapshots rejected when the prediction was made.")
+
+# ---------------------------------------------------------------- summary of differences
+per_pred = comp.drop_duplicates(["prediction_id", "source", "bookmaker", "line"]) if len(comp) else comp
+if len(per_pred):
+    with st.container(horizontal=True):
+        for lab in (MM.ABOVE, MM.BELOW, MM.ALIGNED):
+            st.metric(lab, int((per_pred["label"] == lab).sum()), border=True)
+        st.metric("Average |difference|", f"{per_pred['model_edge'].abs().mean():.1f} pts", border=True,
+                  icon=":material/straighten:")
+    st.caption(f"Aligned means |difference| <= {threshold:g} points ({MM.ALIGNMENT_ENV}, default "
+               f"{MM.DEFAULT_ALIGNMENT_POINTS:g}). Counts are per prediction, bookmaker and line.")
 
 if comp.empty:
     st.info("No valid model-vs-market totals comparisons are available. A comparison needs a stored totals "
@@ -83,9 +94,10 @@ else:
                               "model_edge": "Difference", "bookmaker": "Bookmaker", "over_odds": "Over",
                               "under_odds": "Under", "label": "Status", "source_label": "Model",
                               "model_version": "Version", "prediction_time_utc": "Predicted (UTC)",
-                              "observed_at_utc": "Line observed (UTC)", "freshness": "Freshness"})
+                              "observed_at_utc": "Line observed (UTC)", "age_at_prediction_min": "Age (min)",
+                              "freshness": "Freshness", "evidence_basis": "Evidence"})
         cols = ["Game", "Model total", "Market line", "Difference", "Bookmaker", "Over", "Under", "Status", "Model",
-                "Version", "Predicted (UTC)", "Line observed (UTC)", "Freshness"]
+                "Version", "Predicted (UTC)", "Line observed (UTC)", "Age (min)", "Freshness", "Evidence"]
         st.dataframe(t[cols].style.map(lambda s: f"color: {LABEL_COLOR.get(s, '')}; font-weight: 600",
                                        subset=["Status"]),
                      hide_index=True, width="stretch", alt="Model total vs bookmaker line",
@@ -142,6 +154,21 @@ else:
             color=alt.Color("kind:N", legend=alt.Legend(orient="bottom", title=None)),
             tooltip=[alt.Tooltip("label:N"), alt.Tooltip("value:Q", format=".1f")]), height=60 + 32 * len(pts),
             alt="Model projection and bookmaker lines")
+
+# ---------------------------------------------------------------- market evidence per projection
+with st.expander(f"Market evidence per projection ({len(cov)})"):
+    if cov.empty:
+        st.caption("No valid projections.")
+    else:
+        st.dataframe(cov.rename(columns={
+            "matchup": "Game", "source_label": "Model", "model_version": "Version", "pred_total": "Model total",
+            "prediction_time_utc": "Predicted (UTC)", "status": "Market evidence", "evidence_basis": "Evidence",
+            "valid_bookmakers": "Valid bookmakers", "rejected_quotes": "Rejected", "stale_quotes": "Stale",
+            "reason": "Why no comparison"})[["Game", "Model", "Version", "Model total", "Predicted (UTC)",
+                                              "Market evidence", "Valid bookmakers", "Rejected", "Stale", "Evidence",
+                                              "Why no comparison"]],
+            hide_index=True, width="stretch", alt="Market evidence per projection",
+            column_config={"Model total": st.column_config.NumberColumn(format="%.1f")})
 
 # ---------------------------------------------------------------- projections that could not be compared
 with st.expander(f"Projections without a valid comparison ({len(unmatched)})"):
