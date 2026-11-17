@@ -1,0 +1,26 @@
+# Cloud feasibility check: can a GitHub-hosted (cloud) runner reach the NBA data sources the app needs?
+# Read-only: no secrets, no database, no writes; the Odds API is not called. Run manually from the Actions tab
+# ("Run workflow"), or by pushing to the cloud-access-check branch.
+name: NBA data access check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [cloud-access-check]
+
+permissions:
+  contents: read
+
+jobs:
+  access-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install only what the check needs
+        run: python -m pip install --disable-pip-version-check "nba_api==1.12.0" "requests==2.34.2"
+      - name: Check data sources
+        run: python scripts/cloud/nba_access_check.py
