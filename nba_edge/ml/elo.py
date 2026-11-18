@@ -1,11 +1,8 @@
+
 """Sequential pre-game Elo ratings.
 
-Parameters are fixed a priori (FiveThirtyEight-style NBA Elo: K=20, home
-advantage 100 points, margin-of-victory multiplier, 25% regression toward the
-mean between seasons). They are NOT tuned on any evaluation data.
-
-``pre_*`` values for a game are recorded *before* that game updates ratings,
-so they are valid pre-tipoff information.
+Pregame ratings are recorded before each game updates the ratings.
+Unknown-venue games use zero home advantage and have no home-win probability.
 """
 
 from __future__ import annotations
@@ -27,53 +24,104 @@ def mov_multiplier(margin: float, winner_elo_diff: float) -> float:
 
 
 def game_table(tg: pd.DataFrame) -> pd.DataFrame:
-    """One row per game with exactly one home row and one away row."""
+    """One row per valid two-team game, including games with unknown venue."""
     cols = ["game_id", "game_date", "season", "team_id", "team_abbreviation", "pts", "is_home"]
-    df = tg[cols].dropna(subset=["is_home"])
-    home = df[df["is_home"] == 1].drop(columns="is_home")
-    away = df[df["is_home"] == 0].drop(columns="is_home")
-    home = home[~home["game_id"].duplicated(keep=False)]
-    away = away[~away["game_id"].duplicated(keep=False)]
-    g = home.merge(away[["game_id", "team_id", "team_abbreviation", "pts"]], on="game_id",
-                   suffixes=("_home", "_away"))
-    g = g.rename(columns={"team_id_home": "home_team_id", "team_id_away": "away_team_id",
-                          "team_abbreviation_home": "home_team", "team_abbreviation_away": "away_team",
-                          "pts_home": "home_pts", "pts_away": "away_pts"})
-    return g.sort_values(["game_date", "game_id"]).reset_index(drop=True)
+    df = tg[cols].copy()
+    rows = []
+
+    for game_id, group in df.groupby("game_id", sort=False):
+        if len(group) != 2 or group["team_id"].nunique() != 2:
+            continue
+
+        home = group[group["is_home"] == 1]
+        away = group[group["is_home"] == 0]
+
+        if len(home) == 1 and len(away) == 1:
+            h, a = home.iloc[0], away.iloc[0]
+            venue_known = True
+        else:
+            ordered = group.sort_values("team_id")
+            h, a = ordered.iloc[0], ordered.iloc[1]
+            venue_known = False
+
+        rows.append({
+            "game_id": game_id,
+            "game_date": h["game_date"],
+            "season": h["season"],
+            "home_team_id": h["team_id"],
+            "away_team_id": a["team_id"],
+            "home_team": h["team_abbreviation"],
+            "away_team": a["team_abbreviation"],
+            "home_pts": h["pts"],
+            "away_pts": a["pts"],
+            "venue_known": venue_known,
+        })
+
+    columns = [
+        "game_id", "game_date", "season", "home_team_id", "away_team_id",
+        "home_team", "away_team", "home_pts", "away_pts", "venue_known",
+    ]
+    return pd.DataFrame(rows, columns=columns).sort_values(
+        ["game_date", "game_id"]
+    ).reset_index(drop=True)
 
 
-def compute_elo(tg: pd.DataFrame, k: float = 20.0, home_advantage: float = 100.0,
-                season_regression: float = 0.25) -> tuple[pd.DataFrame, dict[int, float]]:
-    """Return (per-game pre-game Elo frame, final rating per team_id)."""
+def compute_elo(
+    tg: pd.DataFrame,
+    k: float = 20.0,
+    home_advantage: float = 100.0,
+    season_regression: float = 0.25,
+) -> tuple[pd.DataFrame, dict[int, float]]:
+    """Return per-game pre-game Elo frame and final rating per team_id."""
     games = game_table(tg)
     ratings: dict[int, float] = {}
     last_season: dict[int, str] = {}
     out = []
+
     for r in games.itertuples(index=False):
         for tid in (r.home_team_id, r.away_team_id):
             if tid not in ratings:
                 ratings[tid] = BASE_RATING
             elif last_season.get(tid) != r.season:
-                ratings[tid] = ratings[tid] * (1 - season_regression) + MEAN_RATING * season_regression
+                ratings[tid] = (
+                    ratings[tid] * (1 - season_regression)
+                    + MEAN_RATING * season_regression
+                )
             last_season[tid] = r.season
+
         h, a = ratings[r.home_team_id], ratings[r.away_team_id]
-        p_home = expected_home(h, a, home_advantage)
-        out.append((r.game_id, h, a, p_home))
+        advantage = home_advantage if r.venue_known else 0.0
+        p_home = expected_home(h, a, advantage)
+
+        out.append((r.game_id, r.home_team_id, r.away_team_id, h, a,
+            p_home if r.venue_known else float("nan")))
+
         if pd.notna(r.home_pts) and pd.notna(r.away_pts) and r.home_pts != r.away_pts:
             margin = r.home_pts - r.away_pts
             home_won = margin > 0
-            winner_diff = (h + home_advantage - a) if home_won else (a - h - home_advantage)
-            shift = k * mov_multiplier(margin, winner_diff) * ((1.0 if home_won else 0.0) - p_home)
+            winner_diff = (
+                h + advantage - a if home_won
+                else a - h - advantage
+            )
+            shift = k * mov_multiplier(margin, winner_diff) * (
+                (1.0 if home_won else 0.0) - p_home
+            )
             ratings[r.home_team_id] = h + shift
             ratings[r.away_team_id] = a - shift
-    pre = pd.DataFrame(out, columns=["game_id", "home_elo_pre", "away_elo_pre", "elo_home_prob"])
+
+    pre = pd.DataFrame(out, columns=[
+    "game_id", "home_team_id", "away_team_id",
+    "home_elo_pre", "away_elo_pre", "elo_home_prob"
+])
     return pre, ratings
 
 
 def current_ratings(tg: pd.DataFrame, **kw) -> pd.DataFrame:
     """Latest Elo per team (after its most recent game), highest first."""
     _, ratings = compute_elo(tg, **kw)
-    names = (tg.sort_values("game_date").groupby("team_id")[["team_abbreviation", "team_name"]].last())
+    names = tg.sort_values("game_date").groupby("team_id")[
+        ["team_abbreviation", "team_name"]
+    ].last()
     df = pd.DataFrame({"team_id": list(ratings), "elo": list(ratings.values())})
     df = df.merge(names, left_on="team_id", right_index=True, how="left")
     return df.sort_values("elo", ascending=False).reset_index(drop=True)
