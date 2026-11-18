@@ -1,0 +1,28 @@
+# fly.toml app configuration file generated for nba-edge-ai-wahidsarkcess on 2026-11-18T13:36:39Z
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
+
+app = 'nba-edge-ai-wahidsarkcess'
+primary_region = 'jnb'
+
+[build]
+[http_service]
+  internal_port = 8501
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ['app']
+
+[[vm]]
+  memory = '1gb'
+  cpus = 1
+
+[env]
+  NBA_EDGE_DB_PATH = "/data/nba_edge.db"
+  NBA_EDGE_MODELS_DIR = "/app/deployment-models"
+
+[mounts]
+  source = "nba_edge_data"
+  destination = "/data"
