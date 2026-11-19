@@ -181,6 +181,7 @@ class FakeResponse:
 class FakeGitHub:
     def __init__(self):
         self.drop_next_upload_response = False
+        self.token_can_see_repo = True
         self.release = None
         self.assets: dict[int, dict] = {}
         self.ids = count(1)
@@ -194,6 +195,8 @@ class FakeGitHub:
             return FakeResponse(content=self.assets[int(url[8:])]["data"])
         if "/releases/tags/" in url:
             return FakeResponse(200, self.release) if self.release else FakeResponse(404, {"message": "Not Found"})
+        if url.endswith("/repos/owner/repo"):
+            return FakeResponse(200, {}) if self.token_can_see_repo else FakeResponse(404, {"message": "Not Found"})
         if url.endswith("/assets"):
             return FakeResponse(200, [self._asset_json(a) for a in self.assets.values()])
         raise AssertionError(url)
@@ -334,3 +337,9 @@ def test_network_errors_become_storage_errors(db_path, fake_github, monkeypatch)
     monkeypatch.setattr(fake_github, "get", boom)
     with pytest.raises(storage.StorageError, match="network error"):
         storage.status()
+
+
+def test_token_without_repo_access_is_reported(db_path, fake_github):
+    fake_github.token_can_see_repo = False
+    with pytest.raises(storage.StorageError, match="token cannot see owner/repo"):
+        storage.pull()

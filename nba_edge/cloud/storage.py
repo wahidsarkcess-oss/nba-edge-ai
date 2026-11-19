@@ -96,7 +96,14 @@ def logs_dir() -> Path:
 
 def get_release(create: bool = False) -> dict | None:
     r = requests.get(f"{API}/repos/{_repo()}/releases/tags/{_tag()}", headers=_headers(), timeout=30)
+    if r.status_code == 401:
+        raise StorageError("GitHub rejected the token (401): it is wrong, expired or revoked - check "
+                           "NBA_EDGE_STORAGE_TOKEN")
     if r.status_code == 404:
+        repo = requests.get(f"{API}/repos/{_repo()}", headers=_headers(), timeout=30)
+        if repo.status_code == 404:  # GitHub hides private repositories the token may not read
+            raise StorageError(f"the token cannot see {_repo()}: give it access to this repository with "
+                               f"'Contents: Read-only' (fine-grained token), or check the repository name")
         if not create:
             return None
         body = {"tag_name": _tag(), "name": "NBA EDGE AI data store (automated)", "prerelease": True,
