@@ -449,6 +449,12 @@ WHEN NEW.fingerprint IS NOT OLD.fingerprint OR NEW.severity IS NOT OLD.severity 
   OR NEW.subject IS NOT OLD.subject OR OLD.status IN ('resolved','recorded')
 BEGIN SELECT RAISE(ABORT, 'alert identity is immutable; resolved/recorded alerts are final'); END;
 
+-- phone notifications already sent (e.g. one line-move alert per prediction and direction)
+CREATE TABLE IF NOT EXISTS notification_log (
+    key         TEXT PRIMARY KEY,
+    sent_at_utc TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS team_game_features (
     game_id     TEXT    NOT NULL,
     team_id     INTEGER NOT NULL,

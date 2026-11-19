@@ -86,6 +86,13 @@ also carries the running flat-stake moneyline record and closing-line value (see
 On Mondays the report also sends a weekly summary of the previous Monday-Sunday: straight-up record, simulated
 moneyline record and ROI (flat stakes), closing-line value, totals lean record, best call and worst miss.
 
+**Line-move alerts.** After each cycle job, games starting within 12 hours are checked: when the median no-vig
+moneyline probability of the model's pick has moved at least 4 percentage points since the prediction (same
+bookmakers, like for like), an alert says which way (📈 toward the pick, 📉 against it), the price change and the
+edge left. One alert per game and direction. Change the threshold with the repository variable or secret
+`NBA_EDGE_NTFY_LINE_MOVE_PP` (`0` turns the alerts off). Odds refresh on the monitor cadence, so a move shows up
+at the next cycle after the odds are captured.
+
 ## Totals & Spreads page
 
 Markets → Totals & Spreads compares saved predictions with game totals (ESPN / DraftKings) and point spreads
