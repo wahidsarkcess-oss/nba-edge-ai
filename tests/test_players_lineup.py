@@ -194,3 +194,15 @@ def test_expected_lineup_and_statuses(player_db):
     assert v["complete"] is True and v["lineup_missing_value"] == pytest.approx(lu.iloc[0]["expected_value"])
     st.loc[st.index[1], "status"] = "doubtful"
     assert lineup_values_from_statuses(lu, st)["complete"] is False
+
+
+def test_unlisted_players_count_as_available_with_fresh_report(player_db):
+    tg = load_team_games(player_db)
+    last = pd.to_datetime(tg["game_date"]).max() + pd.Timedelta(days=2)
+    lu = expected_lineup(1700000003, str(last.date()), player_db)
+    empty = pd.DataFrame(columns=["player_id", "status"])
+    v = lineup_values_from_statuses(lu, empty, unlisted_available=True)
+    assert v["complete"] is True and v["uncertain_rotation_players"] == [] and v["lineup_missing_value"] == 0
+    st = pd.DataFrame({"player_id": [lu.iloc[1]["player_id"]], "status": ["questionable"]})
+    q = lineup_values_from_statuses(lu, st, unlisted_available=True)
+    assert q["complete"] is False and q["uncertain_rotation_players"] == [lu.iloc[1]["player_name"]]
