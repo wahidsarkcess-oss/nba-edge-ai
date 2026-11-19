@@ -71,3 +71,30 @@ def test_filter_keeps_only_value_picks(edb, monkeypatch):
 def test_bad_threshold_means_no_filter(monkeypatch):
     monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "abc")
     assert notify.min_edge_pp() == 0.0
+
+
+def test_weekly_summary(edb):
+    from datetime import date
+
+    from tests.test_market_evidence import _eligible_game
+    _eligible_game(edb, "0022500201", p=0.6, home_won=True)    # game date Fri 2026-01-09
+    _eligible_game(edb, "0022500202", p=0.7, home_won=False)
+    title, body = notify.weekly_message(edb, today=date(2026, 1, 12))  # Monday -> week Jan 05-11
+    assert title == "NBA EDGE week Jan 05-Jan 11: 1/2 correct"
+    assert "**Straight up:** 1-1 (50%)" in body
+    assert "**Moneyline (flat 1u):** 1-1, -0.20u" in body
+    assert "**Closing line:** beat it 2/2" in body
+    assert "**Best call:** BOS 60%" in body and "**Worst miss:** BOS 70%" in body
+    assert notify.weekly_message(edb, today=date(2026, 1, 19)) is None   # nothing settled that week
+
+
+def test_weekly_counts_each_game_once(edb):
+    from datetime import date
+
+    from tests.test_market_evidence import _eligible_game
+    _eligible_game(edb, "0022500203", p=0.6, home_won=True, version="v1")
+    _predict(edb, "0022500203", BOS, LAL, CREATED + timedelta(minutes=5), 0.4, "v2")
+    from nba_edge.tracker import settle
+    settle(edb)
+    title, _ = notify.weekly_message(edb, today=date(2026, 1, 12))
+    assert title.endswith("1/1 correct")

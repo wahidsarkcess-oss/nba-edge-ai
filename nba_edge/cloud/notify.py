@@ -4,8 +4,8 @@ Configured by ``NBA_EDGE_NTFY_TOPIC`` (a long random topic name - anyone who kno
 and optionally ``NBA_EDGE_NTFY_SERVER`` (default https://ntfy.sh). Without a topic nothing is sent.
 Notification failures never fail a pipeline job.
 
-Messages: new predictions after the daily run, yesterday's settled record after the daily report, and an
-urgent alert when a job fails.
+Messages: new predictions after the daily run, yesterday's settled record after the daily report (plus a
+weekly summary of the previous Monday-Sunday with Monday's report), and an urgent alert when a job fails.
 
 Each prediction line shows the model's moneyline edge over the market when odds exist: model probability minus
 the median no-vig probability across bookmakers (latest complete pre-tipoff moneyline per bookmaker), with the
@@ -184,3 +184,63 @@ def failure_message(job: str, codes: dict, error: str | None = None) -> tuple[st
     run = os.environ.get("GITHUB_SERVER_URL", "") + "/" + os.environ.get("GITHUB_REPOSITORY", "") + \
         "/actions/runs/" + os.environ.get("GITHUB_RUN_ID", "") if os.environ.get("GITHUB_RUN_ID") else ""
     return f"NBA EDGE: {job} job failed", detail + (f"\n\n{run}" if run else "")
+
+
+def weekly_message(db_path=None, today=None) -> tuple[str, str] | None:
+    """Summary of the previous Monday-Sunday (US Eastern game dates): straight-up record, simulated moneyline
+    record with closing-line value (flat stakes, model picks, best decision-time price), totals lean record,
+    the most confident hit and miss, and the all-time moneyline line. None when nothing settled that week."""
+    today = today or datetime.now(ET).date()
+    start = today - timedelta(days=today.weekday() + 7)
+    end = start + timedelta(days=6)
+    lo, hi = f"{start:%Y-%m-%d}", f"{end:%Y-%m-%d}"
+    p = read_sql("SELECT prediction_id, game_id, created_at, home_team, away_team, home_win_prob, actual_home_pts, "
+                 "actual_away_pts, correct FROM predictions WHERE game_date BETWEEN ? AND ? AND settled_at IS NOT NULL",
+                 (lo, hi), path=db_path).dropna(subset=["correct"])
+    if p.empty:
+        return None
+    # one pick per game: the earliest prediction
+    key = p["game_id"].fillna("manual-" + p["prediction_id"].astype(str))
+    p = p.assign(_k=key).sort_values(["created_at", "prediction_id"]).drop_duplicates("_k")
+    hits = int(p["correct"].sum())
+    out = [f"**Straight up:** {hits}-{len(p) - hits} ({hits / len(p):.0%})"]
+    try:
+        from nba_edge.markets.bankroll import run, summarize
+        r = run(db_path)
+        b, sim = r["bets"], r["simulation"]
+        b = b[(b["game_date"] >= lo) & (b["game_date"] <= hi)]
+        sim = sim[(sim["game_date"] >= lo) & (sim["game_date"] <= hi)] if len(sim) else sim
+        s = summarize(b, sim)
+        if s["placed"]:
+            out.append(f"**Moneyline (flat 1u):** {s['wins']}-{s['losses']}, {s['profit']:+.2f}u, "
+                       f"ROI {s['roi_pct']:+.1f}%")
+        if s["clv_bets"]:
+            beat = round(s["beat_close_rate"] * s["clv_bets"])
+            out.append(f"**Closing line:** beat it {beat}/{s['clv_bets']}, avg CLV {s['avg_clv_price_pct']:+.2f}%")
+    except Exception:  # noqa: BLE001, S110 - market context is optional
+        pass
+    try:
+        from nba_edge.markets.lines import lines_vs_model
+        lv = lines_vs_model(db_path)
+        if not lv.empty:
+            t = lv[(lv["market"] == "total") & (lv["game_date"] >= lo) & (lv["game_date"] <= hi)]
+            t = t.dropna(subset=["lean_correct"]).drop_duplicates("prediction_id")
+            if len(t):
+                th = int(t["lean_correct"].sum())
+                out.append(f"**Totals (O/U lean):** {th}-{len(t) - th}")
+    except Exception:  # noqa: BLE001, S110 - totals are optional
+        pass
+    conf = p.assign(conf=(p["home_win_prob"] - 0.5).abs() + 0.5,
+                    pick=lambda d: d["home_team"].where(d["home_win_prob"] >= 0.5, d["away_team"]),
+                    game=lambda d: d["away_team"] + " " + d["actual_away_pts"].map("{:.0f}".format) + " @ "
+                    + d["home_team"] + " " + d["actual_home_pts"].map("{:.0f}".format))
+    best = conf[conf["correct"] == 1].sort_values("conf").tail(1)
+    worst = conf[conf["correct"] == 0].sort_values("conf").tail(1)
+    for label, d in (("Best call", best), ("Worst miss", worst)):
+        if len(d):
+            x = d.iloc[0]
+            out.append(f"**{label}:** {x['pick']} {x['conf']:.0%} - {x['game']}")
+    record = running_record_line(db_path)
+    if record:
+        out.append("\n" + record)
+    return f"NBA EDGE week {start:%b %d}-{end:%b %d}: {hits}/{len(p)} correct", "\n".join(out)

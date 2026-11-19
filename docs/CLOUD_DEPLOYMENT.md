@@ -83,6 +83,9 @@ the repository **variable** `NBA_EDGE_NTFY_MIN_EDGE_PP` (Settings → Secrets an
 e.g. `3` for picks at least 3 percentage points above the market. Unset sends every prediction. The results message
 also carries the running flat-stake moneyline record and closing-line value (see Markets → ROI & CLV).
 
+On Mondays the report also sends a weekly summary of the previous Monday-Sunday: straight-up record, simulated
+moneyline record and ROI (flat stakes), closing-line value, totals lean record, best call and worst miss.
+
 ## Totals & Spreads page
 
 Markets → Totals & Spreads compares saved predictions with game totals (ESPN / DraftKings) and point spreads
