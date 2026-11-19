@@ -1,0 +1,326 @@
+"""Persistent storage for the cloud deployment: assets on one GitHub release of the (private) repository.
+
+Bundles (release assets):
+  nba_edge.db.gz      consistent SQLite snapshot (sqlite3 backup API, so WAL contents are included)
+  models.tar.gz       artifacts/models: registry.json, every version's metadata/test predictions, and the
+                      models.joblib of the ACTIVE research and production versions only
+  logs.tar.gz         logs/scheduler (last 7 days) and logs/reports (last 30 days)
+
+Uploads are replace-safe: the new file is uploaded under a temporary name, the old asset is deleted and the
+new one renamed. Readers fall back to the newest "<name>*" asset if they hit the moment between the two.
+
+Configuration (environment, or Streamlit secrets exported as environment variables):
+  NBA_EDGE_STORAGE_REPO    owner/name of the repository that holds the release (required)
+  NBA_EDGE_STORAGE_TOKEN   GitHub token (falls back to GITHUB_TOKEN); needs Contents read (write to push)
+  NBA_EDGE_STORAGE_TAG     release tag (default "data-store")
+
+CLI:
+  python -m nba_edge.cloud.storage status
+  python -m nba_edge.cloud.storage pull [db models logs]
+  python -m nba_edge.cloud.storage push [db models logs] [--create-release]
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import io
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tarfile
+import tempfile
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import requests
+
+from nba_edge.config import PROJECT_ROOT, get_db_path
+
+API = "https://api.github.com"
+UPLOADS = "https://uploads.github.com"
+ASSETS = {"db": "nba_edge.db.gz", "models": "models.tar.gz", "logs": "logs.tar.gz"}
+LOG_KEEP_DAYS = {"scheduler": 7, "reports": 30}
+
+
+class StorageError(RuntimeError):
+    pass
+
+
+def configured() -> bool:
+    return bool(os.environ.get("NBA_EDGE_STORAGE_REPO"))
+
+
+def _repo() -> str:
+    repo = os.environ.get("NBA_EDGE_STORAGE_REPO", "").strip()
+    if not repo or "/" not in repo:
+        raise StorageError("NBA_EDGE_STORAGE_REPO is not set (expected owner/name)")
+    return repo
+
+
+def _tag() -> str:
+    return os.environ.get("NBA_EDGE_STORAGE_TAG", "data-store").strip() or "data-store"
+
+
+def _headers(**extra) -> dict:
+    token = os.environ.get("NBA_EDGE_STORAGE_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        raise StorageError("No GitHub token: set NBA_EDGE_STORAGE_TOKEN (or GITHUB_TOKEN)")
+    return {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "nba-edge-ai-storage", **extra}
+
+
+def _check(r: requests.Response, what: str) -> requests.Response:
+    if r.status_code >= 400:
+        raise StorageError(f"{what} failed: HTTP {r.status_code} {r.text[:300]}")
+    return r
+
+
+def models_dir() -> Path:
+    from nba_edge.ml.registry import models_dir as md
+    return md()
+
+
+def logs_dir() -> Path:
+    return Path(os.environ.get("NBA_EDGE_LOGS_DIR") or PROJECT_ROOT / "logs")
+
+
+# ---------------------------------------------------------------- release / assets
+
+def get_release(create: bool = False) -> dict | None:
+    r = requests.get(f"{API}/repos/{_repo()}/releases/tags/{_tag()}", headers=_headers(), timeout=30)
+    if r.status_code == 404:
+        if not create:
+            return None
+        body = {"tag_name": _tag(), "name": "NBA EDGE AI data store (automated)", "prerelease": True,
+                "body": "Database, active models and logs for the cloud deployment. Managed by "
+                        "nba_edge.cloud.storage - do not edit by hand."}
+        return _check(requests.post(f"{API}/repos/{_repo()}/releases", headers=_headers(), json=body, timeout=30),
+                      "create release").json()
+    return _check(r, "get release").json()
+
+
+def _assets(release: dict) -> list[dict]:
+    r = requests.get(f"{API}/repos/{_repo()}/releases/{release['id']}/assets", headers=_headers(),
+                     params={"per_page": 100}, timeout=30)
+    return _check(r, "list assets").json()
+
+
+def _find(assets: list[dict], name: str) -> dict | None:
+    exact = [a for a in assets if a["name"] == name]
+    if exact:
+        return exact[0]
+    partial = sorted((a for a in assets if a["name"].startswith(name)), key=lambda a: a["updated_at"])
+    return partial[-1] if partial else None
+
+
+def _download(asset: dict, dest: Path) -> None:
+    with requests.get(asset["url"], headers=_headers(Accept="application/octet-stream"), stream=True,
+                      timeout=300) as r:
+        _check(r, f"download {asset['name']}")
+        with open(dest, "wb") as fh:
+            for chunk in r.iter_content(1 << 20):
+                fh.write(chunk)
+
+
+def _upload(release: dict, name: str, src: Path) -> None:
+    tmp_name = f"{name}.{datetime.now(UTC):%Y%m%dT%H%M%S}.part"
+    with open(src, "rb") as fh:
+        r = requests.post(f"{UPLOADS}/repos/{_repo()}/releases/{release['id']}/assets",
+                          headers=_headers(**{"Content-Type": "application/octet-stream"}),
+                          params={"name": tmp_name}, data=fh, timeout=900)
+    new = _check(r, f"upload {name}").json()
+    for a in _assets(release):  # remove the previous file and any leftovers from interrupted uploads
+        if a["id"] != new["id"] and (a["name"] == name or a["name"].startswith(name + ".")):
+            _check(requests.delete(f"{API}/repos/{_repo()}/releases/assets/{a['id']}", headers=_headers(),
+                                   timeout=30), f"delete old {a['name']}")
+    _check(requests.patch(f"{API}/repos/{_repo()}/releases/assets/{new['id']}", headers=_headers(),
+                          json={"name": name}, timeout=30), f"rename {name}")
+
+
+# ---------------------------------------------------------------- bundles
+
+def _snapshot_db(db: Path, out_gz: Path) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        snap = Path(td) / "snapshot.db"
+        src = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        dst = sqlite3.connect(snap)
+        try:
+            src.backup(dst)
+            ok = dst.execute("PRAGMA quick_check").fetchone()[0]
+        finally:
+            src.close()
+            dst.close()
+        if ok != "ok":
+            raise StorageError(f"database snapshot failed integrity check: {ok}")
+        with open(snap, "rb") as fi, gzip.open(out_gz, "wb", compresslevel=6) as fo:
+            shutil.copyfileobj(fi, fo, 1 << 20)
+
+
+def _restore_db(gz: Path, db: Path) -> None:
+    db.parent.mkdir(parents=True, exist_ok=True)
+    tmp = db.with_suffix(".db.download")
+    with gzip.open(gz, "rb") as fi, open(tmp, "wb") as fo:
+        shutil.copyfileobj(fi, fo, 1 << 20)
+    con = sqlite3.connect(tmp)
+    try:
+        ok = con.execute("PRAGMA quick_check").fetchone()[0]
+    finally:
+        con.close()
+    if ok != "ok":
+        tmp.unlink(missing_ok=True)
+        raise StorageError(f"downloaded database failed integrity check: {ok}")
+    for side in ("-wal", "-shm"):
+        Path(str(db) + side).unlink(missing_ok=True)
+    tmp.replace(db)
+
+
+def _models_tar(out: Path) -> list[str]:
+    d = models_dir()
+    reg_path = d / "registry.json"
+    if not reg_path.exists():
+        raise StorageError(f"no model registry at {reg_path}")
+    reg = json.loads(reg_path.read_text(encoding="utf-8"))
+    active = {reg.get("active"), reg.get("active_production")} - {None}
+    with tarfile.open(out, "w:gz") as tar:
+        tar.add(reg_path, arcname="registry.json")
+        for v in reg.get("versions", []):
+            vdir = d / v
+            if not vdir.is_dir():
+                continue
+            for f in vdir.iterdir():
+                if f.is_file() and (f.name != "models.joblib" or v in active):
+                    tar.add(f, arcname=f"{v}/{f.name}")
+    return sorted(active)
+
+
+def _logs_tar(out: Path) -> None:
+    now = datetime.now(UTC)
+    with tarfile.open(out, "w:gz") as tar:
+        for sub, days in LOG_KEEP_DAYS.items():
+            folder = logs_dir() / sub
+            if not folder.is_dir():
+                continue
+            cutoff = (now - timedelta(days=days)).timestamp()
+            for f in folder.iterdir():
+                if f.is_file() and f.stat().st_mtime >= cutoff:
+                    tar.add(f, arcname=f"{sub}/{f.name}")
+
+
+def _safe_extract(tar_path: Path, dest: Path) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tar_path, "r:gz") as tar:
+        tar.extractall(dest, filter="data")  # refuses absolute paths / traversal
+
+
+# ---------------------------------------------------------------- public API
+
+def _state_file() -> Path:
+    return get_db_path().parent / ".storage_state.json"
+
+
+def pull(what=("db", "models", "logs"), required=("db",), only_if_changed: bool = False) -> dict:
+    """Download bundles into the local paths. Missing optional bundles are skipped; a missing required one
+    raises (so a job never runs - and later uploads - on an empty database by accident).
+    ``only_if_changed`` skips bundles whose release asset is unchanged since the last pull on this machine."""
+    release = get_release()
+    if release is None:
+        raise StorageError(f"release '{_tag()}' not found in {_repo()} - seed it with "
+                           f"'python -m nba_edge.cloud.storage push --create-release'")
+    assets = _assets(release)
+    state = {}
+    if only_if_changed and _state_file().exists():
+        state = json.loads(_state_file().read_text(encoding="utf-8"))
+    out = {}
+    with tempfile.TemporaryDirectory() as td:
+        for key in what:
+            asset = _find(assets, ASSETS[key])
+            if asset is None:
+                if key in required:
+                    raise StorageError(f"required bundle {ASSETS[key]} is missing from release '{_tag()}'")
+                out[key] = "missing"
+                continue
+            stamp = f"{asset['id']}:{asset['updated_at']}"
+            present = {"db": get_db_path().exists(), "models": (models_dir() / "registry.json").exists(),
+                       "logs": True}[key]
+            if only_if_changed and present and state.get(key) == stamp:
+                out[key] = "unchanged"
+                continue
+            tmp = Path(td) / ASSETS[key]
+            t0 = time.monotonic()
+            _download(asset, tmp)
+            if key == "db":
+                _restore_db(tmp, get_db_path())
+            elif key == "models":
+                _safe_extract(tmp, models_dir())
+            else:
+                _safe_extract(tmp, logs_dir())
+            out[key] = f"{asset['size'] / 1e6:.1f} MB in {time.monotonic() - t0:.1f}s ({asset['updated_at']})"
+            state[key] = stamp
+    _state_file().parent.mkdir(parents=True, exist_ok=True)
+    _state_file().write_text(json.dumps(state), encoding="utf-8")
+    return out
+
+
+def push(what=("db", "logs"), create_release: bool = False) -> dict:
+    release = get_release(create=create_release)
+    if release is None:
+        raise StorageError(f"release '{_tag()}' not found in {_repo()} (use --create-release to seed it)")
+    out = {}
+    with tempfile.TemporaryDirectory() as td:
+        for key in what:
+            tmp = Path(td) / ASSETS[key]
+            t0 = time.monotonic()
+            if key == "db":
+                db = get_db_path()
+                if not db.exists():
+                    raise StorageError(f"no database at {db}")
+                _snapshot_db(db, tmp)
+                note = ""
+            elif key == "models":
+                note = f" active: {', '.join(_models_tar(tmp))}"
+            else:
+                _logs_tar(tmp)
+                note = ""
+            _upload(release, ASSETS[key], tmp)
+            out[key] = f"{tmp.stat().st_size / 1e6:.1f} MB in {time.monotonic() - t0:.1f}s{note}"
+    return out
+
+
+def status() -> dict:
+    release = get_release()
+    if release is None:
+        return {"repo": _repo(), "tag": _tag(), "release": "missing"}
+    return {"repo": _repo(), "tag": _tag(), "release": release["html_url"],
+            "assets": {a["name"]: {"MB": round(a["size"] / 1e6, 1), "updated_at": a["updated_at"]}
+                       for a in _assets(release)}}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m nba_edge.cloud.storage")
+    ap.add_argument("action", choices=("status", "pull", "push"))
+    ap.add_argument("bundles", nargs="*", help=f"any of: {' '.join(ASSETS)}")
+    ap.add_argument("--create-release", action="store_true", help="push: create the release if missing")
+    a = ap.parse_args(argv)
+    unknown = [b for b in a.bundles if b not in ASSETS]
+    if unknown:
+        ap.error(f"unknown bundle(s) {unknown}; choose from {list(ASSETS)}")
+    try:
+        if a.action == "status":
+            res = status()
+        elif a.action == "pull":
+            res = pull(tuple(a.bundles) or ("db", "models", "logs"))
+        else:
+            res = push(tuple(a.bundles) or ("db", "logs"), create_release=a.create_release)
+    except StorageError as exc:
+        print(f"storage error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

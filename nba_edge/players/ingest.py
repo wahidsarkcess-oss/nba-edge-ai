@@ -94,7 +94,51 @@ def import_player_csv(data: bytes, source_name: str, db_path: Path | None = None
 
 
 def fetch_player_season(season: str, season_type: str = "Regular Season", timeout: int = 60,
-                        out_dir: Path = PLAYER_RAW_DIR, db_path: Path | None = None) -> tuple[Path, PlayerImportReport]:
+                        out_dir: Path = PLAYER_RAW_DIR, db_path: Path | None = None) -> tuple[Path | None, PlayerImportReport]:
+    """Fetch and import player game logs. ``NBA_EDGE_DATA_SOURCE`` picks stats.nba.com, the CDN or auto."""
+    from nba_edge.ingestion.cdn_source import data_source
+    src = data_source()
+    if src == "cdn":
+        return fetch_player_season_cdn(season, season_type, out_dir=out_dir, db_path=db_path)
+    try:
+        return _fetch_player_season_stats(season, season_type, timeout, out_dir, db_path)
+    except RuntimeError:
+        if src != "auto":
+            raise
+        return fetch_player_season_cdn(season, season_type, out_dir=out_dir, db_path=db_path)
+
+
+def fetch_player_season_cdn(season: str, season_type: str = "Regular Season", timeout: int = 30,
+                            out_dir: Path = PLAYER_RAW_DIR,
+                            db_path: Path | None = None) -> tuple[Path | None, PlayerImportReport]:
+    """Incremental import from cdn.nba.com box scores: finished games without player rows yet."""
+    from datetime import UTC, datetime
+
+    from nba_edge.db import read_sql
+    from nba_edge.ingestion import cdn_source
+
+    init_db(db_path)
+    have = set(read_sql("SELECT DISTINCT game_id FROM player_games WHERE season = ?", (season,),
+                        path=db_path)["game_id"])
+    try:
+        df, info = cdn_source.collect(season, season_type, "player", have, timeout=timeout)
+    except Exception as exc:
+        raise RuntimeError(f"NBA CDN player request failed: {type(exc).__name__}: {exc}") from exc
+    note = f" {len(info['failed'])} box score(s) failed: {info['failed'][:3]}" if info["failed"] else ""
+    if df.empty:
+        return None, PlayerImportReport("nba_cdn", message=f"No new finished games on the NBA CDN.{note}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / (f"nba_cdn_player_games_{season}_{season_type.lower().replace(' ', '_')}_"
+                      f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}.csv")
+    df.to_csv(path, index=False)
+    raw = pd.read_csv(path, dtype=str)
+    rep = import_player_frame(raw, source=f"nba_cdn:{path.name}", db_path=db_path)
+    rep.message += note
+    return path, rep
+
+
+def _fetch_player_season_stats(season: str, season_type: str, timeout: int, out_dir: Path,
+                               db_path: Path | None) -> tuple[Path, PlayerImportReport]:
     try:
         from nba_api.stats.endpoints import leaguegamefinder
         df = leaguegamefinder.LeagueGameFinder(

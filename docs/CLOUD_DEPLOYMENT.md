@@ -1,0 +1,64 @@
+# Cloud deployment (free, no credit card)
+
+```
+GitHub Actions (scheduled)          GitHub release "data-store" (private)        Streamlit Community Cloud
+  nba_edge.cloud.job  ── pull ──▶    nba_edge.db.gz   models.tar.gz   ◀── pull ──  streamlit_app.py
+  runs scheduler jobs ── push ──▶    logs.tar.gz                                    (read-only view)
+  data: cdn.nba.com + ESPN
+```
+
+* **Collection** - `.github/workflows/pipeline.yml` runs the existing scheduler jobs (`nba_edge.scheduler_job`)
+  on a timetable: daily run 16:40 UTC, report 13:05 UTC, and a self-gating *cycle* (pregame/closing odds,
+  postgame results/settlement, health check) every 30 min during game hours and every 2 h otherwise.
+  Schedules fire only from the default branch. About 38 jobs/day; check usage under
+  *Settings → Billing → Usage* in the first week (private repositories get 2,000 free minutes/month).
+* **Data source** - stats.nba.com does not answer GitHub-hosted runners (verified: every request times out),
+  so the cloud sets `NBA_EDGE_DATA_SOURCE=cdn`: schedule, results and player box scores come from cdn.nba.com
+  (`nba_edge/ingestion/cdn_source.py`), imported through the normal CSV pipeline. Checked against stored
+  stats.nba.com rows: every column identical for 80 team rows and 887 player rows except minutes on exact
+  :30-second ties (stats.nba.com rounds those inconsistently; ±1 minute). The CDN serves the current season only;
+  historical backfills still need stats.nba.com (run them on the PC). `auto` tries stats.nba.com first.
+* **Storage** - `nba_edge/cloud/storage.py` keeps a consistent database snapshot, the active models (plus
+  metadata of every version) and recent logs as assets of one release. A job never runs unless the database
+  was downloaded, so an empty database cannot overwrite the stored one.
+* **App** - Streamlit Community Cloud runs `streamlit_app.py`; with the storage secrets set it downloads the
+  latest data at start and re-checks every 10 minutes (`nba_edge/cloud/app_sync.py`). Changes made in the app
+  are not saved: the pipeline is the only writer. Training stays on the PC.
+
+## One-time setup
+
+1. **Seed the data store from the PC** (uploads the current database, models and logs; needs a token with
+   *Contents: read and write* on this repository, e.g. `gh auth token` or a fine-grained token):
+
+   ```powershell
+   cd C:\Users\delln\nba-edge-ai
+   $env:NBA_EDGE_STORAGE_REPO = "wahidsarkcess-oss/nba-edge-ai"
+   $env:NBA_EDGE_STORAGE_TOKEN = "<token>"
+   .\.venv\Scripts\python.exe -m nba_edge.cloud.storage push db models logs --create-release
+   ```
+
+2. **Merge `cloud-deploy` into `main`** so the scheduled workflow becomes active. Then run it once by hand:
+   *Actions → Data pipeline → Run workflow → cycle*.
+3. **Stop the Windows tasks** (`scripts\windows\uninstall_tasks.ps1`) once the cloud runs are healthy - two
+   collectors would write two diverging databases. From then on, refresh the PC copy with
+   `python -m nba_edge.cloud.storage pull` before using it locally.
+4. **Read-only token for the app** - GitHub → Settings → Developer settings → Fine-grained tokens → new token,
+   repository access: only this repository, permission *Contents: Read-only*.
+5. **Deploy on Streamlit Community Cloud** (share.streamlit.io, sign in with GitHub, allow private repos):
+   repository `wahidsarkcess-oss/nba-edge-ai`, branch `main`, file `streamlit_app.py`. Under *Advanced settings*
+   pick the newest Python offered and add the secrets:
+
+   ```toml
+   NBA_EDGE_STORAGE_REPO = "wahidsarkcess-oss/nba-edge-ai"
+   NBA_EDGE_STORAGE_TOKEN = "<read-only token from step 4>"
+   ```
+
+   Keep the app private (Settings → Sharing) so only you can open it.
+
+## Day to day
+
+* Status of the stored files: `python -m nba_edge.cloud.storage status`
+* New model trained on the PC: pull first, train, then `python -m nba_edge.cloud.storage push models`
+* Run a job now: *Actions → Data pipeline → Run workflow* (choose the job).
+* Failed or partial runs are marked in the Actions list; details are in the run log and in
+  *Data Collection Monitor* / *Market Evidence → Evidence health* in the app.

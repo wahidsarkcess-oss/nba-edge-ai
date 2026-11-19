@@ -121,12 +121,24 @@ def upsert_fixtures(rows: pd.DataFrame, db_path: Path | None = None) -> dict:
 
 
 def refresh_schedule(season: str, db_path: Path | None = None, timeout: int = 60) -> dict:
-    try:
-        from nba_api.stats.endpoints import scheduleleaguev2
-        df = scheduleleaguev2.ScheduleLeagueV2(season=season, league_id="00", timeout=timeout).get_data_frames()[0]
-    except Exception as exc:
-        raise RuntimeError(f"NBA schedule request failed: {type(exc).__name__}: {exc}") from exc
-    rows = normalize_schedule(df, season)
+    """Season schedule from stats.nba.com or the NBA CDN (``NBA_EDGE_DATA_SOURCE``: stats | cdn | auto)."""
+    from nba_edge.ingestion.cdn_source import data_source
+    src, source = data_source(), "nba_stats_schedule"
+    df = None
+    if src != "cdn":
+        try:
+            from nba_api.stats.endpoints import scheduleleaguev2
+            df = scheduleleaguev2.ScheduleLeagueV2(season=season, league_id="00", timeout=timeout).get_data_frames()[0]
+        except Exception as exc:
+            if src != "auto":
+                raise RuntimeError(f"NBA schedule request failed: {type(exc).__name__}: {exc}") from exc
+    if df is None:
+        try:
+            from nba_edge.ingestion.cdn_source import schedule_frame
+            df, source = schedule_frame(season, timeout), "nba_cdn_schedule"
+        except Exception as exc:
+            raise RuntimeError(f"NBA CDN schedule request failed: {type(exc).__name__}: {exc}") from exc
+    rows = normalize_schedule(df, season, source=source)
     return {**upsert_fixtures(rows, db_path), "games": len(rows), "season": season}
 
 

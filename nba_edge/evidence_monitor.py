@@ -62,6 +62,19 @@ JOBS = {
     "status": ("Health status", 60, 10),
     "report": ("Daily report", 24 * 60, 15),
 }
+
+
+def job_intervals() -> dict[str, int]:
+    """Expected minutes between runs per job. ``NBA_EDGE_SCHED_INTERVALS`` ("monitor=150,status=150") overrides
+    the Windows Task Scheduler defaults, e.g. for the GitHub Actions schedule (cron runs can be delayed)."""
+    out = {job: spec[1] for job, spec in JOBS.items()}
+    for part in os.environ.get("NBA_EDGE_SCHED_INTERVALS", "").split(","):
+        name, _, val = part.partition("=")
+        if name.strip() in out and val.strip().isdigit():
+            out[name.strip()] = int(val)
+    return out
+
+
 RESULT_OVERDUE_HOURS = 6.0       # after tipoff: game (~2.5 h) + import delay; then a missing result is a warning
 SETTLED_INFO_DAYS = 7
 REQUIRED_TRIGGERS = {
@@ -339,7 +352,9 @@ def scheduler_health(log_dir: Path | None = None, now=None, task_info: dict | No
     if not configured:
         alerts.append(Alert("scheduler_not_configured", INFO, "scheduler_not_configured",
                             "No scheduled tasks or scheduler logs found - automatic operation is not active."))
-    for job, (task, interval, max_dur) in JOBS.items():
+    intervals = job_intervals()
+    for job, (task, _default_interval, max_dur) in JOBS.items():
+        interval = intervals[job]
         jr = runs[runs["job"] == job].sort_values("started_utc", na_position="first") if len(runs) else runs
         started = jr.dropna(subset=["started_utc"]) if len(jr) else jr
         done = jr.dropna(subset=["ended_utc"]).sort_values("ended_utc") if len(jr) else jr
