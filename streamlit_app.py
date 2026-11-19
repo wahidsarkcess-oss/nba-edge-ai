@@ -10,6 +10,11 @@ from nba_edge.db import init_db
 
 st.set_page_config(page_title="NBA EDGE AI", page_icon=":material/sports_basketball:", layout="wide")
 
+# Public deployment: nothing below runs until the password (secret NBA_EDGE_APP_PASSWORD) is entered
+from nba_edge.ui.password_gate import require_password
+
+require_password()
+
 # Streamlit Community Cloud: load the database/models the scheduled pipeline stores on the data-store release
 from nba_edge.cloud import app_sync
 
