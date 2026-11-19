@@ -224,6 +224,6 @@ def test_daily_games_shows_saved_predictions_after_reload(trained):
     at = _page("daily_games")
     at.button(key="btn_predict_day").click().run()
     fresh = _page("daily_games")  # new AppTest = new session
-    cards = [m.value for m in fresh.markdown if "Predicted winner" in str(m.value)]
-    assert len(cards) == 1 and "80% intervals" in cards[0] and "lineup incomplete" in cards[0]
+    cards = [m.value for m in fresh.markdown if "edge-bar" in str(m.value)]  # game card with a saved prediction
+    assert len(cards) == 1 and "80% ranges" in cards[0] and "Lineup incomplete" in cards[0]
     assert fresh.button(key="btn_predict_day").disabled  # already predicted by this version

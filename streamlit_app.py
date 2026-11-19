@@ -107,5 +107,8 @@ with st.sidebar:
     st.caption("All statistics come from data you import. Model probabilities are estimates evaluated on held-out "
                "seasons, not guarantees.")
 
+from nba_edge.ui import theme
+
+theme.apply(page)
 st.title(page.title, icon=page.icon)
 page.run()
