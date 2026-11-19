@@ -32,7 +32,7 @@ def send(title: str, message: str, priority: str = "default", tags: str = "baske
     server = os.environ.get("NBA_EDGE_NTFY_SERVER", "https://ntfy.sh").rstrip("/")
     try:
         r = requests.post(f"{server}/{topic}", data=message.encode("utf-8"), timeout=15,
-                          headers={"Title": title.encode("utf-8"), "Priority": priority, "Tags": tags,
+                          headers={"Title": title.encode("utf-8"), "Priority": priority, "Tags": f"agent,{tags}",
                                    "Markdown": "yes"})
         return r.status_code < 300
     except requests.RequestException:

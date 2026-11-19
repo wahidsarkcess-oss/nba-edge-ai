@@ -71,8 +71,9 @@ last 14 days; `NBA_EDGE_BACKUP_KEEP_DAYS`). To roll back:
 
 ## Phone notifications (ntfy)
 
-Install the free **ntfy** app (Android / iOS), subscribe to a long random topic name and store the same name as
-the repository secret `NBA_EDGE_NTFY_TOPIC` (Settings → Secrets and variables → Actions). The pipeline then sends
+Uses the ntfy protocol; the workflow sends to the NTF-AI app server (`NBA_EDGE_NTFY_SERVER: https://ntf-ai.app`,
+change it to `https://ntfy.sh` for the plain ntfy app). Store the topic name as the repository secret
+`NBA_EDGE_NTFY_TOPIC` (Settings → Secrets and variables → Actions). Messages carry the `agent` tag. The pipeline then sends
 tonight's predictions after the daily run, yesterday's record after the daily report, and an urgent alert when a
 job fails. Anyone who knows the topic name can read the messages - keep it random.
 
