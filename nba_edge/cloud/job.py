@@ -86,6 +86,9 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
             if msg:
                 notify.send(*msg)
         if "monitor" in jobs:
+            msg = notify.pregame_message(started)
+            if msg:
+                notify.send(*msg, tags="hourglass")
             from nba_edge.cloud import line_alerts
             msg = line_alerts.line_move_message()
             if msg and notify.send(*msg[:2], tags="chart_with_upwards_trend"):

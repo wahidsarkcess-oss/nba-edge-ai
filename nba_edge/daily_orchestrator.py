@@ -250,6 +250,15 @@ def op_injuries(db_path=None) -> dict:
             "details": {"unmatched": r["unmatched"], "delisted": r["delisted"]}}
 
 
+def op_pregame(db_path=None, now=None) -> dict:
+    """Re-check saved predictions shortly before tipoff with a fresh injury report (see nba_edge.pregame)."""
+    from nba_edge.pregame import run_updates, window_minutes
+    r = run_updates(db_path, now)
+    if r["due"] == 0:
+        raise Skip(f"no saved prediction within {window_minutes()} min of tipoff awaiting a re-check")
+    return {"received": r["due"], "processed": r["updated"], "rejected": len(r["errors"]), "details": r}
+
+
 def op_odds(db_path=None, enforce_rate_limit: bool = True) -> dict:
     """Refresh every automatic odds provider (NBA CDN: moneyline/spread; ESPN: also game totals).
 
@@ -535,6 +544,7 @@ def run_daily(trigger="cli", db_path=None, now=None) -> dict:
 
 def monitor(trigger="cli", db_path=None, now=None, force: bool = False) -> dict:
     def steps(r):
+        r.op("pregame_update", "prediction", lambda: op_pregame(db_path, now))
         due, why = (True, "manual refresh") if force else monitor_due(db_path, now)
         if not due:
             r.op("odds", "odds", lambda: (_ for _ in ()).throw(Skip(why)))

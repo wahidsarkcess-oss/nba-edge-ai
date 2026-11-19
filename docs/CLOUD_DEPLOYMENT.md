@@ -93,6 +93,13 @@ edge left. One alert per game and direction. Change the threshold with the repos
 `NBA_EDGE_NTFY_LINE_MOVE_PP` (`0` turns the alerts off). Odds refresh on the monitor cadence, so a move shows up
 at the next cycle after the odds are captured.
 
+**Pregame re-check.** Predictions are saved up to days ahead and never change. Within 90 minutes of tipoff, the
+cycle job refreshes the ESPN injury report and predicts each game again with the same model version (stored in
+`pregame_updates`; the original prediction stays the scored record for the record, ROI, CLV and market evidence).
+When the win probability of the original pick moves at least 3 points, or the pick flips, a ⚠️/🔄 alert lists the
+change, who is newly out or back, and the new margin and total. Settings (repository variable or secret):
+`NBA_EDGE_NTFY_PREGAME_PP` (alert threshold, `0` = no alerts) and `NBA_EDGE_PREGAME_MINUTES` (window, default 90).
+
 ## Totals & Spreads page
 
 Markets → Totals & Spreads compares saved predictions with game totals (ESPN / DraftKings) and point spreads
