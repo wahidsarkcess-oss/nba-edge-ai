@@ -180,12 +180,14 @@ class FakeResponse:
 
 class FakeGitHub:
     def __init__(self):
+        self.drop_next_upload_response = False
         self.release = None
         self.assets: dict[int, dict] = {}
         self.ids = count(1)
 
     def _asset_json(self, a):
-        return {k: a[k] for k in ("id", "name", "size", "updated_at")} | {"url": f"asset://{a['id']}"}
+        return {k: a[k] for k in ("id", "name", "size", "updated_at")} | {"url": f"asset://{a['id']}",
+                                                                          "state": "uploaded"}
 
     def get(self, url, headers=None, params=None, stream=False, timeout=None):
         if url.startswith("asset://"):
@@ -204,6 +206,9 @@ class FakeGitHub:
         self.assets[aid] = {"id": aid, "name": params["name"], "data": data.read(), "size": 0,
                             "updated_at": datetime.now(UTC).isoformat()}
         self.assets[aid]["size"] = len(self.assets[aid]["data"])
+        if self.drop_next_upload_response:  # file stored, but the connection drops before the reply
+            self.drop_next_upload_response = False
+            raise storage.requests_exceptions.ConnectionError("connection reset")
         return FakeResponse(201, self._asset_json(self.assets[aid]))
 
     def patch(self, url, headers=None, json=None, timeout=None):
@@ -313,3 +318,19 @@ def test_job_run_requires_models(monkeypatch):
 def test_frames_have_expected_columns():
     df = pd.DataFrame(cdn_source.player_rows(boxscore_game()), columns=cdn_source.PLAYER_COLUMNS)
     assert not df.empty and list(df.columns) == cdn_source.PLAYER_COLUMNS
+
+
+def test_upload_survives_dropped_connection_after_store(db_path, fake_github, monkeypatch):
+    monkeypatch.setattr(storage, "RETRY_DELAY", 0)
+    storage.push(("db",), create_release=True)
+    fake_github.drop_next_upload_response = True
+    storage.push(("db",))  # the stored .part is recognised as complete and renamed; no duplicate
+    assert [a["name"] for a in fake_github.assets.values()] == ["nba_edge.db.gz"]
+
+
+def test_network_errors_become_storage_errors(db_path, fake_github, monkeypatch):
+    def boom(*a, **k):
+        raise storage.requests_exceptions.ConnectionError("down")
+    monkeypatch.setattr(fake_github, "get", boom)
+    with pytest.raises(storage.StorageError, match="network error"):
+        storage.status()

@@ -37,6 +37,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import requests
+import requests.exceptions as requests_exceptions
+from requests.exceptions import RequestException
 
 from nba_edge.config import PROJECT_ROOT, get_db_path
 
@@ -44,6 +46,8 @@ API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
 ASSETS = {"db": "nba_edge.db.gz", "models": "models.tar.gz", "logs": "logs.tar.gz"}
 LOG_KEEP_DAYS = {"scheduler": 7, "reports": 30}
+ATTEMPTS = 3          # network operations are retried (GitHub sometimes drops the connection on large uploads)
+RETRY_DELAY = 5.0
 
 
 class StorageError(RuntimeError):
@@ -110,6 +114,7 @@ def _assets(release: dict) -> list[dict]:
 
 
 def _find(assets: list[dict], name: str) -> dict | None:
+    assets = [a for a in assets if a.get("state", "uploaded") == "uploaded"]  # skip interrupted uploads
     exact = [a for a in assets if a["name"] == name]
     if exact:
         return exact[0]
@@ -117,7 +122,21 @@ def _find(assets: list[dict], name: str) -> dict | None:
     return partial[-1] if partial else None
 
 
+def _retry(what: str, fn):
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return fn()
+        except RequestException as exc:
+            if attempt == ATTEMPTS:
+                raise StorageError(f"{what} failed after {ATTEMPTS} attempts: {type(exc).__name__}: {exc}") from exc
+            time.sleep(RETRY_DELAY * attempt)
+
+
 def _download(asset: dict, dest: Path) -> None:
+    _retry(f"download {asset['name']}", lambda: _download_once(asset, dest))
+
+
+def _download_once(asset: dict, dest: Path) -> None:
     with requests.get(asset["url"], headers=_headers(Accept="application/octet-stream"), stream=True,
                       timeout=300) as r:
         _check(r, f"download {asset['name']}")
@@ -126,13 +145,29 @@ def _download(asset: dict, dest: Path) -> None:
                 fh.write(chunk)
 
 
+def _upload_once(release: dict, tmp_name: str, src: Path) -> dict:
+    size = src.stat().st_size
+    try:
+        with open(src, "rb") as fh:
+            r = requests.post(f"{UPLOADS}/repos/{_repo()}/releases/{release['id']}/assets",
+                              headers=_headers(**{"Content-Type": "application/octet-stream",
+                                                  "Content-Length": str(size)}),
+                              params={"name": tmp_name}, data=fh, timeout=900)
+        return _check(r, f"upload {tmp_name}").json()
+    except RequestException:
+        # GitHub sometimes closes the connection after the file was stored: keep a complete upload
+        for a in _assets(release):
+            if a["name"] == tmp_name:
+                if a.get("state") == "uploaded" and a["size"] == size:
+                    return a
+                _check(requests.delete(f"{API}/repos/{_repo()}/releases/assets/{a['id']}", headers=_headers(),
+                                       timeout=30), f"delete incomplete {tmp_name}")
+        raise
+
+
 def _upload(release: dict, name: str, src: Path) -> None:
     tmp_name = f"{name}.{datetime.now(UTC):%Y%m%dT%H%M%S}.part"
-    with open(src, "rb") as fh:
-        r = requests.post(f"{UPLOADS}/repos/{_repo()}/releases/{release['id']}/assets",
-                          headers=_headers(**{"Content-Type": "application/octet-stream"}),
-                          params={"name": tmp_name}, data=fh, timeout=900)
-    new = _check(r, f"upload {name}").json()
+    new = _retry(f"upload {name}", lambda: _upload_once(release, tmp_name, src))
     for a in _assets(release):  # remove the previous file and any leftovers from interrupted uploads
         if a["id"] != new["id"] and (a["name"] == name or a["name"].startswith(name + ".")):
             _check(requests.delete(f"{API}/repos/{_repo()}/releases/assets/{a['id']}", headers=_headers(),
@@ -222,7 +257,7 @@ def _state_file() -> Path:
     return get_db_path().parent / ".storage_state.json"
 
 
-def pull(what=("db", "models", "logs"), required=("db",), only_if_changed: bool = False) -> dict:
+def _pull_impl(what=("db", "models", "logs"), required=("db",), only_if_changed: bool = False) -> dict:
     """Download bundles into the local paths. Missing optional bundles are skipped; a missing required one
     raises (so a job never runs - and later uploads - on an empty database by accident).
     ``only_if_changed`` skips bundles whose release asset is unchanged since the last pull on this machine."""
@@ -265,7 +300,7 @@ def pull(what=("db", "models", "logs"), required=("db",), only_if_changed: bool 
     return out
 
 
-def push(what=("db", "logs"), create_release: bool = False) -> dict:
+def _push_impl(what=("db", "logs"), create_release: bool = False) -> dict:
     release = get_release(create=create_release)
     if release is None:
         raise StorageError(f"release '{_tag()}' not found in {_repo()} (use --create-release to seed it)")
@@ -290,13 +325,33 @@ def push(what=("db", "logs"), create_release: bool = False) -> dict:
     return out
 
 
-def status() -> dict:
+def _status_impl() -> dict:
     release = get_release()
     if release is None:
         return {"repo": _repo(), "tag": _tag(), "release": "missing"}
     return {"repo": _repo(), "tag": _tag(), "release": release["html_url"],
             "assets": {a["name"]: {"MB": round(a["size"] / 1e6, 1), "updated_at": a["updated_at"]}
                        for a in _assets(release)}}
+
+
+def _wrap(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except RequestException as exc:
+        raise StorageError(f"network error: {type(exc).__name__}: {exc}") from exc
+
+
+def pull(what=("db", "models", "logs"), required=("db",), only_if_changed: bool = False) -> dict:
+    return _wrap(_pull_impl, what, required, only_if_changed)
+pull.__doc__ = _pull_impl.__doc__
+
+
+def push(what=("db", "logs"), create_release: bool = False) -> dict:
+    return _wrap(_push_impl, what, create_release)
+
+
+def status() -> dict:
+    return _wrap(_status_impl)
 
 
 def main(argv: list[str] | None = None) -> int:
