@@ -168,6 +168,8 @@ def test_failed_odds_refresh_preserves_existing_odds(pipe, monkeypatch):
     monkeypatch.setenv("NBA_EDGE_ODDS_MIN_INTERVAL", "0")
     monkeypatch.setattr("nba_edge.markets.providers.nba_cdn.NbaCdnOddsProvider._get",
                         lambda self: (_ for _ in ()).throw(ProviderError("offline")))
+    monkeypatch.setattr("nba_edge.markets.providers.espn.EspnOddsProvider._get",
+                        lambda self: (_ for _ in ()).throw(ProviderError("offline")))
     res = orch.monitor("test", pipe["db"], force=True)
     assert next(o for o in res["operations"] if o.operation == "odds").status == "failed"
     pd.testing.assert_frame_equal(read_sql("SELECT * FROM odds_snapshots", path=pipe["db"]), before)
