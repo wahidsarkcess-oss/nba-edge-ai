@@ -68,6 +68,9 @@ page = st.navigation(
               "Time-aligned odds availability, model-market disagreements and today's games with prices."),
             P("app_pages/ev_explorer.py", "Expected Value Explorer", ":material/calculate:",
               "Expected value arithmetic for one saved prediction, bookmaker and timestamp. Illustrative only."),
+            P("app_pages/totals_spreads.py", "Totals & Spreads", ":material/stacked_line_chart:",
+              "Saved predictions against game totals (over/under) and point spreads: model projection, probability, "
+              "no-vig and EV per bookmaker. Informational only."),
             P("app_pages/market_movement.py", "Market Movement", ":material/show_chart:",
               "Per-bookmaker price movement: earliest captured, decision-time, latest pregame and closing prices."),
             P("app_pages/market_backtesting.py", "Market Backtesting", ":material/history_edu:",
