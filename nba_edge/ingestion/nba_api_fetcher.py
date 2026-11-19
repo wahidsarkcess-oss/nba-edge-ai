@@ -66,6 +66,47 @@ def fetch_season_csv(season: str, season_type: str = "Regular Season", *,
 
 
 def fetch_and_import(season: str, season_type: str = "Regular Season", *,
-                     db_path: Path | None = None, timeout: int = 60) -> tuple[Path, ImportReport]:
-    path = fetch_season_csv(season, season_type, timeout=timeout)
+                     db_path: Path | None = None, timeout: int = 60) -> tuple[Path | None, ImportReport]:
+    """Fetch and import one season. ``NBA_EDGE_DATA_SOURCE`` picks stats.nba.com, the CDN or auto."""
+    from nba_edge.ingestion.cdn_source import data_source
+    src = data_source()
+    if src == "cdn":
+        return fetch_and_import_cdn(season, season_type, db_path=db_path)
+    try:
+        path = fetch_season_csv(season, season_type, timeout=timeout)
+    except RuntimeError:
+        if src != "auto":
+            raise
+        return fetch_and_import_cdn(season, season_type, db_path=db_path)
     return path, import_csv_file(path, db_path=db_path)
+
+
+def fetch_and_import_cdn(season: str, season_type: str = "Regular Season", *, db_path: Path | None = None,
+                         timeout: int = 30, out_dir: Path | None = None) -> tuple[Path | None, ImportReport]:
+    """Incremental import from cdn.nba.com box scores: finished games not yet in team_games.
+
+    The rows are saved as a LeagueGameFinder-format CSV in data/raw/ and imported through the normal
+    pipeline, so validation, duplicate detection and traceability are identical to stats.nba.com.
+    """
+    from datetime import UTC, datetime
+
+    from nba_edge.db import init_db, read_sql
+    from nba_edge.ingestion import cdn_source
+
+    init_db(db_path)
+    have = set(read_sql("SELECT DISTINCT game_id FROM team_games WHERE season = ?", (season,), path=db_path)["game_id"])
+    try:
+        df, info = cdn_source.collect(season, season_type, "team", have, timeout=timeout)
+    except Exception as exc:
+        raise RuntimeError(f"NBA CDN request failed: {type(exc).__name__}: {exc}") from exc
+    note = f" {len(info['failed'])} box score(s) failed: {info['failed'][:3]}" if info["failed"] else ""
+    if df.empty:
+        return None, ImportReport("nba_cdn", "skipped", message=f"No new finished games on the NBA CDN.{note}")
+    out_dir = out_dir or RAW_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    slug = season_type.lower().replace(" ", "_")
+    path = out_dir / f"nba_cdn_team_games_{season}_{slug}_{datetime.now(UTC):%Y%m%dT%H%M%SZ}.csv"
+    df.to_csv(path, index=False)
+    rep = import_csv_file(path, db_path=db_path)
+    rep.message += note
+    return path, rep

@@ -1,0 +1,86 @@
+# NBA EDGE AI scheduled data pipeline (replaces Windows Task Scheduler in the cloud deployment).
+#
+# Each run downloads the database, active models and logs from the "data-store" release, runs the
+# existing scheduler job(s) and uploads the database and logs again (nba_edge/cloud/job.py).
+# Schedules only fire from the default branch. All times are UTC (US Eastern = UTC-5 in winter, UTC-4 in summer).
+#
+#   daily run   16:40 UTC  (11:40 ET winter) - before the earliest weekend tipoffs; predicts the next 24 h
+#   report      13:05 UTC
+#   cycle       every 30 min 16:15-07:45 UTC (game hours), every 2 h otherwise:
+#               pregame/closing odds monitor + postgame results/settlement + health check (all self-gating)
+#
+# Budget: ~38 jobs/day of about 1 billed minute each - inside the 2,000 free minutes/month of a private repo.
+name: Data pipeline
+
+on:
+  schedule:
+    - cron: "40 16 * * *"           # daily run
+    - cron: "5 13 * * *"            # daily report
+    - cron: "15,45 16-23 * * *"     # cycle, game hours
+    - cron: "15,45 0-7 * * *"       # cycle, game hours (after midnight UTC)
+    - cron: "15 9,11,13,15 * * *"   # cycle, off hours
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "Job to run now"
+        type: choice
+        options: [cycle, run, report, prepare, predict, monitor, postgame, status]
+        default: cycle
+
+permissions:
+  contents: write   # read the repo and update the data-store release assets
+
+concurrency:
+  group: nba-edge-pipeline   # one job at a time; state is downloaded, changed and uploaded as a unit
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      NBA_EDGE_STORAGE_REPO: ${{ github.repository }}
+      NBA_EDGE_STORAGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      NBA_EDGE_DATA_SOURCE: cdn                       # stats.nba.com blocks GitHub-hosted runners
+      NBA_EDGE_SCHED_INTERVALS: monitor=150,status=150  # cloud cadence (off-hours gap 2 h, cron delays)
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick job
+        id: pick
+        run: |
+          case "${{ github.event.schedule }}" in
+            "40 16 * * *") job=run ;;
+            "5 13 * * *")  job=report ;;
+            *)             job=cycle ;;
+          esac
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then job="${{ inputs.job }}"; fi
+          echo "job=$job" >> "$GITHUB_OUTPUT"
+          echo "Running job: $job"
+
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.15"
+
+      - name: Restore virtual environment
+        id: venv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements-pipeline.txt') }}
+
+      - name: Install dependencies
+        if: steps.venv.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip
+          .venv/bin/pip install --quiet -r requirements-pipeline.txt
+
+      - name: Run ${{ steps.pick.outputs.job }}
+        run: .venv/bin/python -m nba_edge.cloud.job "${{ steps.pick.outputs.job }}"
+
+      - name: Show scheduler log
+        if: always()
+        run: tail -n 60 logs/scheduler/*.log 2>/dev/null || echo "no scheduler log"
