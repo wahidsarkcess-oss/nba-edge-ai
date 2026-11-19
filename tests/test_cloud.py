@@ -231,6 +231,7 @@ def fake_github(monkeypatch, tmp_path):
     monkeypatch.setenv("NBA_EDGE_STORAGE_TOKEN", "test-token")
     monkeypatch.setenv("NBA_EDGE_MODELS_DIR", str(tmp_path / "models"))
     monkeypatch.setenv("NBA_EDGE_LOGS_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("NBA_EDGE_BACKUP_KEEP_DAYS", "0")  # daily backups tested separately
     return gh
 
 
@@ -343,3 +344,20 @@ def test_token_without_repo_access_is_reported(db_path, fake_github):
     fake_github.token_can_see_repo = False
     with pytest.raises(storage.StorageError, match="token cannot see owner/repo"):
         storage.pull()
+
+
+def test_daily_backup_created_once_and_pruned(db_path, fake_github, monkeypatch):
+    monkeypatch.setenv("NBA_EDGE_BACKUP_KEEP_DAYS", "14")
+    storage.push(("db",), create_release=True)
+    storage.push(("db",))
+    names = sorted(a["name"] for a in fake_github.assets.values())
+    today = datetime.now(UTC).date()
+    assert names == [f"backup-{today:%Y-%m-%d}.db.gz", "nba_edge.db.gz"]
+    # an expired backup is removed on the next push
+    old = next(fake_github.ids)
+    fake_github.assets[old] = {"id": old, "name": "backup-2020-01-01.db.gz", "data": b"x", "size": 1,
+                               "updated_at": "2020-01-01T00:00:00Z"}
+    storage.push(("db",))
+    assert "backup-2020-01-01.db.gz" not in {a["name"] for a in fake_github.assets.values()}
+    # restore makes the backup the current database
+    assert storage._restore_backup_impl(f"{today:%Y-%m-%d}")["restored"].startswith("backup-")

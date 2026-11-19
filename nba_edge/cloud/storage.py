@@ -46,6 +46,7 @@ API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
 ASSETS = {"db": "nba_edge.db.gz", "models": "models.tar.gz", "logs": "logs.tar.gz"}
 LOG_KEEP_DAYS = {"scheduler": 7, "reports": 30}
+BACKUP_PREFIX = "backup-"   # daily database copies: backup-YYYY-MM-DD.db.gz
 ATTEMPTS = 3          # network operations are retried (GitHub sometimes drops the connection on large uploads)
 RETRY_DELAY = 5.0
 
@@ -329,7 +330,56 @@ def _push_impl(what=("db", "logs"), create_release: bool = False) -> dict:
                 note = ""
             _upload(release, ASSETS[key], tmp)
             out[key] = f"{tmp.stat().st_size / 1e6:.1f} MB in {time.monotonic() - t0:.1f}s{note}"
+            if key == "db" and backup_keep_days() > 0:
+                out["backup"] = _daily_backup(release, tmp)
     return out
+
+
+def backup_keep_days() -> int:
+    return int(os.environ.get("NBA_EDGE_BACKUP_KEEP_DAYS", "14"))
+
+
+def _daily_backup(release: dict, db_gz: Path) -> str:
+    """Keep one dated copy of the database per UTC day; delete copies older than the retention window."""
+    today = datetime.now(UTC).date()
+    name = f"{BACKUP_PREFIX}{today:%Y-%m-%d}.db.gz"
+    assets = _assets(release)
+    note = "exists"
+    if not any(a["name"] == name and a.get("state", "uploaded") == "uploaded" for a in assets):
+        _upload(release, name, db_gz)
+        note = "created"
+    cutoff = today - timedelta(days=backup_keep_days())
+    pruned = 0
+    for a in assets:
+        stem = a["name"][len(BACKUP_PREFIX):len(BACKUP_PREFIX) + 10]
+        if not a["name"].startswith(BACKUP_PREFIX):
+            continue
+        try:
+            day = datetime.strptime(stem, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if day < cutoff:
+            _check(requests.delete(f"{API}/repos/{_repo()}/releases/assets/{a['id']}", headers=_headers(),
+                                   timeout=30), f"delete old backup {a['name']}")
+            pruned += 1
+    return f"{name} {note}" + (f", {pruned} old backup(s) removed" if pruned else "")
+
+
+def _restore_backup_impl(day: str) -> dict:
+    """Make backup-<day> the current database (the replaced copy remains in that day's backup, if any)."""
+    release = get_release()
+    if release is None:
+        raise StorageError(f"release '{_tag()}' not found in {_repo()}")
+    name = f"{BACKUP_PREFIX}{day}.db.gz"
+    asset = next((a for a in _assets(release) if a["name"] == name), None)
+    if asset is None:
+        raise StorageError(f"no backup named {name}")
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / name
+        _download(asset, tmp)
+        _restore_db(tmp, Path(td) / "check.db")  # integrity check before it becomes current
+        _upload(release, ASSETS["db"], tmp)
+    return {"restored": name}
 
 
 def _status_impl() -> dict:
@@ -363,16 +413,22 @@ def status() -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m nba_edge.cloud.storage")
-    ap.add_argument("action", choices=("status", "pull", "push"))
-    ap.add_argument("bundles", nargs="*", help=f"any of: {' '.join(ASSETS)}")
+    ap.add_argument("action", choices=("status", "pull", "push", "restore-backup"))
+    ap.add_argument("bundles", nargs="*", help=f"any of: {' '.join(ASSETS)}; restore-backup: YYYY-MM-DD")
     ap.add_argument("--create-release", action="store_true", help="push: create the release if missing")
     a = ap.parse_args(argv)
     unknown = [b for b in a.bundles if b not in ASSETS]
+    if a.action == "restore-backup":
+        if len(a.bundles) != 1:
+            ap.error("restore-backup takes one date, e.g. restore-backup 2026-11-19")
+        unknown = []
     if unknown:
         ap.error(f"unknown bundle(s) {unknown}; choose from {list(ASSETS)}")
     try:
         if a.action == "status":
             res = status()
+        elif a.action == "restore-backup":
+            res = _wrap(_restore_backup_impl, a.bundles[0])
         elif a.action == "pull":
             res = pull(tuple(a.bundles) or ("db", "models", "logs"))
         else:
