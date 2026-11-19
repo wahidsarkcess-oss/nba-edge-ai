@@ -361,3 +361,36 @@ def test_daily_backup_created_once_and_pruned(db_path, fake_github, monkeypatch)
     assert "backup-2020-01-01.db.gz" not in {a["name"] for a in fake_github.assets.values()}
     # restore makes the backup the current database
     assert storage._restore_backup_impl(f"{today:%Y-%m-%d}")["restored"].startswith("backup-")
+
+
+def test_notifications_after_run_and_on_failure(db_path, monkeypatch):
+    from nba_edge import scheduler_job
+    from nba_edge.cloud import notify
+    sent = []
+    monkeypatch.setenv("NBA_EDGE_NTFY_TOPIC", "test-topic")
+    monkeypatch.setattr(notify, "send", lambda title, msg, **k: sent.append((title, k.get("priority"))) or True)
+    monkeypatch.setattr(notify, "predictions_message", lambda since, db_path=None: ("2 prediction(s)", "x"))
+    monkeypatch.setattr(storage, "pull", lambda *a, **k: {})
+    monkeypatch.setattr(storage, "push", lambda *a, **k: {})
+    monkeypatch.setattr(scheduler_job, "main", lambda argv: 0)
+    assert cloud_job.main(["run"]) == 0 and sent == [("2 prediction(s)", None)]
+    sent.clear()
+    monkeypatch.setattr(scheduler_job, "main", lambda argv: 3)
+    assert cloud_job.main(["cycle"]) == 1 and sent == [("NBA EDGE: cycle job failed", "high")]
+    sent.clear()
+    monkeypatch.delenv("NBA_EDGE_NTFY_TOPIC")
+    assert cloud_job.main(["cycle"]) == 1 and sent == []
+
+
+def test_notification_messages_from_database(db_path):
+    import sqlite3
+    from nba_edge.cloud import notify
+    with sqlite3.connect(db_path) as con:
+        con.execute("INSERT INTO predictions(game_id, created_at, model_version, model_kind, game_date, tipoff_utc, "
+                    "home_team_id, away_team_id, home_team, away_team, home_win_prob, away_win_prob, pred_total) "
+                    "VALUES ('0022600001', '2026-11-19T16:41:00+00:00', 'v1', 'production', '2026-11-19', "
+                    "'2026-11-20T01:00:00Z', 1, 2, 'MEM', 'GSW', 0.62, 0.38, 231.0)")
+    title, body = notify.predictions_message("2026-11-19T16:40:00+00:00")
+    assert title == "NBA EDGE: 1 prediction(s) for 2026-11-19"
+    assert "GSW @ MEM" in body and "MEM 62%" in body and "8:00 PM ET" in body and "total 231" in body
+    assert notify.predictions_message("2026-11-19T17:00:00+00:00") is None

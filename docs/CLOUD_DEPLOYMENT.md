@@ -62,3 +62,21 @@ GitHub Actions (scheduled)          GitHub release "data-store" (private)       
 * Run a job now: *Actions → Data pipeline → Run workflow* (choose the job).
 * Failed or partial runs are marked in the Actions list; details are in the run log and in
   *Data Collection Monitor* / *Market Evidence → Evidence health* in the app.
+
+## Backups
+
+Every database upload also keeps one dated copy per UTC day on the release (`backup-YYYY-MM-DD.db.gz`,
+last 14 days; `NBA_EDGE_BACKUP_KEEP_DAYS`). To roll back:
+`python -m nba_edge.cloud.storage restore-backup 2026-11-19` (needs a token with write access).
+
+## Phone notifications (ntfy)
+
+Install the free **ntfy** app (Android / iOS), subscribe to a long random topic name and store the same name as
+the repository secret `NBA_EDGE_NTFY_TOPIC` (Settings → Secrets and variables → Actions). The pipeline then sends
+tonight's predictions after the daily run, yesterday's record after the daily report, and an urgent alert when a
+job fails. Anyone who knows the topic name can read the messages - keep it random.
+
+## Totals & Spreads page
+
+Markets → Totals & Spreads compares saved predictions with game totals (ESPN / DraftKings) and point spreads
+(both odds feeds): model probability from the stored score interval, no-vig, EV and settled grading.

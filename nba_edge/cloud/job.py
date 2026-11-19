@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import sys
 
-from nba_edge.cloud import storage
+from datetime import UTC, datetime
+
+from nba_edge.cloud import notify, storage
 
 GROUPS = {"run": ("run",), "cycle": ("monitor", "postgame", "status"), "report": ("report",),
           "prepare": ("prepare",), "predict": ("predict",), "monitor": ("monitor",), "postgame": ("postgame",),
@@ -41,7 +43,10 @@ def main(argv: list[str] | None = None) -> int:
         print("pull:", storage.pull(("db", "models", "logs"), required=required), flush=True)
     except storage.StorageError as exc:
         _annotate("error", f"state download failed - nothing was run: {exc}")
+        notify.send(*notify.failure_message(argv[0], {}, f"State download failed - nothing was run: {exc}"),
+                    priority="high", tags="warning")
         return 1
+    started = datetime.now(UTC).isoformat(timespec="seconds")
 
     from nba_edge import scheduler_job
     codes = {}
@@ -62,8 +67,30 @@ def main(argv: list[str] | None = None) -> int:
         print("push:", storage.push(("db", "logs")), flush=True)
     except storage.StorageError as exc:
         _annotate("error", f"state upload failed - this run's data is lost: {exc}")
+        notify.send(*notify.failure_message(argv[0], codes, f"State upload failed - this run's data is lost: {exc}"),
+                    priority="high", tags="warning")
         return 1
-    return 0 if all(c in OK_CODES for c in codes.values()) else 1
+    ok = all(c in OK_CODES for c in codes.values())
+    _notify(argv[0], jobs, codes, ok, started)
+    return 0 if ok else 1
+
+
+def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> None:
+    if not notify.configured():
+        return
+    try:
+        if not ok:
+            notify.send(*notify.failure_message(group, codes), priority="high", tags="warning")
+        if "run" in jobs or "predict" in jobs:
+            msg = notify.predictions_message(started)
+            if msg:
+                notify.send(*msg)
+        if "report" in jobs:
+            msg = notify.results_message()
+            if msg:
+                notify.send(*msg, tags="bar_chart")
+    except Exception as exc:  # notifications never fail the job
+        print(f"notification failed: {type(exc).__name__}: {exc}", flush=True)
 
 
 if __name__ == "__main__":

@@ -43,6 +43,7 @@ jobs:
       NBA_EDGE_STORAGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       NBA_EDGE_DATA_SOURCE: cdn                       # stats.nba.com blocks GitHub-hosted runners
       NBA_EDGE_SCHED_INTERVALS: monitor=150,status=150  # cloud cadence (off-hours gap 2 h, cron delays)
+      NBA_EDGE_NTFY_TOPIC: ${{ secrets.NBA_EDGE_NTFY_TOPIC }}  # optional phone notifications (ntfy.sh)
       PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
