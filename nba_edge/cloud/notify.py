@@ -244,3 +244,52 @@ def weekly_message(db_path=None, today=None) -> tuple[str, str] | None:
     if record:
         out.append("\n" + record)
     return f"NBA EDGE week {start:%b %d}-{end:%b %d}: {hits}/{len(p)} correct", "\n".join(out)
+
+
+def pregame_threshold_pp() -> float:
+    raw = os.environ.get("NBA_EDGE_NTFY_PREGAME_PP", "").strip()  # the workflow passes "" when unset
+    try:
+        return max(0.0, float(raw)) if raw else 3.0
+    except ValueError:
+        return 3.0
+
+
+def pregame_message(since_iso: str, db_path=None) -> tuple[str, str] | None:
+    """Pregame re-checks made since ``since_iso`` whose win probability for the original pick moved at least
+    NBA_EDGE_NTFY_PREGAME_PP (default 3) points, or whose pick flipped. 0 turns the message off."""
+    from nba_edge.pregame import lineup_changes, load_updates
+    limit = pregame_threshold_pp()
+    if limit <= 0:
+        return None
+    u = load_updates(db_path, since_iso)
+    lines = []
+    for _, r in u.iterrows():
+        home_pick = r["orig_home_win_prob"] >= 0.5
+        team = r["home_team"] if home_pick else r["away_team"]
+        before = r["orig_home_win_prob"] if home_pick else 1 - r["orig_home_win_prob"]
+        after = r["home_win_prob"] if home_pick else 1 - r["home_win_prob"]
+        flipped = after < 0.5
+        move = (after - before) * 100
+        if abs(move) < limit and not flipped:
+            continue
+        tip = ""
+        if r["tipoff_utc"]:
+            tip = datetime.fromisoformat(str(r["tipoff_utc"]).replace("Z", "+00:00")).astimezone(ET)
+            tip = tip.strftime("%I:%M %p").lstrip("0") + " ET"
+        line = f"{'🔄' if flipped else '⚠️'} **{r['away_team']} @ {r['home_team']}** {tip} - {team} {before:.0%} → {after:.0%} ({move:+.0f} pp)"
+        if flipped:
+            other = r["away_team"] if home_pick else r["home_team"]
+            line += f", pick flips to {other}"
+        ch = lineup_changes(r)
+        for key, label in (("out", "now out"), ("back", "back")):
+            named = [f"{n} ({r['home_team'] if s == 'home' else r['away_team']})" for s in ("home", "away")
+                     for n in ch[key][s]]
+            if named:
+                line += f"\n  {label}: " + ", ".join(named)
+        line += f"\n  margin (home) {r['orig_margin']:+.1f} → {r['pred_margin']:+.1f}, total {r['orig_total']:.0f} → {r['pred_total']:.0f}"
+        lines.append(line)
+    if not lines:
+        return None
+    return (f"NBA EDGE: pregame update on {len(lines)} game(s)",
+            "\n".join(lines) + "\n\n_Re-run with the latest injury report and results; the original pick stays "
+            "the scored record. Informational only._")

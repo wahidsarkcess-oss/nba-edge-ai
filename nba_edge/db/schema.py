@@ -449,6 +449,29 @@ WHEN NEW.fingerprint IS NOT OLD.fingerprint OR NEW.severity IS NOT OLD.severity 
   OR NEW.subject IS NOT OLD.subject OR OLD.status IN ('resolved','recorded')
 BEGIN SELECT RAISE(ABORT, 'alert identity is immutable; resolved/recorded alerts are final'); END;
 
+-- pregame re-checks: each saved fixture prediction is re-run once shortly before tipoff with fresh injury
+-- reports. Kept apart from predictions so the original (scored) prediction is never replaced. Append-only.
+CREATE TABLE IF NOT EXISTS pregame_updates (
+    update_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    prediction_id    INTEGER NOT NULL UNIQUE REFERENCES predictions(prediction_id),
+    game_id          TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    model_version    TEXT NOT NULL,
+    tipoff_utc       TEXT,
+    home_win_prob    REAL NOT NULL,
+    pred_home_pts    REAL,
+    pred_away_pts    REAL,
+    pred_total       REAL,
+    pred_margin      REAL,
+    lineup_complete  INTEGER,
+    out_json         TEXT,
+    details_json     TEXT
+);
+CREATE TRIGGER IF NOT EXISTS trg_pregame_updates_immutable BEFORE UPDATE ON pregame_updates
+BEGIN SELECT RAISE(ABORT, 'pregame updates are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_pregame_updates_no_delete BEFORE DELETE ON pregame_updates
+BEGIN SELECT RAISE(ABORT, 'pregame updates cannot be deleted'); END;
+
 -- phone notifications already sent (e.g. one line-move alert per prediction and direction)
 CREATE TABLE IF NOT EXISTS notification_log (
     key         TEXT PRIMARY KEY,
