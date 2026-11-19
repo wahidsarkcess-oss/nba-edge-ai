@@ -58,6 +58,9 @@ page = st.navigation(
             P("app_pages/market_evidence.py", "Market Evidence", ":material/verified:",
               "Evidence lifecycle, eligibility, progress to 200 comparisons and model-vs-bookmaker scoring on "
               "identical games. Read-only; not betting advice."),
+            P("app_pages/roi_clv.py", "ROI & CLV", ":material/savings:",
+              "Closing-line value of saved predictions and a simulated moneyline record (flat or fractional Kelly "
+              "stakes): profit, ROI, drawdown and bankroll curve. Simulation only."),
             P("app_pages/markets_dashboard.py", "Market Dashboard", ":material/storefront:",
               "Read-only odds: provider status, freshness, refresh / CSV import and today's fixtures with odds."),
             P("app_pages/odds_explorer.py", "Odds Explorer", ":material/table_chart:",

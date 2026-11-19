@@ -6,12 +6,18 @@ Notification failures never fail a pipeline job.
 
 Messages: new predictions after the daily run, yesterday's settled record after the daily report, and an
 urgent alert when a job fails.
+
+Each prediction line shows the model's moneyline edge over the market when odds exist: model probability minus
+the median no-vig probability across bookmakers (latest complete pre-tipoff moneyline per bookmaker), with the
+best available price and its EV. ``NBA_EDGE_NTFY_MIN_EDGE_PP`` (e.g. ``3``) limits the message to predictions
+whose edge on either side is at least that many percentage points; unset or 0 sends every prediction.
 """
 
 from __future__ import annotations
 
 import os
 from datetime import datetime, timedelta
+from statistics import median
 from zoneinfo import ZoneInfo
 
 import requests
@@ -39,6 +45,50 @@ def send(title: str, message: str, priority: str = "default", tags: str = "baske
         return False
 
 
+def min_edge_pp() -> float:
+    try:
+        return max(0.0, float(os.environ.get("NBA_EDGE_NTFY_MIN_EDGE_PP", "0") or 0))
+    except ValueError:
+        return 0.0
+
+
+def moneyline_edges(p, db_path=None) -> dict:
+    """{prediction_id: {"team", "side", "edge_pp", "odds", "ev", "books"}} for the side with the larger edge,
+    from the latest complete pre-tipoff moneyline of each bookmaker. Predictions without odds are absent."""
+    from nba_edge.markets.ingest import load_quotes
+    q = load_quotes(db_path)
+    if q.empty:
+        return {}
+    q = q[(q["market_key"] == "moneyline") & (q["pre_tipoff"] == 1) & q["effective_game_id"].isin(p["game_id"])
+          & q["selection"].isin(["home", "away"])]
+    out = {}
+    for r in p.itertuples():
+        g = q[q["effective_game_id"] == r.game_id]
+        nv, price = {"home": [], "away": []}, {"home": [], "away": []}
+        for _, b in g.groupby("bookmaker"):
+            for _, snap in b.sort_values("captured_at_utc", ascending=False).groupby("sid", sort=False):
+                odds = snap.drop_duplicates("selection", keep="last").set_index("selection")["decimal_odds"]
+                if {"home", "away"} <= set(odds.index) and (odds > 1).all():
+                    h, a = 1 / float(odds["home"]), 1 / float(odds["away"])
+                    for side, imp in (("home", h), ("away", a)):
+                        nv[side].append(imp / (h + a))
+                        price[side].append(float(odds[side]))
+                    break
+        if not nv["home"]:
+            continue
+        best = None
+        for side in ("home", "away"):
+            prob = float(r.home_win_prob) if side == "home" else 1 - float(r.home_win_prob)
+            mid = median(nv[side])
+            odds = max(price[side])
+            cand = {"side": side, "team": r.home_team if side == "home" else r.away_team,
+                    "edge_pp": (prob - mid) * 100, "odds": odds, "ev": prob * odds - 1, "books": len(nv[side])}
+            if best is None or cand["edge_pp"] > best["edge_pp"]:
+                best = cand
+        out[r.prediction_id] = best
+    return out
+
+
 def predictions_message(since_iso: str, db_path=None, game_date: str | None = None) -> tuple[str, str] | None:
     sql = ("SELECT prediction_id, game_id, game_date, tipoff_utc, home_team, away_team, home_win_prob, "
            "pred_total, pred_margin, confidence FROM predictions WHERE created_at >= ?")
@@ -57,6 +107,17 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
             totals = {r.prediction_id: r for r in t.itertuples()}
     except Exception:  # lines are optional context
         totals = {}
+    try:
+        edges = moneyline_edges(p, db_path)
+    except Exception:  # noqa: BLE001 - odds are optional context
+        edges = {}
+    threshold = min_edge_pp()
+    total, day = len(p), p["game_date"].iloc[0]
+    if threshold > 0:
+        p = p[[edges.get(pid, {}).get("edge_pp", float("-inf")) >= threshold for pid in p["prediction_id"]]]
+        if p.empty:
+            return (f"NBA EDGE: no value picks for {day}",
+                    f"{total} prediction(s) made; none beat the market by {threshold:g}+ pp.\n\n_Informational only._")
     lines = []
     for r in p.itertuples():
         pick, prob = (r.home_team, r.home_win_prob) if r.home_win_prob >= 0.5 else (r.away_team, 1 - r.home_win_prob)
@@ -70,9 +131,17 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
             t = totals.get(r.prediction_id)
             if t is not None:
                 line += f" (O/U {t.line:g}: {t.model_lean} {t.lean_prob:.0%})"
+        e = edges.get(r.prediction_id)
+        if e is not None:
+            mark = "🔥 " if threshold > 0 or e["edge_pp"] >= 3 else ""
+            line += f"\n  {mark}edge {e['team']} {e['edge_pp']:+.1f} pp @ {e['odds']:.2f} (EV {e['ev']:+.0%})"
         lines.append(line)
-    day = p["game_date"].iloc[0]
-    return f"NBA EDGE: {len(p)} prediction(s) for {day}", "\n".join(lines) + "\n\n_Informational only._"
+    if threshold > 0:
+        title = f"NBA EDGE: {len(p)} value pick(s) of {total} for {day}"
+        foot = f"\n\n_Edge >= {threshold:g} pp vs no-vig market. Informational only._"
+    else:
+        title, foot = f"NBA EDGE: {len(p)} prediction(s) for {day}", "\n\n_Informational only._"
+    return title, "\n".join(lines) + foot
 
 
 def results_message(db_path=None, today=None) -> tuple[str, str] | None:
@@ -86,7 +155,28 @@ def results_message(db_path=None, today=None) -> tuple[str, str] | None:
     hits = int(p["correct"].sum())
     rows = [f"{'✅' if c else '❌'} {a} {ap:.0f} @ {h} {hp:.0f}" for a, h, ap, hp, c in
             zip(p["away_team"], p["home_team"], p["actual_away_pts"], p["actual_home_pts"], p["correct"])]
-    return f"NBA EDGE: {hits}/{len(p)} correct on {day:%b %d}", "\n".join(rows)
+    body = "\n".join(rows)
+    record = running_record_line(db_path)
+    if record:
+        body += "\n\n" + record
+    return f"NBA EDGE: {hits}/{len(p)} correct on {day:%b %d}", body
+
+
+def running_record_line(db_path=None) -> str | None:
+    """All-time simulated moneyline record of the model's picks (flat 1 unit at the best decision-time price)
+    and closing-line value. None when there is nothing to report or the computation fails."""
+    try:
+        from nba_edge.markets.bankroll import run
+        s = run(db_path)["summary"]
+    except Exception:  # noqa: BLE001 - context only; never block the results message
+        return None
+    parts = []
+    if s["placed"]:
+        parts.append(f"{s['wins']}-{s['losses']}, {s['profit']:+.2f}u, ROI {s['roi_pct']:+.1f}%")
+    if s["clv_bets"]:
+        beat = round(s["beat_close_rate"] * s["clv_bets"])
+        parts.append(f"beat the close {beat}/{s['clv_bets']} (avg CLV {s['avg_clv_price_pct']:+.2f}%)")
+    return ("_Moneyline picks to date (flat stakes): " + "; ".join(parts) + "._") if parts else None
 
 
 def failure_message(job: str, codes: dict, error: str | None = None) -> tuple[str, str]:

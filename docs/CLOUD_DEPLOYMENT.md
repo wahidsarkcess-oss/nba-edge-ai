@@ -77,6 +77,12 @@ change it to `https://ntfy.sh` for the plain ntfy app). Store the topic name as 
 tonight's predictions after the daily run, yesterday's record after the daily report, and an urgent alert when a
 job fails. Anyone who knows the topic name can read the messages - keep it random.
 
+Each prediction shows its moneyline edge when odds exist: model probability minus the median no-vig market
+probability (latest pre-tipoff price per bookmaker), with the best price and EV. To receive only value picks, add
+the repository **variable** `NBA_EDGE_NTFY_MIN_EDGE_PP` (Settings → Secrets and variables → Actions → Variables; a secret with that name also works),
+e.g. `3` for picks at least 3 percentage points above the market. Unset sends every prediction. The results message
+also carries the running flat-stake moneyline record and closing-line value (see Markets → ROI & CLV).
+
 ## Totals & Spreads page
 
 Markets → Totals & Spreads compares saved predictions with game totals (ESPN / DraftKings) and point spreads
