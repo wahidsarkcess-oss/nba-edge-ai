@@ -247,3 +247,31 @@ def test_coverage_query_plan_avoids_team_only_index(tmp_path):
     assert "ix_player_games_team " not in plan + " "
     idx = read_sql("SELECT name FROM sqlite_master WHERE type='index' AND name='ix_player_games_game_team'", path=path)
     assert len(idx) == 1
+
+
+
+def test_fresh_report_completes_lineup_without_manual_statuses(player_db, fast_cfg):
+    from nba_edge.ml.lineup import expected_lineup
+    from nba_edge.ml.predict import predict_matchup
+    train_production(player_db, replace(fast_cfg, lineup_features=True))
+    tg = load_team_games(player_db)
+    date = str((pd.to_datetime(tg["game_date"]).max() + pd.Timedelta(days=2)).date())
+    p = predict_matchup(1700000001, 1700000002, date, db_path=player_db)
+    assert p["lineup"]["complete"] is False                     # no report yet: unknown stays uncertain
+    star = expected_lineup(1700000001, date, player_db).iloc[0]
+    fetch_espn_injuries(player_db, payload={"injuries": []})   # fresh report that lists nobody
+    p2 = predict_matchup(1700000001, 1700000002, date, db_path=player_db)
+    assert p2["lineup"]["complete"] is True and p2["lineup"]["unlisted_treated_as_available"] is True
+    assert "lineup information incomplete" not in p2["confidence_downgrades"]
+    record_status(star["player_name"], "questionable", player_id=int(star["player_id"]), db_path=player_db)
+    p3 = predict_matchup(1700000001, 1700000002, date, db_path=player_db)
+    assert p3["lineup"]["complete"] is False
+    assert star["player_name"] in p3["lineup"]["teams"]["home"]["uncertain_rotation_players"]
+
+    # ESPN lists a home player with no stored games: reported, but no expected minutes -> still complete
+    record_status(star["player_name"], "available", player_id=int(star["player_id"]), db_path=player_db)
+    fetch_espn_injuries(player_db, payload={"injuries": [{"displayName": "Synthetic TAA", "injuries": [
+        {"athlete": {"displayName": "Nobody We Know"}, "status": "Out"}]}]})
+    p4 = predict_matchup(1700000001, 1700000002, date, db_path=player_db)
+    assert p4["lineup"]["complete"] is True
+    assert any("Nobody We Know" in n for n in p4["lineup"]["notes"])

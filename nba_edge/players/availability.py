@@ -2,7 +2,9 @@
 
 Statuses: available, questionable, doubtful, out, unknown.
 
-* Nothing is assumed: a player with no recorded status is "unknown", never "available".
+* Nothing is assumed in storage: a player with no recorded status is "unknown", never "available". (When a
+  fresh ESPN pull exists, predictions treat a player who is not on it as not on the injury report - see
+  ``nba_edge.ml.lineup.lineup_values_from_statuses(unlisted_available=True)``.)
 * Every update is a new row (source, raw status text, source timestamp, recorded time),
   so the full history is kept. The current status is the latest row that applies to
   the requested date.
@@ -152,6 +154,21 @@ def fetch_espn_injuries(db_path: Path | None = None, timeout: int = 20, payload:
         conn.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('espn_last_pull', ?)", (fetched,))
     return {"matched": matched, "unmatched": unmatched, "skipped": skipped, "delisted": int(len(delisted)),
             "fetched_at": fetched, "feed_timestamp": payload.get("timestamp")}
+
+
+def unmatched_listed(db_path: Path | None = None) -> dict[int, list[str]]:
+    """{team_id: [names]} of players in the LATEST ESPN pull that could not be matched to a stored player."""
+    meta = read_sql("SELECT value FROM schema_meta WHERE key='espn_last_pull'", path=db_path)
+    if meta.empty:
+        return {}
+    since = (pd.Timestamp(meta["value"].iloc[0]) - pd.Timedelta(minutes=15)).isoformat()
+    r = read_sql("SELECT team_id, player_name FROM player_status WHERE source='espn' AND player_id IS NULL "
+                 "AND team_id IS NOT NULL AND recorded_at >= ? AND recorded_at <= ?",
+                 (since, meta["value"].iloc[0]), path=db_path)
+    out: dict[int, list[str]] = {}
+    for t, n in zip(r["team_id"], r["player_name"]):
+        out.setdefault(int(t), []).append(n)
+    return out
 
 
 def injury_freshness(db_path: Path | None = None, now: datetime | None = None) -> dict:
