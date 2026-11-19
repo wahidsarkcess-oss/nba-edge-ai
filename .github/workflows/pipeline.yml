@@ -45,6 +45,7 @@ jobs:
       NBA_EDGE_SCHED_INTERVALS: monitor=150,status=150  # cloud cadence (off-hours gap 2 h, cron delays)
       NBA_EDGE_NTFY_TOPIC: ${{ secrets.NBA_EDGE_NTFY_TOPIC }}  # optional phone notifications (ntfy protocol)
       NBA_EDGE_NTFY_SERVER: https://ntf-ai.app                 # NTF-AI app server (ntfy-compatible)
+      NBA_EDGE_NTFY_MIN_EDGE_PP: ${{ vars.NBA_EDGE_NTFY_MIN_EDGE_PP }}  # optional: only picks with this edge (pp)
       PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
