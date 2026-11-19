@@ -85,6 +85,12 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
             msg = notify.predictions_message(started)
             if msg:
                 notify.send(*msg)
+        if "monitor" in jobs:
+            from nba_edge.cloud import line_alerts
+            msg = line_alerts.line_move_message()
+            if msg and notify.send(*msg[:2], tags="chart_with_upwards_trend"):
+                line_alerts.mark_sent(msg[2])
+                storage.push(("db",))  # keep the sent-alert record so the next cycle does not repeat it
         if "report" in jobs:
             msg = notify.results_message()
             if msg:

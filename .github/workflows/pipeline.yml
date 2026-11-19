@@ -46,6 +46,7 @@ jobs:
       NBA_EDGE_NTFY_TOPIC: ${{ secrets.NBA_EDGE_NTFY_TOPIC }}  # optional phone notifications (ntfy protocol)
       NBA_EDGE_NTFY_SERVER: https://ntf-ai.app                 # NTF-AI app server (ntfy-compatible)
       NBA_EDGE_NTFY_MIN_EDGE_PP: ${{ vars.NBA_EDGE_NTFY_MIN_EDGE_PP || secrets.NBA_EDGE_NTFY_MIN_EDGE_PP }}  # optional: only picks with this edge (pp)
+      NBA_EDGE_NTFY_LINE_MOVE_PP: ${{ vars.NBA_EDGE_NTFY_LINE_MOVE_PP || secrets.NBA_EDGE_NTFY_LINE_MOVE_PP }}  # optional: line-move alert threshold (default 4, 0 = off)
       PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
