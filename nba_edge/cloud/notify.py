@@ -39,10 +39,13 @@ def send(title: str, message: str, priority: str = "default", tags: str = "baske
         return False
 
 
-def predictions_message(since_iso: str, db_path=None) -> tuple[str, str] | None:
-    p = read_sql("SELECT prediction_id, game_id, game_date, tipoff_utc, home_team, away_team, home_win_prob, "
-                 "pred_total, pred_margin, confidence FROM predictions WHERE created_at >= ? ORDER BY tipoff_utc",
-                 (since_iso,), path=db_path)
+def predictions_message(since_iso: str, db_path=None, game_date: str | None = None) -> tuple[str, str] | None:
+    sql = ("SELECT prediction_id, game_id, game_date, tipoff_utc, home_team, away_team, home_win_prob, "
+           "pred_total, pred_margin, confidence FROM predictions WHERE created_at >= ?")
+    params: tuple = (since_iso,)
+    if game_date:
+        sql, params = sql + " AND game_date = ?", params + (game_date,)
+    p = read_sql(sql + " ORDER BY tipoff_utc", params, path=db_path)
     if p.empty:
         return None
     totals = {}
