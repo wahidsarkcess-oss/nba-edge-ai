@@ -86,7 +86,28 @@ def results_message(db_path=None, today=None) -> tuple[str, str] | None:
     hits = int(p["correct"].sum())
     rows = [f"{'✅' if c else '❌'} {a} {ap:.0f} @ {h} {hp:.0f}" for a, h, ap, hp, c in
             zip(p["away_team"], p["home_team"], p["actual_away_pts"], p["actual_home_pts"], p["correct"])]
-    return f"NBA EDGE: {hits}/{len(p)} correct on {day:%b %d}", "\n".join(rows)
+    body = "\n".join(rows)
+    record = running_record_line(db_path)
+    if record:
+        body += "\n\n" + record
+    return f"NBA EDGE: {hits}/{len(p)} correct on {day:%b %d}", body
+
+
+def running_record_line(db_path=None) -> str | None:
+    """All-time simulated moneyline record of the model's picks (flat 1 unit at the best decision-time price)
+    and closing-line value. None when there is nothing to report or the computation fails."""
+    try:
+        from nba_edge.markets.bankroll import run
+        s = run(db_path)["summary"]
+    except Exception:  # noqa: BLE001 - context only; never block the results message
+        return None
+    parts = []
+    if s["placed"]:
+        parts.append(f"{s['wins']}-{s['losses']}, {s['profit']:+.2f}u, ROI {s['roi_pct']:+.1f}%")
+    if s["clv_bets"]:
+        beat = round(s["beat_close_rate"] * s["clv_bets"])
+        parts.append(f"beat the close {beat}/{s['clv_bets']} (avg CLV {s['avg_clv_price_pct']:+.2f}%)")
+    return ("_Moneyline picks to date (flat stakes): " + "; ".join(parts) + "._") if parts else None
 
 
 def failure_message(job: str, codes: dict, error: str | None = None) -> tuple[str, str]:
