@@ -89,6 +89,10 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
             msg = notify.results_message()
             if msg:
                 notify.send(*msg, tags="bar_chart")
+            if datetime.now(notify.ET).weekday() == 0:  # Monday: last week's summary
+                msg = notify.weekly_message()
+                if msg:
+                    notify.send(*msg, tags="calendar")
     except Exception as exc:  # notifications never fail the job
         print(f"notification failed: {type(exc).__name__}: {exc}", flush=True)
 
