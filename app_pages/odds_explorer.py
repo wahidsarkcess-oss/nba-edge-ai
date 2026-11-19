@@ -24,7 +24,9 @@ from nba_edge.db import read_sql  # noqa: E402
 fx = read_sql("SELECT game_id, game_date, away_team || ' @ ' || home_team AS game, tipoff_utc, status FROM fixtures "
               "WHERE game_id IN (SELECT DISTINCT game_id FROM market_quotes WHERE game_id IS NOT NULL) "
               "OR game_id IN (SELECT game_id FROM market_event_mappings) ORDER BY tipoff_utc DESC")
-labels = {r.game_id: f"{r.game_date} · {r.game} ({r.status})" for r in fx.itertuples()}
+has_total = set(q.loc[q["market_key"] == "total", "effective_game_id"])
+labels = {r.game_id: f"{r.game_date} · {r.game} ({r.status})" + (" · O/U" if r.game_id in has_total else "")
+          for r in fx.itertuples()}
 gid = st.selectbox("Game", list(labels), format_func=labels.get, key="ox_game")
 g = q[q["effective_game_id"] == gid]
 f = fx.set_index("game_id").loc[gid]
