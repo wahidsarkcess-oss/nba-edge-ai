@@ -93,6 +93,10 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
 .edge-stat .r { color: var(--edge-muted); font-size: 0.7rem; font-variant-numeric: tabular-nums; }
 .edge-foot { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; color: var(--edge-muted);
   font-size: 0.75rem; }
+.edge-pregame { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.6rem 0.7rem; border-radius: 12px;
+  border: 1px solid rgba(59,163,255,0.28); background: rgba(59,163,255,0.07); font-size: 0.82rem;
+  font-variant-numeric: tabular-nums; }
+.edge-pregame-k { color: #7CC0FF; font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
 .edge-score { font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 /* Home "Tonight" spotlight */

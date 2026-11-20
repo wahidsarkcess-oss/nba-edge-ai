@@ -130,6 +130,35 @@ if done_ids:
 
 latest = (tracked.sort_values("prediction_id").groupby("game_id").tail(1).set_index("game_id")
           if not tracked.empty else pd.DataFrame())
+from nba_edge.pregame import lineup_changes, load_updates  # noqa: E402
+
+_pg = load_updates()
+pregame = _pg.drop_duplicates("game_id", keep="last").set_index("game_id") if len(_pg) else pd.DataFrame()
+
+
+def _pregame_line(gid: str) -> str:
+    """The re-check made shortly before tipoff with fresh injuries (the saved pick above stays the record)."""
+    if gid not in pregame.index:
+        return ""
+    e = html.escape
+    u = pregame.loc[gid]
+    home_pick = u["orig_home_win_prob"] >= 0.5
+    team = u["home_team"] if home_pick else u["away_team"]
+    before = u["orig_home_win_prob"] if home_pick else 1 - u["orig_home_win_prob"]
+    after = u["home_win_prob"] if home_pick else 1 - u["home_win_prob"]
+    when = pd.to_datetime(u["created_at"], utc=True).tz_convert("America/New_York").strftime("%I:%M %p").lstrip("0")
+    lineup = ('<span class="edge-chip green">Lineup complete</span>' if u["lineup_complete"]
+              else '<span class="edge-chip orange">Lineup incomplete</span>')
+    ch = lineup_changes(u)
+    names = [f"{e(n)} ({e(u['home_team'] if s == 'home' else u['away_team'])})" for s in ("home", "away")
+             for n in ch["out"][s]]
+    back = [f"{e(n)} ({e(u['home_team'] if s == 'home' else u['away_team'])})" for s in ("home", "away")
+            for n in ch["back"][s]]
+    extra = (f" · now out: {', '.join(names)}" if names else "") + (f" · back: {', '.join(back)}" if back else "")
+    flip = f' <span class="edge-chip red">Pick flips</span>' if after < 0.5 else ""
+    return (f'<div class="edge-pregame"><span class="edge-pregame-k">Pregame check · {when} ET</span>'
+            f'<span>{e(team)} {before:.0%} → <b>{after:.0%}</b> ({(after - before) * 100:+.0f} pp){extra}</span>'
+            f'<span class="edge-foot">{lineup}{flip}</span></div>')
 STATUS_COLOR = {"scheduled": "blue", "live": "red", "final": "gray", "postponed": "orange", "cancelled": "orange"}
 CONF_COLOR = {"strong": "green", "moderate": "blue", "lean": "gray", "toss-up": "orange"}
 
@@ -176,6 +205,7 @@ def _card(r: dict) -> str:
         out.append(f'<div class="edge-foot"><span class="edge-chip {CONF_COLOR.get(conf, "gray")}">{e(conf)}</span>'
                    f'{lineup}{result}<span>#{int(p["prediction_id"])} · {e(str(p["model_version"]))} · 80% ranges'
                    '</span></div>')
+        out.append(_pregame_line(r["game_id"]))
     out.append("</div>")
     return "".join(out)
 
