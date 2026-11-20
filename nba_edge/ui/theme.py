@@ -100,7 +100,7 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
 
 @media (max-width: 640px) {
   [data-testid="stMainBlockContainer"], .block-container {
-    padding: 3.4rem 0.9rem 6.5rem !important;
+    padding: 3.4rem 0.9rem 10.5rem !important;
   }
   h1 { font-size: 1.65rem !important; padding-top: 0.2rem !important; }
   h2 { font-size: 1.25rem !important; }
@@ -132,17 +132,24 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
   /* buttons: comfortable touch targets */
   [data-testid="stButton"] button, [data-testid="stDownloadButton"] button { min-height: 2.75rem; }
 
-  /* bottom tab bar */
+  /* floating tab bar: raised above the bottom-right buttons Streamlit Community Cloud draws over the page
+     ("Manage app" for the owner, the creator badge for everyone), which the app cannot move or hide */
   .st-key-edge_mobile_nav {
-    display: flex !important; position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 999990;
+    display: flex !important; position: fixed !important; left: 0.6rem; right: 0.6rem;
+    width: auto !important; max-width: none !important; box-sizing: border-box;
+    bottom: calc(4.4rem + env(safe-area-inset-bottom)); z-index: 999990;
     flex-direction: row !important; justify-content: space-around; align-items: stretch; gap: 0 !important;
-    padding: 0.35rem 0.25rem calc(0.35rem + env(safe-area-inset-bottom)) !important;
-    background: rgba(10,14,20,0.88); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-    border-top: 1px solid var(--edge-line); box-shadow: 0 -8px 24px rgba(0,0,0,0.35);
+    padding: 0.3rem 0.25rem !important; border-radius: 20px;
+    background: rgba(14,20,28,0.97); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--edge-line); box-shadow: 0 10px 30px rgba(0,0,0,0.5);
   }
   .st-key-edge_mobile_nav > div { flex: 1 1 0 !important; width: auto !important; min-width: 0 !important; }
-  .st-key-edge_mobile_nav [data-testid="stPageLink"] { width: 100%; }
+  .st-key-edge_mobile_nav [class*="st-key-edge_tab_"] { flex: 1 1 0 !important; width: auto !important;
+    min-width: 0 !important; align-items: stretch !important; gap: 0 !important; }
+  .st-key-edge_mobile_nav [class*="st-key-edge_tab_"] [data-testid="stElementContainer"],
+  .st-key-edge_mobile_nav [data-testid="stPageLink"] { width: 100% !important; }
   .st-key-edge_mobile_nav a {
+    width: 100% !important; box-sizing: border-box;
     display: flex !important; flex-direction: column !important; align-items: center !important; gap: 0.1rem;
     padding: 0.3rem 0 !important; border-radius: 12px; background: transparent !important;
   }
