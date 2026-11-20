@@ -107,12 +107,13 @@ with st.sidebar:
     st.caption("All statistics come from data you import. Model probabilities are estimates evaluated on held-out "
                "seasons, not guarantees.")
 
-from nba_edge.ui import fresh, spotlight, theme
+from nba_edge.ui import cards, fresh, spotlight, theme
 
 # Streamlit Cloud pulls new commits without restarting the Python process, so modules that were already
 # imported keep their old code. Reload the presentation modules whenever their file changed on disk.
 theme = fresh.reloaded(theme)
 fresh.reloaded(spotlight)
+fresh.reloaded(cards)
 theme.apply(page)
 st.title(page.title, icon=page.icon)
 page.run()

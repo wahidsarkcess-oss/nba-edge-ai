@@ -113,6 +113,18 @@ st.subheader("Games")
 table = bets.merge(sim[["prediction_id", "stake", "profit", "bankroll"]], on="prediction_id", how="left") \
     if len(sim) else bets.assign(stake=None, profit=None, bankroll=None)
 table = table.assign(result=table["won"].map({1: "Won", 0: "Lost"}).fillna("Pending"))
+if st.segmented_control("View", ["Cards", "Table"], default="Cards", key="roi_layout") != "Table":
+    from nba_edge.ui import cards
+
+    n = st.session_state.setdefault("roi_cards", 24)
+    ordered = table.sort_values(["game_date", "tipoff_utc"], ascending=False)
+    st.markdown(cards.cards_html(ordered.head(n), cards.bet_card), unsafe_allow_html=True)
+    if len(ordered) > n:
+        st.button(f"Show more ({len(ordered) - n} left)", icon=":material/expand_more:", key="roi_more",
+                  width="stretch", on_click=lambda: st.session_state.update(roi_cards=n + 24))
+    st.download_button("Download CSV", table.to_csv(index=False).encode(), "roi_clv.csv", "text/csv",
+                       icon=":material/download:", key="roi_csv_cards")
+    st.stop()
 st.dataframe(
     table.sort_values(["game_date", "tipoff_utc"], ascending=False)[
         ["game_date", "matchup", "team", "bookmaker", "model_prob", "decision_no_vig", "decision_odds", "ev",

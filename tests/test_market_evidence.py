@@ -345,7 +345,7 @@ def test_dashboard_metrics_match_database(edb):
     assert m["Decision-time odds"] == "1" and m["Closing odds"] == "1"
     assert m["Eligible comparisons"] == "1" and m["Remaining to target"] == "199"
     assert m["Excl. no decision odds"] == "1"
-    assert any("1 of 200" in str(p.proto.text) for p in at.get("progress"))
+    assert any('1<span class="edge-of"> / 200' in str(m.value) for m in at.markdown)  # evidence hero
     tbl = next(d.value for d in at.dataframe if "evidence_status" in getattr(d.value, "columns", []) and "exclusion_reason" in d.value.columns)
     assert set(tbl["evidence_status"]) == {E.STATUS_ELIGIBLE, E.STATUS_EXCLUDED}
     assert not any(b.label.lower().startswith(("bet", "place", "stake")) for b in at.button)

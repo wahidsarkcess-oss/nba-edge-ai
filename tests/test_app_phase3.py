@@ -150,6 +150,10 @@ def test_tracker_and_settle(trained):
     from nba_edge.tracker import record_prediction
     record_prediction(predict_matchup(1700000001, 1700000002, "2030-01-01"), source="manual")
     at = _page("prediction_tracker")
+    cards = [m.value for m in at.markdown if 'class="edge-card"' in str(m.value)]
+    assert len(cards) == 1 and cards[0].count('class="edge-card"') == 1 and "Pending" in cards[0]  # default view
+    at.session_state["tr_layout"] = "Table"
+    at.run()
     assert len(at.dataframe) == 1
     at.button(key="btn_settle").click().run()
     assert "No newly finished games" in _alerts(at)

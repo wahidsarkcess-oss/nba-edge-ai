@@ -160,6 +160,25 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
 .edge-empty { color: var(--edge-muted); font-size: 0.85rem; position: relative; z-index: 1; }
 @media (prefers-reduced-motion: reduce) { .edge-ring { animation: none; } .edge-hero::after { animation: none; } }
 
+/* card lists (Tracker, ROI & CLV) and the Market Evidence hero */
+.edge-cards { display: flex; flex-direction: column; gap: 0.6rem; }
+@media (min-width: 900px) { .edge-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); } }
+.edge-card { display: flex; flex-direction: column; gap: 0.6rem; padding: 0.85rem 0.9rem; border-radius: 16px;
+  border: 1px solid var(--edge-line); background: linear-gradient(160deg, var(--edge-surface) 0%, var(--edge-surface-2) 100%);
+  box-shadow: 0 6px 18px rgba(0,0,0,0.25); }
+.edge-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem; }
+.edge-card-foot { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;
+  font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+.edge-odds { color: var(--edge-muted); font-weight: 600; font-size: 0.9rem; }
+.edge-hero-compact { padding: 1rem; }
+.edge-of { color: var(--edge-muted); font-size: 1rem; font-weight: 600; }
+.edge-vs-wrap { position: relative; z-index: 1; margin-top: 0.9rem; display: flex; flex-direction: column; gap: 0.3rem; }
+.edge-vs { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 0.5rem; font-variant-numeric: tabular-nums;
+  font-weight: 700; font-size: 0.92rem; }
+.edge-vs .k { color: var(--edge-muted); font-weight: 600; font-size: 0.78rem; }
+.edge-vs-h span { color: var(--edge-muted); font-size: 0.7rem; text-transform: uppercase; letter-spacing: .06em; }
+.edge-vs .win { color: #6FE3BF; }
+
 /* bottom tab bar: hidden on wide screens */
 .st-key-edge_mobile_nav { display: none !important; }
 
