@@ -94,8 +94,9 @@ with st.container(horizontal=True, gap="small"):
 
 # ---------------------------------------------------------------- progress tracker
 st.subheader("Evidence progress", divider="gray")
-st.progress(min(s["eligible_comparisons"], s["target"]) / s["target"] if s["target"] else 0.0,
-            text=f"{s['eligible_comparisons']} of {s['target']} eligible comparisons ({s['pct_complete']}%)")
+from nba_edge.ui import cards as _cards  # noqa: E402
+
+st.markdown(_cards.evidence_hero(s, E.performance(ev)), unsafe_allow_html=True)
 with st.container(horizontal=True, gap="small"):
     st.metric("Collected", s["eligible_comparisons"], border=True)
     st.metric("Target", s["target"], border=True)

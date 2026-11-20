@@ -56,3 +56,39 @@ def test_spotlight_empty_and_escaping(edb):
         "margin": None, "confidence": "", "lineup_complete": True, "edge_pp": None, "odds": None,
         "spotlight": "Most confident"}]}
     assert "<b>X</b>" not in spotlight.html_for(d) and "&lt;b&gt;X&lt;/b&gt;" in spotlight.html_for(d)
+
+
+def test_prediction_and_bet_cards():
+    from nba_edge.ui import cards
+    base = {"prediction_id": 7, "game_date": "2026-11-20", "away_team": "CHA", "home_team": "ATL",
+            "home_win_prob": 0.69, "pred_away_pts": 108.2, "pred_home_pts": 113.4, "uncertainty": "lean",
+            "model_version": "v1", "actual_home_pts": None, "actual_away_pts": None, "settled_at": None,
+            "correct": None}
+    pend = cards.prediction_card(base)
+    assert "Pending" in pend and "pick <b>ATL</b>" in pend and "Pred 108–113" in pend and "lean" in pend
+    won = cards.prediction_card(base | {"actual_home_pts": 120, "actual_away_pts": 101, "settled_at": "x", "correct": 1})
+    assert "Won" in won and "Final <b>101–120</b>" in won
+    bet = {"team": "ATL", "decision_odds": 1.55, "game_date": "2026-11-20", "matchup": "CHA @ ATL",
+           "bookmaker": "<Book>", "model_prob": 0.69, "decision_no_vig": 0.62, "ev": 0.07, "won": 0,
+           "profit": -1.0, "clv_price_pct": 2.5, "closing_odds": 1.51}
+    b = cards.bet_card(bet)
+    assert "Lost -1.00u" in b and "CLV +2.5%" in b and "edge-chip green" in b and "&lt;Book&gt;" in b
+    assert "Pending" in cards.bet_card(bet | {"won": None, "clv_price_pct": None, "closing_odds": None})
+    assert cards.cards_html([base, base], cards.prediction_card).count('class="edge-card"') == 2
+
+
+def test_evidence_hero():
+    from nba_edge.ui import cards
+    s = {"target": 200, "eligible_comparisons": 12, "remaining": 188}
+    h = cards.evidence_hero(s)
+    assert '12<span class="edge-of"> / 200' in h and "188 to go" in h and "--p:6.0" in h
+    perf = {"n": 12, "sufficient": False, "model": {"log_loss": 0.61, "brier": 0.21, "accuracy": 0.67},
+            "bookmaker": {"log_loss": 0.63, "brier": 0.22, "accuracy": 0.58}}
+    h = cards.evidence_hero(s, perf)
+    assert "Same 12 games" in h and "anecdotal until 200" in h and h.count('class="win"') == 3
+
+
+def test_evidence_hero_tie_has_no_winner():
+    from nba_edge.ui import cards
+    perf = {"n": 5, "sufficient": False, "model": {"accuracy": 0.6712}, "bookmaker": {"accuracy": 0.6698}}
+    assert 'class="win"' not in cards.evidence_hero({"target": 200, "eligible_comparisons": 5, "remaining": 195}, perf)
