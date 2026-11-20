@@ -95,6 +95,67 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
   font-size: 0.75rem; }
 .edge-score { font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 
+/* Home "Tonight" spotlight */
+@property --edge-fill { syntax: '\\3C number\\3E'; inherits: false; initial-value: 0; }  /* CSS-escaped angle brackets: the HTML sanitizer drops style blocks that contain tag-like text */
+@keyframes edge-fill { from { --edge-fill: 0; } to { --edge-fill: var(--p); } }
+@keyframes edge-glow { 0%, 100% { opacity: .55; } 50% { opacity: .9; } }
+.edge-hero { position: relative; overflow: hidden; border-radius: 22px; padding: 1.1rem 1.1rem 1rem;
+  border: 1px solid #2A3444; margin-bottom: 0.4rem;
+  background: radial-gradient(120% 90% at 100% 0%, rgba(255,122,26,0.22) 0%, rgba(255,122,26,0) 55%),
+              radial-gradient(90% 80% at 0% 100%, rgba(59,163,255,0.14) 0%, rgba(59,163,255,0) 60%),
+              linear-gradient(160deg, #141C28 0%, #0C1118 100%);
+  box-shadow: 0 20px 50px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.05); }
+.edge-hero::after { content: ""; position: absolute; inset: auto -40% -60% auto; width: 70%; height: 90%;
+  background: radial-gradient(closest-side, rgba(255,122,26,0.18), transparent); animation: edge-glow 6s ease-in-out infinite;
+  pointer-events: none; }
+.edge-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; }
+.edge-kicker { color: var(--edge-accent-2); font-size: 0.72rem; font-weight: 700; letter-spacing: 0.12em;
+  text-transform: uppercase; }
+.edge-hero-title { font-size: 1.55rem; font-weight: 800; letter-spacing: -0.03em; line-height: 1.15;
+  background: linear-gradient(90deg, #FFFFFF 0%, #FFD2AE 100%); -webkit-background-clip: text; background-clip: text;
+  color: transparent; }
+.edge-rec { text-align: right; }
+.edge-rec-v { font-size: 1.35rem; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.edge-rec-k { color: var(--edge-muted); font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.edge-form { display: flex; align-items: center; gap: 0.3rem; margin: 0.6rem 0 0.9rem; color: var(--edge-muted);
+  font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.edge-form span { margin-right: 0.3rem; }
+.edge-form i { width: 0.62rem; height: 0.62rem; border-radius: 50%; display: inline-block; }
+.edge-form i.w { background: #2ED3A0; box-shadow: 0 0 8px rgba(46,211,160,0.55); }
+.edge-form i.l { background: #3A4658; }
+.edge-spot { position: relative; z-index: 1; border-radius: 18px; padding: 0.9rem; border: 1px solid rgba(255,122,26,0.28);
+  background: linear-gradient(160deg, rgba(255,122,26,0.10) 0%, rgba(18,25,35,0.6) 60%); }
+.edge-spot-tag { display: inline-block; font-size: 0.66rem; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase;
+  color: #0A0E14; background: linear-gradient(90deg, var(--edge-accent), var(--edge-accent-2)); border-radius: 999px;
+  padding: 0.18rem 0.6rem; margin-bottom: 0.7rem; }
+.edge-spot-body { display: flex; align-items: center; gap: 1rem; }
+.edge-spot-text { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+.edge-spot-pick { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.03em; line-height: 1; }
+.edge-spot-vs { color: var(--edge-muted); font-weight: 600; font-size: 0.9rem; }
+.edge-ring { --s: 112px; width: var(--s); height: var(--s); flex: 0 0 var(--s); border-radius: 50%; position: relative;
+  background: conic-gradient(var(--edge-accent) 0%, var(--edge-accent-2) calc(var(--edge-fill) * 1%), #222C3A 0);
+  animation: edge-fill 1.4s cubic-bezier(.2,.8,.2,1) forwards; --edge-fill: var(--p);
+  box-shadow: 0 0 24px rgba(255,122,26,0.25); }
+.edge-ring-in { position: absolute; inset: 9%; border-radius: 50%; background: #0E141C; display: flex;
+  flex-direction: column; align-items: center; justify-content: center; }
+.edge-ring-in b { font-size: calc(var(--s) * 0.24); font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -0.03em;
+  line-height: 1; }
+.edge-ring-in span { font-size: calc(var(--s) * 0.085); color: var(--edge-muted); font-weight: 600; text-transform: uppercase;
+  letter-spacing: .05em; margin-top: 0.15rem; }
+.edge-rail-k { color: var(--edge-muted); font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em;
+  margin: 0.9rem 0 0.45rem; }
+.edge-rail { display: flex; gap: 0.6rem; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 0.3rem;
+  -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.edge-rail::-webkit-scrollbar { display: none; }
+.edge-mini { flex: 0 0 auto; min-width: 11.5rem; scroll-snap-align: start; display: flex; align-items: center; gap: 0.6rem;
+  border-radius: 14px; padding: 0.55rem 0.7rem 0.55rem 0.55rem; border: 1px solid var(--edge-line);
+  background: rgba(255,255,255,0.03); }
+.edge-mini .edge-ring-in span { display: none; }
+.edge-mini-pick { font-weight: 800; font-size: 1.05rem; letter-spacing: -0.02em; }
+.edge-mini .edge-chip { margin-top: 0.25rem; }
+.edge-empty { color: var(--edge-muted); font-size: 0.85rem; position: relative; z-index: 1; }
+@media (prefers-reduced-motion: reduce) { .edge-ring { animation: none; } .edge-hero::after { animation: none; } }
+
 /* bottom tab bar: hidden on wide screens */
 .st-key-edge_mobile_nav { display: none !important; }
 
@@ -173,4 +234,4 @@ def apply(current_page=None) -> None:
             slug = path.rsplit("/", 1)[-1].removesuffix(".py")
             active = current == slug or (current == "" and i == 0)
             with st.container(key="edge_tab_active" if active else f"edge_tab_{i}"):
-                st.page_link(path, label=label, icon=icon)
+                st.page_link(path, label=label, icon=icon, help="")  # no page tooltip on tap

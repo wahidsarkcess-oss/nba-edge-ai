@@ -16,8 +16,9 @@ if s["team_rows"] == 0:
     st.page_link("app_pages/data_center.py", label="Open Data Center", icon=":material/arrow_forward:")
     st.stop()
 
-from nba_edge.ui import daily_panel  # noqa: E402
+from nba_edge.ui import daily_panel, spotlight  # noqa: E402
 
+spotlight.render()
 daily_panel.render()
 st.subheader("League overview", divider="gray")
 

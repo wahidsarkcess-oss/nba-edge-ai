@@ -1,0 +1,153 @@
+"""'Tonight' spotlight for the Home page: record and recent form, the strongest upcoming pick with a probability
+ring and its edge over the market, and a swipeable row of the other picks of that game day.
+
+Read-only. Uses the earliest saved prediction of each game (the scored record), the latest complete pre-tipoff
+moneyline per bookmaker for the edge (same rule as the phone notification), and US Eastern game dates.
+"""
+
+from __future__ import annotations
+
+import html
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import streamlit as st
+
+from nba_edge.db import read_sql
+
+ET = ZoneInfo("America/New_York")
+CONF_COLOR = {"strong": "green", "moderate": "blue", "lean": "gray", "toss-up": "orange"}
+
+
+def _ts(x):
+    t = pd.Timestamp(x)
+    return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+
+
+def build(db_path=None, now=None) -> dict:
+    """Everything the spotlight shows, as plain data (tested without Streamlit)."""
+    now = _ts(now or datetime.now(UTC))
+    p = read_sql("""SELECT p.prediction_id, p.game_id, p.created_at, p.game_date, p.home_team, p.away_team,
+                           p.home_win_prob, p.pred_total, p.pred_margin, p.uncertainty, p.lineup_complete,
+                           p.correct, p.settled_at, COALESCE(f.tipoff_utc, p.tipoff_utc) AS tip, f.status
+                    FROM predictions p LEFT JOIN fixtures f ON f.game_id = p.game_id
+                    WHERE p.game_id IS NOT NULL ORDER BY p.created_at, p.prediction_id""", path=db_path)
+    out = {"record": None, "form": [], "day": None, "picks": []}
+    if p.empty:
+        return out
+    p = p.drop_duplicates("game_id")  # earliest prediction per game = the scored record
+    p["tip_ts"] = p["tip"].map(lambda x: _ts(x) if x else pd.NaT)
+
+    settled = p[p["settled_at"].notna() & p["correct"].notna()].sort_values("tip_ts")
+    if len(settled):
+        wins = int(settled["correct"].sum())
+        out["record"] = {"wins": wins, "losses": int(len(settled) - wins), "rate": wins / len(settled)}
+        out["form"] = [int(c) for c in settled["correct"].tail(10)]
+
+    up = p[(p["tip_ts"] > now) & (p["status"].fillna("scheduled") == "scheduled")].copy()
+    if up.empty:
+        return out
+    up["et_date"] = up["tip_ts"].map(lambda t: t.tz_convert(ET).date())
+    day = up["et_date"].min()
+    up = up[up["et_date"] == day]
+    out["day"] = day
+    try:
+        from nba_edge.cloud.notify import moneyline_edges
+        edges = moneyline_edges(up, db_path)
+    except Exception:  # noqa: BLE001 - odds are optional context
+        edges = {}
+    picks = []
+    for r in up.itertuples():
+        home = r.home_win_prob >= 0.5
+        e = edges.get(r.prediction_id)
+        picks.append({
+            "prediction_id": int(r.prediction_id), "away": r.away_team, "home": r.home_team,
+            "pick": r.home_team if home else r.away_team, "opp": r.away_team if home else r.home_team,
+            "pick_home": bool(home), "prob": float(r.home_win_prob if home else 1 - r.home_win_prob),
+            "tip_et": r.tip_ts.tz_convert(ET).strftime("%I:%M %p").lstrip("0"),
+            "total": None if pd.isna(r.pred_total) else float(r.pred_total),
+            "margin": None if pd.isna(r.pred_margin) else float(r.pred_margin),
+            "confidence": r.uncertainty or "", "lineup_complete": bool(r.lineup_complete),
+            # edge only when it is on the model's own pick
+            "edge_pp": e["edge_pp"] if e and e["team"] == (r.home_team if home else r.away_team) else None,
+            "odds": e["odds"] if e and e["team"] == (r.home_team if home else r.away_team) else None,
+            "tip_ts": r.tip_ts,
+        })
+    # spotlight: largest positive edge, else the most confident pick
+    with_edge = [x for x in picks if x["edge_pp"] is not None and x["edge_pp"] > 0]
+    top = max(with_edge, key=lambda x: x["edge_pp"]) if with_edge else max(picks, key=lambda x: x["prob"])
+    top["spotlight"] = "Top edge" if with_edge else "Most confident"
+    rest = sorted((x for x in picks if x is not top), key=lambda x: (x["tip_ts"], -x["prob"]))
+    out["picks"] = [top, *rest]
+    return out
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached(db: str, minute: str) -> dict:
+    from nba_edge.ui.data import _p
+    return build(_p(db))
+
+
+def _ring(prob: float, size: int = 112) -> str:
+    return (f'<div class="edge-ring" style="--p:{prob * 100:.1f};--s:{size}px">'
+            f'<div class="edge-ring-in"><b>{prob:.0%}</b><span>win prob.</span></div></div>')
+
+
+def html_for(d: dict) -> str:
+    e = html.escape
+    parts = ['<div class="edge-hero">']
+    day = d["day"].strftime("%a %b %-d") if d["day"] else datetime.now(ET).strftime("%a %b %-d")
+    rec = d["record"]
+    head = f'<div class="edge-hero-top"><div><div class="edge-kicker">Tonight · {e(day)}</div>'
+    head += '<div class="edge-hero-title">NBA Edge</div></div>'
+    if rec:
+        head += (f'<div class="edge-rec"><div class="edge-rec-v">{rec["wins"]}-{rec["losses"]}</div>'
+                 f'<div class="edge-rec-k">{rec["rate"]:.0%} record</div></div>')
+    head += "</div>"
+    parts.append(head)
+    if d["form"]:
+        dots = "".join(f'<i class="{"w" if c else "l"}"></i>' for c in d["form"])
+        parts.append(f'<div class="edge-form"><span>Last {len(d["form"])}</span>{dots}</div>')
+    picks = d["picks"]
+    if not picks:
+        parts.append('<div class="edge-empty">No upcoming games with a saved prediction yet. The daily run '
+                     'predicts the next slate each afternoon.</div></div>')
+        return "".join(parts)
+    t = picks[0]
+    chips = []
+    if t["edge_pp"] is not None and t["edge_pp"] > 0:
+        chips.append(f'<span class="edge-chip green">Edge +{t["edge_pp"]:.1f} pp @ {t["odds"]:.2f}</span>')
+    if t["confidence"]:
+        chips.append(f'<span class="edge-chip {CONF_COLOR.get(t["confidence"], "gray")}">{e(t["confidence"])}</span>')
+    if not t["lineup_complete"]:
+        chips.append('<span class="edge-chip orange">Lineup incomplete</span>')
+    meta = [f'{t["tip_et"]} ET']
+    if t["margin"] is not None:
+        meta.append(f'margin {abs(t["margin"]):.1f}')
+    if t["total"] is not None:
+        meta.append(f'total {t["total"]:.0f}')
+    parts.append(
+        f'<div class="edge-spot"><div class="edge-spot-tag">{e(t["spotlight"])}</div><div class="edge-spot-body">'
+        f'{_ring(t["prob"])}<div class="edge-spot-text"><div class="edge-spot-pick">{e(t["pick"])}</div>'
+        f'<div class="edge-spot-vs">{"vs" if t["pick_home"] else "@"} {e(t["opp"])}</div>'
+        f'<div class="edge-meta">{" · ".join(meta)}</div><div class="edge-foot">{"".join(chips)}</div>'
+        '</div></div></div>')
+    if len(picks) > 1:
+        cards = []
+        for x in picks[1:]:
+            edge = (f'<span class="edge-chip green">+{x["edge_pp"]:.1f} pp</span>'
+                    if x["edge_pp"] is not None and x["edge_pp"] > 0 else "")
+            cards.append(
+                f'<div class="edge-mini">{_ring(x["prob"], 58)}<div><div class="edge-mini-pick">{e(x["pick"])}</div>'
+                f'<div class="edge-meta">{"vs" if x["pick_home"] else "@"} {e(x["opp"])} · {x["tip_et"]}</div>'
+                f'{edge}</div></div>')
+        parts.append(f'<div class="edge-rail-k">More picks · swipe</div><div class="edge-rail">{"".join(cards)}</div>')
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def render() -> None:
+    from nba_edge.ui.data import db_key
+    d = _cached(db_key(), datetime.now(UTC).strftime("%Y-%m-%dT%H:%M")[:15])  # refresh at least every 10 min
+    st.markdown(html_for(d), unsafe_allow_html=True)
