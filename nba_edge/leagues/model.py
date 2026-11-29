@@ -24,11 +24,13 @@ from scipy.stats import norm
 
 @dataclass(frozen=True)
 class Params:
-    half_life: float = 45.0      # days
-    prior_weight: float = 0.35   # multiplier for games from earlier seasons
-    alpha: float = 4.0           # ridge penalty on O and D
-    sigma: float = 11.0          # margin standard deviation for win probability
-    total_sigma: float = 17.0
+    """Defaults tuned for college basketball on the 2025-26 season (walk-forward log loss; grid over half life
+    30-10000 d, prior weight 0.1-0.7, alpha 0.25-10, sigma 9-18) and then tested once on 2026-27 games."""
+    half_life: float = 10000.0   # days; tuning preferred no decay within a season
+    prior_weight: float = 0.2    # multiplier for games from earlier seasons
+    alpha: float = 0.25          # ridge penalty on O and D
+    sigma: float = 12.0          # margin standard deviation for win probability
+    total_sigma: float = 17.5
 
 
 @dataclass
