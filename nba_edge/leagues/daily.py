@@ -67,7 +67,30 @@ def ensure_history(league: str, db_path: Path | None = None, now: datetime | Non
 
 def refresh(league: str, db_path: Path | None = None, now: datetime | None = None, fetch=espn.fetch_range) -> int:
     today = _et_today(now or datetime.now(UTC))
-    return store.upsert_games(fetch(league, today - timedelta(days=1), today + timedelta(days=1)), db_path)
+    rows = fetch(league, today - timedelta(days=1), today + timedelta(days=1))
+    if LEAGUES[league].get("model") == "hockey":
+        store.upsert_probables(league, rows, db_path)
+    return store.upsert_games(rows, db_path)
+
+
+SUMMARIES_PER_RUN = 400
+
+
+def fetch_stats(league: str, db_path: Path | None = None, limit: int = SUMMARIES_PER_RUN,
+                summary=espn.fetch_summary) -> int:
+    """Game summaries (shots, goalies) for finished hockey games that lack them, oldest first, at most
+    ``limit`` per run so a first-time backfill spreads over several pipeline runs."""
+    if LEAGUES[league].get("model") != "hockey":
+        return 0
+    rows = []
+    for gid in store.missing_stats(league, db_path, limit):
+        try:
+            r = espn.parse_hockey_summary(gid, summary(league, gid))
+        except Exception:  # noqa: BLE001 - one bad summary never stops the rest
+            continue
+        if r:
+            rows.append(r)
+    return store.upsert_stats(league, rows, db_path)
 
 
 def predict(league: str, db_path: Path | None = None, now: datetime | None = None,
@@ -88,19 +111,35 @@ def predict(league: str, db_path: Path | None = None, now: datetime | None = Non
     if todo.empty:
         return 0
     stamp = now.isoformat(timespec="seconds")
+    hockey_league = LEAGUES[league].get("model") == "hockey"
+    if hockey_league:
+        from nba_edge.leagues import hockey
+        hg = hockey.prepare(store.load_games(league, db_path), store.load_stats(league, db_path))
+        probables = read_sql("SELECT * FROM league_probables WHERE league = ?", (league,),
+                             path=db_path).set_index("game_id")
     rows = []
     for day, day_games in todo.groupby("date"):
-        f = model.fit(games, day, int(day_games["season"].iloc[0]), params)
+        season = int(day_games["season"].iloc[0])
+        f = hockey.fit(hg, day, season, hockey.HockeyParams()) if hockey_league else model.fit(games, day, season,
+                                                                                              params)
         if f is None:
             continue
         for r in day_games.to_dict(orient="records"):
-            pr = f.predict(r["home_id"], r["away_id"], int(r["neutral"]), params)
+            if hockey_league:
+                pb = probables.loc[r["game_id"]] if r["game_id"] in probables.index else {}
+                hgid = (pb.get("home_goalie_id") if len(pb) else None) or hockey.usual_goalie(hg, r["home_id"], day)
+                agid = (pb.get("away_goalie_id") if len(pb) else None) or hockey.usual_goalie(hg, r["away_id"], day)
+                pr = f.predict(r["home_id"], r["away_id"], int(r["neutral"]), hgid, agid)
+                f_n = f.goals.n_games
+            else:
+                pr = f.predict(r["home_id"], r["away_id"], int(r["neutral"]), params)
+                f_n = f.n_games
             rows.append({**{k: r.get(k) for k in PRED_COLS if k in r}, "league": league, "created_at": stamp,
                          "model_version": version, "home_win_prob": pr["home_win_prob"],
                          "pred_home_pts": pr["pred_home_pts"], "pred_away_pts": pr["pred_away_pts"],
                          "pred_margin": pr["pred_margin"], "pred_total": pr["pred_total"],
-                         "home_games": int(f.n_games.get(r["home_id"], 0)),
-                         "away_games": int(f.n_games.get(r["away_id"], 0))})
+                         "home_games": int(f_n.get(r["home_id"], 0)),
+                         "away_games": int(f_n.get(r["away_id"], 0))})
     if not rows:
         return 0
     with get_connection(db_path) as conn:
@@ -137,6 +176,7 @@ def cycle(league: str, db_path: Path | None = None, now: datetime | None = None,
     """One pipeline pass for a league. Returns counts per step."""
     out = {"backfilled": ensure_history(league, db_path, now, fetch)}
     out["refreshed"] = refresh(league, db_path, now, fetch)
+    out["stats"] = fetch_stats(league, db_path)
     out["settled"] = settle(league, db_path, now)
     out["predicted"] = predict(league, db_path, now)
     return out

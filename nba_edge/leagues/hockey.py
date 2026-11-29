@@ -23,10 +23,12 @@ from nba_edge.leagues import model
 
 @dataclass(frozen=True)
 class HockeyParams:
-    w_shots: float = 0.5
-    goalie_k: float = 1000.0
+    """Tuned on 2025-26 (walk-forward log loss 0.683 vs 0.686 for the goals-only model; grid w 0-1, k 500/2000,
+    alpha 10/30), tested once on 2026-27: log loss 0.669, 60.4% of winners (419 games)."""
+    w_shots: float = 1.0
+    goalie_k: float = 2000.0
     rating: model.Params = field(default_factory=lambda: model.Params(
-        half_life=10000, prior_weight=0.5, alpha=30.0, dist="poisson", ot_home=0.5))
+        half_life=10000, prior_weight=0.5, alpha=10.0, dist="poisson", ot_home=0.5))
 
 
 def prepare(games: pd.DataFrame, stats: pd.DataFrame) -> pd.DataFrame:
@@ -60,6 +62,7 @@ class HockeyFit:
     sv: dict
     lg_sv: float
     p: HockeyParams
+    scale: float = 1.0       # league goals / league shots-path goals (adds empty-net goals back)
 
     def predict(self, home: str, away: str, neutral: int, home_goalie: str | None, away_goalie: str | None) -> dict:
         rp = self.p.rating
@@ -69,8 +72,8 @@ class HockeyFit:
             sp = self.shots.predict(home, away, neutral, rp)
             sv_away = self.sv.get(away_goalie, self.lg_sv)
             sv_home = self.sv.get(home_goalie, self.lg_sv)
-            xh = self.p.w_shots * sp["pred_home_pts"] * (1 - sv_away) + (1 - self.p.w_shots) * gh
-            xa = self.p.w_shots * sp["pred_away_pts"] * (1 - sv_home) + (1 - self.p.w_shots) * ga
+            xh = self.p.w_shots * sp["pred_home_pts"] * (1 - sv_away) * self.scale + (1 - self.p.w_shots) * gh
+            xa = self.p.w_shots * sp["pred_away_pts"] * (1 - sv_home) * self.scale + (1 - self.p.w_shots) * ga
         else:
             xh, xa = gh, ga
         return {"pred_home_pts": xh, "pred_away_pts": xa, "pred_margin": xh - xa, "pred_total": xh + xa,
@@ -83,7 +86,13 @@ def fit(g: pd.DataFrame, as_of: pd.Timestamp, season: int, p: HockeyParams) -> H
         return None
     shots = model.fit(g, as_of, season, p.rating, cols=("home_shots", "away_shots"))
     sv, lg = goalie_table(g, as_of, p.goalie_k)
-    return HockeyFit(shots=shots, goals=goals, sv=sv, lg_sv=lg, p=p)
+    past = g[(g["status"] == "final") & (g["date"] < as_of)].dropna(subset=["home_shots", "away_shots"])
+    scale = 1.0
+    if len(past):
+        actual = (past["home_goals"] + past["away_goals"]).mean()
+        from_shots = (past["home_shots"] + past["away_shots"]).mean() * (1 - lg)
+        scale = float(actual / from_shots) if from_shots > 0 else 1.0
+    return HockeyFit(shots=shots, goals=goals, sv=sv, lg_sv=lg, p=p, scale=scale)
 
 
 def backtest(g: pd.DataFrame, seasons: list[int], p: HockeyParams) -> pd.DataFrame:
@@ -106,3 +115,12 @@ def log_loss(bt: pd.DataFrame) -> float:
     y = (bt["home_score"] > bt["away_score"]).to_numpy(int)
     q = np.clip(bt["home_win_prob"].to_numpy(float), 1e-6, 1 - 1e-6)
     return float(-(y * np.log(q) + (1 - y) * np.log(1 - q)).mean())
+
+
+def usual_goalie(g: pd.DataFrame, team: str, as_of: pd.Timestamp, last: int = 10) -> str | None:
+    """The team's most frequent starter over its last ``last`` games before ``as_of`` (fallback when no
+    probable starter is posted)."""
+    past = g[(g["date"] < as_of) & ((g["home_id"] == team) | (g["away_id"] == team))].tail(last)
+    ids = pd.concat([past.loc[past["home_id"] == team, "home_goalie_id"],
+                     past.loc[past["away_id"] == team, "away_goalie_id"]]).dropna()
+    return None if ids.empty else str(ids.value_counts().index[0])

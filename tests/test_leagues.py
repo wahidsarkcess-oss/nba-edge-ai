@@ -163,7 +163,7 @@ def test_cycle_backfills_when_empty_and_enabled_leagues(db_path, monkeypatch):
     out = daily.cycle("ncaab", db_path, NOW, fetch=fake_fetch)
     assert calls[0] == (date(2024, 11, 1), date(2025, 12, 13))   # previous + current season
     assert calls[1] == (date(2025, 12, 12), date(2025, 12, 14))  # refresh yesterday..tomorrow (ET)
-    assert out == {"backfilled": 0, "refreshed": 0, "settled": 0, "predicted": 0}
+    assert out == {"backfilled": 0, "refreshed": 0, "stats": 0, "settled": 0, "predicted": 0}
     _history(db_path)
     calls.clear()
     daily.cycle("ncaab", db_path, NOW, fetch=fake_fetch)
@@ -225,3 +225,86 @@ def test_poisson_win_prob_for_hockey():
     from scipy.stats import skellam
     assert 0.15 < skellam.pmf(0, 3.0, 3.0) < 0.3
     assert model.params_for("nope") == model.Params() and model.params_for("ncaab").dist == "normal"
+
+
+
+# ---------------------------------------------------------------- hockey (NHL v2: shots + goalies)
+def _hockey(db, days=60):
+    """Synthetic NHL league: team shot strength, one goalie per team (G-T0 is a hot goalie)."""
+    rng = np.random.default_rng(1)
+    teams = [f"T{i}" for i in range(8)]
+    shots_for = {t: 26 + 1.2 * i for i, t in enumerate(teams)}
+    sv = {t: (0.935 if t == "T0" else 0.905) for t in teams}
+    games, stats = [], []
+    for d in range(days):
+        day = (date(2025, 10, 7) + timedelta(days=d)).isoformat()
+        order = rng.permutation(teams)
+        for j in range(0, 8, 2):
+            h, a = order[j], order[j + 1]
+            hs, as_ = rng.poisson(shots_for[h] + 1.5), rng.poisson(shots_for[a])
+            hg, ag = rng.binomial(hs, 1 - sv[a]), rng.binomial(as_, 1 - sv[h])
+            if hg == ag:
+                hg += 1
+            gid = f"{d}-{j}"
+            games.append({"league": "nhl", "game_id": gid, "season": 2026, "game_date": day,
+                          "tipoff_utc": day + "T23:00Z", "home_id": h, "home_name": h, "home_abbr": h, "away_id": a,
+                          "away_name": a, "away_abbr": a, "neutral": 0, "status": "final", "home_score": hg,
+                          "away_score": ag, "spread_home": None, "total_line": None, "ml_home": None,
+                          "ml_away": None, "odds_provider": None})
+            stats.append({"game_id": gid, "home_shots": hs, "away_shots": as_, "home_so": 0, "away_so": 0,
+                          "home_goalie_id": f"G-{h}", "home_goalie": h, "home_goalie_sa": as_,
+                          "home_goalie_ga": ag, "away_goalie_id": f"G-{a}", "away_goalie": a,
+                          "away_goalie_sa": hs, "away_goalie_ga": hg})
+    store.upsert_games(games, db)
+    store.upsert_stats("nhl", stats, db)
+
+
+def test_hockey_model_uses_shots_and_goalies(db_path):
+    from nba_edge.leagues import hockey
+    _hockey(db_path)
+    g = hockey.prepare(store.load_games("nhl", db_path), store.load_stats("nhl", db_path))
+    f = hockey.fit(g, pd.Timestamp("2025-12-10"), 2026, hockey.HockeyParams(goalie_k=200))
+    assert f.sv["G-T0"] > f.sv["G-T5"]                                        # hot goalie recognised
+    strong = f.predict("T7", "T1", 0, "G-T7", "G-T1")
+    assert strong["home_win_prob"] > 0.55 and 4 < strong["pred_total"] < 8
+    hot = f.predict("T7", "T0", 0, "G-T7", "G-T0")["pred_home_pts"]
+    cold = f.predict("T7", "T0", 0, "G-T7", "G-T5")["pred_home_pts"]
+    assert hot < cold                                                          # better goalie, fewer goals
+    assert hockey.usual_goalie(g, "T3", pd.Timestamp("2025-12-10")) == "G-T3"
+
+
+def test_shootout_goal_removed_for_fitting():
+    from nba_edge.leagues import hockey
+    games = pd.DataFrame([{"game_id": "1", "game_date": "2025-10-10", "home_score": 4, "away_score": 3}])
+    stats = pd.DataFrame([{"game_id": "1", "home_so": 2, "away_so": 1}])
+    g = hockey.prepare(games, stats)
+    assert (g["home_goals"].iloc[0], g["away_goals"].iloc[0]) == (3, 3)      # tied after overtime
+
+
+def test_hockey_daily_probables_stats_and_prediction(db_path, monkeypatch):
+    from nba_edge.leagues import hockey  # noqa: F401
+    _hockey(db_path)
+    upcoming = {"league": "nhl", "game_id": "N1", "season": 2026, "game_date": "2025-12-13",
+                "tipoff_utc": "2025-12-13T23:00Z", "home_id": "T7", "home_name": "T7", "home_abbr": "T7",
+                "away_id": "T1", "away_name": "T1", "away_abbr": "T1", "neutral": 0, "status": "scheduled",
+                "home_score": None, "away_score": None, "spread_home": -1.5, "total_line": 6.5, "ml_home": 1.6,
+                "ml_away": 2.4, "odds_provider": "DraftKings", "home_goalie_id": "G-T7", "home_goalie": "T7",
+                "away_goalie_id": "G-T1", "away_goalie": "T1"}
+    daily.refresh("nhl", db_path, NOW, fetch=lambda league, a, b: [upcoming])
+    pb = read_sql_helper(db_path, "SELECT * FROM league_probables")
+    assert pb["away_goalie_id"].tolist() == ["G-T1"]
+    assert daily.predict("nhl", db_path, NOW) == 1
+    (p,) = daily.load_predictions("nhl", db_path).to_dict("records")
+    assert p["model_version"] == "nhl-ratings-v1" and p["home_win_prob"] > 0.5 and 4 < p["pred_total"] < 8
+    # summaries: only missing finals, capped per run
+    store.upsert_games([upcoming | {"game_id": "N2", "status": "final", "home_score": 3, "away_score": 2}], db_path)
+    calls = []
+    fake = {"boxscore": {}, "header": {}}
+    n = daily.fetch_stats("nhl", db_path, limit=5, summary=lambda lg, gid: calls.append(gid) or fake)
+    assert calls == ["N2"] and n == 0                                          # unparsable payload: skipped
+    assert daily.fetch_stats("ncaab", db_path) == 0                            # basketball: no summaries
+
+
+def read_sql_helper(db, q):
+    from nba_edge.db import read_sql
+    return read_sql(q, path=db)

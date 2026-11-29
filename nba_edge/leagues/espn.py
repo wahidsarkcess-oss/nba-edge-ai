@@ -82,8 +82,12 @@ def fetch_day(league: str, d: date, session: requests.Session | None = None, tim
     r = s.get(BASE.format(path=cfg["espn_path"]), params=params, timeout=timeout,
               headers={"User-Agent": "nba-edge-ai/0.4"})
     r.raise_for_status()
-    rows = [parse_event(league, ev) for ev in r.json().get("events") or []]
-    return [x | {"game_date": d.isoformat(), "season": season_of(league, d)} for x in rows if x]
+    out = []
+    for ev in r.json().get("events") or []:
+        row = parse_event(league, ev)
+        if row:
+            out.append(row | probable_goalies(ev) | {"game_date": d.isoformat(), "season": season_of(league, d)})
+    return out
 
 
 def fetch_range(league: str, start: date, end: date, pause: float = 0.15, log=print) -> list[dict]:

@@ -101,6 +101,14 @@ message adds the college record. Picks are in **tracking mode**: no edge is clai
 DraftKings shows one. Leagues: repository variable `NBA_EDGE_LEAGUES` (default `ncaab`; `none` turns it off).
 Backtests: `python -m nba_edge.leagues.cli backtest ncaab --seasons 2026`.
 
+**NHL.** Same daily cycle with a hockey model (`nba_edge/leagues/hockey.py`): shots-on-goal team ratings, goalie
+save percentage shrunk toward the league (2,000 prior shots), the probable starting goalie from ESPN's scoreboard
+(else the team's usual starter), expected goals scaled to league scoring (adds empty-net goals back) and a Poisson
+win model with regulation ties split for overtime. A goals-only rating was near a coin flip (log loss 0.686); v2
+was tuned on 2025-26 (0.683) and tested on 2026-27: log loss 0.668, 60.4% of winners (419 games). Game
+summaries (shots, goalies) for finished games are fetched up to 400 per run, so the first-time backfill of ~3,200
+games spreads over the first few runs. `NBA_EDGE_LEAGUES` defaults to `ncaab,nhl`.
+
 **Spread and total picks.** Each game in the predictions message also lists the model's spread and total
 side (from the stored score interval vs the bookmaker line with the largest edge), and the results message adds
 their record ("Spread 3-8 · Totals 6-5"). In the first live weeks these picks were overconfident (spreads 47-55,
