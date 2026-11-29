@@ -3,6 +3,11 @@
     python -m nba_edge.cloud.job run       daily pipeline (prepare -> predict -> assess -> results/settle)
     python -m nba_edge.cloud.job cycle     monitor + postgame + status (all self-gating; run every 30-120 min)
     python -m nba_edge.cloud.job report    daily report
+    python -m nba_edge.cloud.job auto      what is due now: the daily run and the daily report once per US Eastern
+                                           day (after NBA_EDGE_DAILY_RUN_AFTER_ET, default 10:00, and
+                                           NBA_EDGE_REPORT_AFTER_ET, default 08:00), then the cycle jobs.
+                                           Scheduled runs use it, so a dropped or delayed GitHub schedule never
+                                           skips the daily run: the first run that does start catches up.
 
 The jobs themselves are unchanged (``nba_edge.scheduler_job``, same logs and exit codes). The workflow's
 concurrency group guarantees one job at a time, and the database lock still refuses overlaps.
@@ -15,21 +20,70 @@ Exit code: 0 when every job ended 0 (success/skipped), 4 (partial) or 6 (refused
 
 from __future__ import annotations
 
+import os
 import sys
-
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
+from zoneinfo import ZoneInfo
 
 from nba_edge.cloud import notify, storage
 
-GROUPS = {"run": ("run",), "cycle": ("monitor", "postgame", "status"), "report": ("report",),
+ET = ZoneInfo("America/New_York")
+GROUPS = {"auto": (), "run": ("run",), "cycle": ("monitor", "postgame", "status"), "report": ("report",),
           "prepare": ("prepare",), "predict": ("predict",), "monitor": ("monitor",), "postgame": ("postgame",),
           "status": ("status",)}
-NEEDS_MODELS = {"run", "predict"}
+NEEDS_MODELS = {"run", "predict", "auto"}
 OK_CODES = {0, 4, 6}
 
 
 def _annotate(level: str, msg: str) -> None:
     print(f"::{level}::{msg}", flush=True)  # GitHub Actions annotation; plain text elsewhere
+
+
+def _clock(name: str, default: str) -> time:
+    raw = os.environ.get(name, "").strip() or default
+    try:
+        hh, mm = (int(x) for x in raw.split(":"))
+        return time(hh, mm)
+    except ValueError:
+        hh, mm = (int(x) for x in default.split(":"))
+        return time(hh, mm)
+
+
+def report_key(day) -> str:
+    return f"job:report:{day:%Y-%m-%d}"
+
+
+def due_jobs(db_path=None, now=None) -> tuple[str, ...]:
+    """Jobs for an ``auto`` run: the once-a-day jobs that have not happened yet today (US Eastern), then the
+    self-gating cycle jobs. A daily run counts as done only when it succeeded (fully or partly)."""
+    from nba_edge.db import init_db, read_sql
+    init_db(db_path)
+    now = now or datetime.now(UTC)
+    now_et = now.astimezone(ET)
+    today = now_et.date()
+    jobs: list[str] = []
+    if now_et.time() >= _clock("NBA_EDGE_DAILY_RUN_AFTER_ET", "10:00"):
+        runs = read_sql("SELECT started_at_utc FROM pipeline_runs WHERE job='run' AND status IN ('success','partial')",
+                        path=db_path)
+        done = any(datetime.fromisoformat(str(t).replace("Z", "+00:00")).astimezone(ET).date() == today
+                   for t in runs["started_at_utc"])
+        if not done:
+            jobs.append("run")
+    if now_et.time() >= _clock("NBA_EDGE_REPORT_AFTER_ET", "08:00"):
+        sent = read_sql("SELECT 1 FROM notification_log WHERE key = ?", (report_key(today),), path=db_path)
+        if sent.empty:
+            jobs.append("report")
+    # the daily run already includes the postgame stage
+    jobs += ["monitor"] + ([] if "run" in jobs else ["postgame"]) + ["status"]
+    return tuple(jobs)
+
+
+def _mark_report(db_path=None, now=None) -> None:
+    from nba_edge.db import get_connection
+    day = (now or datetime.now(UTC)).astimezone(ET).date()
+    with get_connection(db_path) as conn:
+        conn.execute("INSERT OR IGNORE INTO notification_log(key, sent_at_utc) VALUES (?, ?)",
+                     (report_key(day), datetime.now(UTC).isoformat(timespec="seconds")))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -47,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
                     priority="high", tags="warning")
         return 1
     started = datetime.now(UTC).isoformat(timespec="seconds")
+    if argv[0] == "auto":
+        jobs = due_jobs()
+        print("auto: due jobs ->", ", ".join(jobs), flush=True)
 
     from nba_edge import scheduler_job
     codes = {}
@@ -62,6 +119,8 @@ def main(argv: list[str] | None = None) -> int:
             _annotate("notice", f"{job}: refused - another job held the database lock")
         elif codes[job] not in OK_CODES:
             _annotate("error", f"{job}: failed with exit code {codes[job]}")
+        if job == "report" and codes[job] == 0:
+            _mark_report()
 
     try:
         print("push:", storage.push(("db", "logs")), flush=True)
