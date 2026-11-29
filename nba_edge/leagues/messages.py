@@ -67,4 +67,10 @@ def results_line(league: str, db_path=None, day: date | None = None) -> str | No
         parts.append(f"yesterday {w}-{len(y) - w} ({w / len(y):.0%})")
     w = int(p["correct"].sum())
     parts.append(f"to date {w}-{len(p) - w} ({w / len(p):.0%})")
+    from nba_edge.leagues.performance import summary
+    perf = summary(league, db_path)
+    if perf["bets"]:
+        parts.append(f"flat {perf['profit']:+.1f}u (ROI {perf['roi_pct']:+.1f}%)")
+    if perf["clv_bets"]:
+        parts.append(f"beat close {round(perf['beat_close_rate'] * perf['clv_bets'])}/{perf['clv_bets']}")
     return f"_{short} picks {' · '.join(parts)} (tracking)._"
