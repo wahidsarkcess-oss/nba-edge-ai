@@ -130,7 +130,28 @@ if done_ids:
 
 latest = (tracked.sort_values("prediction_id").groupby("game_id").tail(1).set_index("game_id")
           if not tracked.empty else pd.DataFrame())
+from nba_edge.markets.lines import lines_vs_model, market_picks  # noqa: E402
 from nba_edge.pregame import lineup_changes, load_updates  # noqa: E402
+
+try:
+    _lv = lines_vs_model()
+    PICKS = market_picks(_lv) if not _lv.empty else {}
+except Exception:  # noqa: BLE001 - lines are optional context
+    PICKS = {}
+
+
+def _market_row(pid) -> str:
+    """Spread and total picks of a saved prediction (the side the model favours vs the market), shown as tracked."""
+    picks = PICKS.get(int(pid)) or {}
+    items = []
+    for market, label in (("spread", "Spread"), ("total", "Total")):
+        m = picks.get(market)
+        if not m:
+            continue
+        # tracked, not rated: spread/total probabilities were overconfident in the first live weeks
+        items.append(f'<div class="edge-stat"><div class="k">{label} · tracking</div><div class="v">'
+                     f'{html.escape(m["label"])}</div><div class="r">@ {m["odds"]:.2f}</div></div>')
+    return f'<div class="edge-stats edge-stats-2">{"".join(items)}</div>' if items else ""
 
 _pg = load_updates()
 pregame = _pg.drop_duplicates("game_id", keep="last").set_index("game_id") if len(_pg) else pd.DataFrame()
@@ -205,6 +226,7 @@ def _card(r: dict) -> str:
         out.append(f'<div class="edge-foot"><span class="edge-chip {CONF_COLOR.get(conf, "gray")}">{e(conf)}</span>'
                    f'{lineup}{result}<span>#{int(p["prediction_id"])} · {e(str(p["model_version"]))} · 80% ranges'
                    '</span></div>')
+        out.append(_market_row(p["prediction_id"]))
         out.append(_pregame_line(r["game_id"]))
     out.append("</div>")
     return "".join(out)

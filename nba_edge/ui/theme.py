@@ -91,6 +91,7 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
   letter-spacing: 0.05em; }
 .edge-stat .v { font-size: 1rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .edge-stat .r { color: var(--edge-muted); font-size: 0.7rem; font-variant-numeric: tabular-nums; }
+.edge-stats-2 { grid-template-columns: repeat(2, 1fr); }
 .edge-foot { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; color: var(--edge-muted);
   font-size: 0.75rem; }
 .edge-pregame { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.6rem 0.7rem; border-radius: 12px;
