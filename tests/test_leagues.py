@@ -190,7 +190,9 @@ def test_picks_message_and_results_line(db_path):
                         _upcoming("U2", "T1", "T10", tip="2025-12-13T20:00Z", status="final", hs=60, as_=90)], db_path)
     daily.settle("ncaab", db_path, NOW)
     line = messages.results_line("ncaab", db_path, date(2025, 12, 13))
-    assert line == "_NCAAB picks yesterday 2-0 (100%) · to date 2-0 (100%) (tracking)._"
+    # picks: T11 at home @ 1.4 (won, +0.4u) and T10 away @ 3.1 (won, +2.1u); prices never moved, so no CLV
+    assert line == ("_NCAAB picks yesterday 2-0 (100%) · to date 2-0 (100%) · flat +2.5u (ROI +125.0%) · "
+                    "beat close 0/2 (tracking)._")
 
 
 def test_pipeline_runs_league_cycle_and_sends_picks(db_path, monkeypatch):
@@ -308,3 +310,21 @@ def test_hockey_daily_probables_stats_and_prediction(db_path, monkeypatch):
 def read_sql_helper(db, q):
     from nba_edge.db import read_sql
     return read_sql(q, path=db)
+
+
+
+def test_odds_freeze_at_tipoff_and_clv_roi(db_path):
+    from nba_edge.leagues import performance
+    _history(db_path)
+    store.upsert_games([_upcoming("C1", "T11", "T0") | {"ml_home": 1.50, "ml_away": 2.70}], db_path)
+    daily.predict("ncaab", db_path, NOW)                                       # saved at 1.50
+    store.upsert_games([_upcoming("C1", "T11", "T0") | {"ml_home": 1.40, "ml_away": 3.00}], db_path)   # closes 1.40
+    store.upsert_games([_upcoming("C1", "T11", "T0", status="live") | {"ml_home": 1.05, "ml_away": 9.0}],
+                       db_path)                                               # in-game odds: ignored
+    store.upsert_games([_upcoming("C1", "T11", "T0", status="final", hs=80, as_=70) | {"ml_home": None}], db_path)
+    g = store.load_games("ncaab", db_path)
+    assert g.loc[g["game_id"] == "C1", "ml_home"].iloc[0] == 1.40
+    daily.settle("ncaab", db_path, NOW)
+    s = performance.summary("ncaab", db_path)
+    assert s["bets"] == 1 and s["wins"] == 1 and s["profit"] == pytest.approx(0.5) and s["roi_pct"] == pytest.approx(50)
+    assert s["clv_bets"] == 1 and s["avg_clv_pct"] == pytest.approx((1.5 / 1.4 - 1) * 100) and s["beat_close_rate"] == 1

@@ -37,6 +37,17 @@ with st.container(horizontal=True):
     st.metric("Record", f"{int(settled['correct'].sum())}-{int(len(settled) - settled['correct'].sum())}"
               if len(settled) else "-", border=True)
     st.metric("Accuracy", f"{settled['correct'].mean():.1%}" if len(settled) else "-", border=True)
+from nba_edge.leagues.performance import summary as _perf
+
+perf = _perf(LEAGUE)
+with st.container(horizontal=True):
+    st.metric("Flat-stake profit", f"{perf['profit']:+.2f}u" if perf["bets"] else "-", border=True,
+              help="1 unit on every settled pick that had a moneyline price when it was made.")
+    st.metric("ROI", f"{perf['roi_pct']:+.1f}%" if perf["roi_pct"] is not None else "-", border=True)
+    st.metric("Beat the close", f"{perf['beat_close_rate']:.0%}" if perf["beat_close_rate"] is not None else "-",
+              border=True, help="Share of settled picks whose price at prediction beat the last pregame price.")
+    st.metric("Avg CLV", f"{perf['avg_clv_pct']:+.2f}%" if perf["avg_clv_pct"] is not None else "-", border=True,
+              help="Mean of price at prediction / closing price - 1.")
 
 if len(settled):
     conf = settled["home_win_prob"].where(settled["home_win_prob"] >= 0.5, 1 - settled["home_win_prob"])

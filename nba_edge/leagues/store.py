@@ -12,7 +12,17 @@ from nba_edge.db import get_connection, init_db, read_sql
 COLS = ["league", "game_id", "season", "game_date", "tipoff_utc", "home_id", "home_name", "home_abbr", "away_id",
         "away_name", "away_abbr", "neutral", "status", "home_score", "away_score", "spread_home", "total_line",
         "ml_home", "ml_away", "odds_provider"]
-KEEP_IF_MISSING = ("spread_home", "total_line", "ml_home", "ml_away", "odds_provider", "home_score", "away_score")
+ODDS = ("spread_home", "total_line", "ml_home", "ml_away", "odds_provider")
+KEEP_IF_MISSING = ODDS + ("home_score", "away_score")
+
+
+def _set(c: str) -> str:
+    if c in ODDS:   # odds only move before tipoff: the last pregame price is the closing price
+        return (f"{c}=CASE WHEN excluded.status = 'scheduled' THEN COALESCE(excluded.{c}, league_games.{c}) "
+                f"ELSE COALESCE(league_games.{c}, excluded.{c}) END")
+    if c in KEEP_IF_MISSING:
+        return f"{c}=COALESCE(excluded.{c}, league_games.{c})"
+    return f"{c}=excluded.{c}"
 
 
 def upsert_games(rows: list[dict], db_path: Path | None = None) -> int:
@@ -22,8 +32,7 @@ def upsert_games(rows: list[dict], db_path: Path | None = None) -> int:
         return 0
     init_db(db_path)
     now = datetime.now(UTC).isoformat(timespec="seconds")
-    sets = ", ".join(f"{c}=COALESCE(excluded.{c}, league_games.{c})" if c in KEEP_IF_MISSING else f"{c}=excluded.{c}"
-                     for c in COLS if c not in ("league", "game_id")) + ", updated_at=excluded.updated_at"
+    sets = ", ".join(_set(c) for c in COLS if c not in ("league", "game_id")) + ", updated_at=excluded.updated_at"
     sql = (f"INSERT INTO league_games({','.join(COLS)}, updated_at) VALUES ({','.join('?' * (len(COLS) + 1))}) "
            f"ON CONFLICT(league, game_id) DO UPDATE SET {sets}")
     with get_connection(db_path) as conn:
