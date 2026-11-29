@@ -150,6 +150,8 @@ def league_card(r: dict) -> str:
         line.append(f'O/U {float(r["total_line"]):g}')
     market = " · ".join(line) or "no odds yet"
     neutral = " · neutral" if int(r.get("neutral") or 0) else ""
+    from nba_edge.leagues import LEAGUES
+    dec = LEAGUES.get(r.get("league"), {}).get("decimals", 0)
     return (f'<div class="edge-card"><div class="edge-card-head"><div>'
             f'<div class="edge-teams">{_e(r["away_abbr"])}<span class="at">@</span>{_e(r["home_abbr"])}</div>'
             f'<div class="edge-meta">{_e(r.get("away_name"))} at {_e(r.get("home_name"))} · {tip} ET{neutral}</div>'
@@ -157,6 +159,6 @@ def league_card(r: dict) -> str:
             f'{_bar(r["away_abbr"], r["home_abbr"], p_home)}'
             f'<div class="edge-card-foot"><span>Pick <b>{_e(pick)}</b>'
             + (f' @ {price:.2f}' if price else "")
-            + f' · Pred {float(r["pred_away_pts"]):.0f}–{float(r["pred_home_pts"]):.0f}{final}</span>'
+            + f' · Pred {float(r["pred_away_pts"]):.{dec}f}–{float(r["pred_home_pts"]):.{dec}f}{final}</span>'
             f'<span class="edge-chip gray">tracking</span></div>'
             f'<div class="edge-meta">Market {market}</div></div>')

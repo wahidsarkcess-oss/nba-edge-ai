@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 import pandas as pd
-from scipy.stats import norm
+from scipy.stats import norm, skellam
 
 
 @dataclass(frozen=True)
@@ -29,8 +29,28 @@ class Params:
     half_life: float = 10000.0   # days; tuning preferred no decay within a season
     prior_weight: float = 0.2    # multiplier for games from earlier seasons
     alpha: float = 0.25          # ridge penalty on O and D
-    sigma: float = 12.0          # margin standard deviation for win probability
+    sigma: float = 12.0          # margin standard deviation for win probability ("normal")
     total_sigma: float = 17.5
+    dist: str = "normal"         # "normal" (basketball) or "poisson" (hockey: goals as Poisson counts)
+    ot_home: float = 0.5         # "poisson": share of regulation ties (OT/shootout) won by the home team
+
+
+LEAGUE_PARAMS: dict[str, Params] = {"ncaab": Params()}
+
+
+def params_for(league: str) -> Params:
+    """Tuned settings for a league (see each league's entry for how they were chosen)."""
+    return LEAGUE_PARAMS.get(league, Params())
+
+
+def win_prob(hp: float, ap: float, p: Params) -> float:
+    """Home win probability from predicted scores."""
+    if p.dist == "poisson":
+        lh, la = max(hp, 0.2), max(ap, 0.2)
+        ahead = 1 - skellam.cdf(0, lh, la)          # more goals in regulation
+        tie = skellam.pmf(0, lh, la)
+        return float(ahead + tie * p.ot_home)
+    return float(norm.cdf((hp - ap) / p.sigma))
 
 
 @dataclass
@@ -50,7 +70,7 @@ class Fit:
         ap = self.mu + oa - dh
         margin = hp - ap
         return {"pred_home_pts": hp, "pred_away_pts": ap, "pred_margin": margin, "pred_total": hp + ap,
-                "home_win_prob": float(norm.cdf(margin / p.sigma)),
+                "home_win_prob": win_prob(hp, ap, p),
                 "known": ih is not None and ia is not None}
 
 
@@ -134,6 +154,11 @@ def backtest(games: pd.DataFrame, seasons: list[int], p: Params, min_season_game
     if min_season_games:
         bt = bt[(bt["home_games"] >= min_season_games) & (bt["away_games"] >= min_season_games)]
     return bt
+
+
+def rescore(bt: pd.DataFrame, p: Params) -> pd.Series:
+    """Home win probabilities of a backtest under different probability settings (same fitted scores)."""
+    return pd.Series([win_prob(h, a, p) for h, a in zip(bt["pred_home_pts"], bt["pred_away_pts"])], index=bt.index)
 
 
 def metrics(bt: pd.DataFrame) -> dict:

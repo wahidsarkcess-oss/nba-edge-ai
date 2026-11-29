@@ -23,7 +23,7 @@ from nba_edge.db import get_connection, init_db, read_sql
 from nba_edge.leagues import LEAGUES, espn, model, store
 
 ET = ZoneInfo("America/New_York")
-MODEL_VERSION = {"ncaab": "ncaab-ratings-v1"}
+MODEL_VERSION = {"ncaab": "ncaab-ratings-v1", "nhl": "nhl-ratings-v1"}
 MIN_HISTORY = 2000
 PRED_COLS = ["league", "game_id", "created_at", "model_version", "game_date", "tipoff_utc", "home_id", "home_name",
              "home_abbr", "away_id", "away_name", "away_abbr", "neutral", "home_win_prob", "pred_home_pts",
@@ -33,7 +33,7 @@ PRED_COLS = ["league", "game_id", "created_at", "model_version", "game_date", "t
 
 def enabled_leagues() -> list[str]:
     raw = os.environ.get("NBA_EDGE_LEAGUES")
-    names = ["ncaab"] if raw is None else [x.strip() for x in raw.split(",") if x.strip()]  # 'none' -> []
+    names = list(LEAGUES) if raw is None else [x.strip() for x in raw.split(",") if x.strip()]  # 'none' -> []
     return [x for x in names if x in LEAGUES]
 
 
@@ -57,7 +57,7 @@ def ensure_history(league: str, db_path: Path | None = None, now: datetime | Non
     init_db(db_path)
     n = read_sql("SELECT COUNT(*) n FROM league_games WHERE league=? AND status='final'", (league,),
                  path=db_path)["n"].iloc[0]
-    if n >= MIN_HISTORY:
+    if n >= LEAGUES[league].get("min_history", MIN_HISTORY):
         return 0
     today = _et_today(now or datetime.now(UTC))
     season = espn.season_of(league, today)
@@ -75,7 +75,7 @@ def predict(league: str, db_path: Path | None = None, now: datetime | None = Non
     """Predict upcoming games that have no prediction from the current model version."""
     init_db(db_path)
     now = now or datetime.now(UTC)
-    params = params or model.Params()
+    params = params or model.params_for(league)
     version = MODEL_VERSION[league]
     games = model.prepare(store.load_games(league, db_path))
     if games.empty:

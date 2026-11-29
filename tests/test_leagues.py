@@ -169,7 +169,7 @@ def test_cycle_backfills_when_empty_and_enabled_leagues(db_path, monkeypatch):
     daily.cycle("ncaab", db_path, NOW, fetch=fake_fetch)
     assert len(calls) == 1                                        # history present: no backfill
     monkeypatch.delenv("NBA_EDGE_LEAGUES", raising=False)
-    assert daily.enabled_leagues() == ["ncaab"]
+    assert daily.enabled_leagues() == ["ncaab", "nhl"]
     monkeypatch.setenv("NBA_EDGE_LEAGUES", "")
     assert daily.enabled_leagues() == []
     monkeypatch.setenv("NBA_EDGE_LEAGUES", "ncaab, nope")
@@ -213,3 +213,15 @@ def test_pipeline_runs_league_cycle_and_sends_picks(db_path, monkeypatch):
     assert J.main(["cycle"]) == 0 and cycles == ["ncaab", "ncaab"] and sent == []   # picks only after the daily run
     monkeypatch.setattr(daily, "cycle", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("espn down")))
     assert J.main(["cycle"]) == 0                                                  # never fails the NBA pipeline
+
+
+def test_poisson_win_prob_for_hockey():
+    p = model.Params(dist="poisson", ot_home=0.5)
+    even = model.win_prob(3.0, 3.0, p)
+    assert even == pytest.approx(0.5, abs=1e-9)                       # symmetric, ties split evenly
+    assert model.win_prob(3.4, 2.6, p) > 0.6 and model.win_prob(2.6, 3.4, p) < 0.4
+    assert model.win_prob(3.0, 3.0, model.Params(dist="poisson", ot_home=0.6)) > even   # OT edge to home
+    # the regulation-tie share is substantial in hockey (~20%), unlike basketball
+    from scipy.stats import skellam
+    assert 0.15 < skellam.pmf(0, 3.0, 3.0) < 0.3
+    assert model.params_for("nope") == model.Params() and model.params_for("ncaab").dist == "normal"
