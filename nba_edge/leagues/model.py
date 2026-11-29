@@ -74,9 +74,12 @@ class Fit:
                 "known": ih is not None and ia is not None}
 
 
-def fit(games: pd.DataFrame, as_of: pd.Timestamp, season: int, p: Params) -> Fit | None:
-    """Fit on final games before ``as_of`` (a date). ``season`` is the season being predicted."""
-    g = games[(games["status"] == "final") & (games["date"] < as_of)].dropna(subset=["home_score", "away_score"])
+def fit(games: pd.DataFrame, as_of: pd.Timestamp, season: int, p: Params,
+        cols: tuple[str, str] = ("home_score", "away_score")) -> Fit | None:
+    """Fit on final games before ``as_of`` (a date). ``season`` is the season being predicted. ``cols`` are the
+    per-side quantities to rate (points by default; e.g. shots for hockey)."""
+    hcol, acol = cols
+    g = games[(games["status"] == "final") & (games["date"] < as_of)].dropna(subset=[hcol, acol])
     if len(g) < 50:
         return None
     teams = {t: i for i, t in enumerate(pd.unique(pd.concat([g["home_id"], g["away_id"]])))}
@@ -94,7 +97,7 @@ def fit(games: pd.DataFrame, as_of: pd.Timestamp, season: int, p: Params) -> Fit
                       np.column_stack([zero, zero + 1, 2 + ai, 2 + n + hi])])    # away points
     vals = np.vstack([np.column_stack([np.ones(len(g)), 1.0 - neutral, np.ones(len(g)), -np.ones(len(g))]),
                       np.column_stack([np.ones(len(g)), np.zeros(len(g)), np.ones(len(g)), -np.ones(len(g))])])
-    y = np.concatenate([g["home_score"].to_numpy(float), g["away_score"].to_numpy(float)])
+    y = np.concatenate([g[hcol].to_numpy(float), g[acol].to_numpy(float)])
     ww = np.concatenate([w, w])
     A = np.zeros((k, k))
     b = np.zeros(k)
