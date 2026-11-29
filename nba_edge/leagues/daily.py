@@ -78,7 +78,7 @@ SUMMARIES_PER_RUN = 400
 
 def fetch_stats(league: str, db_path: Path | None = None, limit: int = SUMMARIES_PER_RUN,
                 summary=espn.fetch_summary) -> int:
-    """Game summaries (shots, goalies) for finished hockey games that lack them, oldest first, at most
+    """Game summaries (shots, goalies) for finished hockey games that lack them, newest first, at most
     ``limit`` per run so a first-time backfill spreads over several pipeline runs."""
     if LEAGUES[league].get("model") != "hockey":
         return 0

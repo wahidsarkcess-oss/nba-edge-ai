@@ -84,11 +84,11 @@ def upsert_probables(league: str, rows: list[dict], db_path: Path | None = None)
 
 
 def missing_stats(league: str, db_path: Path | None = None, limit: int | None = None) -> list[str]:
-    """Final games without a summary row, oldest first."""
+    """Final games without a summary row, newest first (recent games matter most while a backfill catches up)."""
     init_db(db_path)
     q = ("SELECT g.game_id FROM league_games g LEFT JOIN league_game_stats s ON s.league = g.league "
          "AND s.game_id = g.game_id WHERE g.league = ? AND g.status = 'final' AND s.game_id IS NULL "
-         "ORDER BY g.game_date, g.game_id" + (f" LIMIT {int(limit)}" if limit else ""))
+         "ORDER BY g.game_date DESC, g.game_id DESC" + (f" LIMIT {int(limit)}" if limit else ""))
     return read_sql(q, (league,), path=db_path)["game_id"].tolist()
 
 
