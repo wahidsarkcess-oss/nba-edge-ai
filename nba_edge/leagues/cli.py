@@ -43,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(refresh(args.league)))
     else:
         games = store.load_games(args.league)
-        bt = model.backtest(games, args.seasons, model.Params(), args.min_games)
+        bt = model.backtest(games, args.seasons, model.params_for(args.league), args.min_games)
         print(json.dumps(model.metrics(bt), indent=2))
     return 0
 

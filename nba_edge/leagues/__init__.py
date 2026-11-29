@@ -12,4 +12,14 @@ LEAGUES = {
         # season label = calendar year the season ends in; a season runs Nov - early Apr
         "season_start_month": 11,
     },
+    "nhl": {
+        "label": "NHL hockey",
+        "short": "NHL",
+        "espn_path": "hockey/nhl",
+        "espn_params": {"limit": "100"},
+        "season_start_month": 10,   # season runs Oct - June
+        "min_history": 800,         # ~1,300 regular-season games a year
+        "decimals": 1,              # goals: show one decimal
+        "model": "hockey",          # shots + goalies expected goals (nba_edge/leagues/hockey.py)
+    },
 }

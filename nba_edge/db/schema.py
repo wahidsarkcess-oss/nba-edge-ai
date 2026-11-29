@@ -490,6 +490,23 @@ CREATE TABLE IF NOT EXISTS league_games (
 );
 CREATE INDEX IF NOT EXISTS ix_league_games_date ON league_games(league, game_date);
 
+-- other leagues: per-game detail from ESPN game summaries (hockey: shots, shootout goals, main goalie)
+-- and pregame probable starters from the scoreboard
+CREATE TABLE IF NOT EXISTS league_game_stats (
+    league TEXT NOT NULL, game_id TEXT NOT NULL,
+    home_shots INTEGER, away_shots INTEGER, home_so INTEGER, away_so INTEGER,
+    home_goalie_id TEXT, home_goalie TEXT, home_goalie_sa INTEGER, home_goalie_ga INTEGER,
+    away_goalie_id TEXT, away_goalie TEXT, away_goalie_sa INTEGER, away_goalie_ga INTEGER,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+CREATE TABLE IF NOT EXISTS league_probables (
+    league TEXT NOT NULL, game_id TEXT NOT NULL,
+    home_goalie_id TEXT, home_goalie TEXT, away_goalie_id TEXT, away_goalie TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+
 -- other leagues' predictions: one per game and model version, immutable except the outcome columns
 CREATE TABLE IF NOT EXISTS league_predictions (
     prediction_id  INTEGER PRIMARY KEY AUTOINCREMENT,

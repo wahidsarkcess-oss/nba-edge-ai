@@ -40,9 +40,9 @@ page = st.navigation(
               "them to the tracker."),
             P("app_pages/data_collection.py", "Data Collection Monitor", ":material/fact_check:",
               "Evidence coverage: decision-time and closing odds per prediction, readiness, source health and runs."),
-            P("app_pages/college.py", "College Basketball", ":material/school:",
-              "NCAA men's basketball: daily predictions from the team-rating model, saved with the market price "
-              "(tracking mode)."),
+            P("app_pages/leagues.py", "More Leagues", ":material/sports:",
+              "College basketball and NHL: daily predictions from the team-rating model, saved with the market "
+              "price (tracking mode)."),
             P("app_pages/ensemble_predictions.py", "Predictions", ":material/online_prediction:",
               "Win probabilities, projected scores with intervals and lineup information for any matchup, plus the "
               "out-of-sample record."),

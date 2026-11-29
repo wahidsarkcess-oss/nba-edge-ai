@@ -1,4 +1,4 @@
-"""College basketball: daily predictions from the team-rating model (tracking mode)."""
+"""Other leagues (college basketball, NHL): daily predictions from the team-rating model (tracking mode)."""
 
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
@@ -6,26 +6,28 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
+from nba_edge.leagues import LEAGUES
 from nba_edge.leagues.daily import MODEL_VERSION, load_predictions
 from nba_edge.ui import cards
 
-LEAGUE = "ncaab"
 ET = ZoneInfo("America/New_York")
 
-st.caption("Predictions from a team-rating model (offense / defense ratings with home court, fitted on every earlier "
-           "game) using ESPN's scoreboard. **Tracking mode:** each pick is saved with the DraftKings price at "
+LEAGUE = st.segmented_control("League", list(LEAGUES), default="ncaab", key="lg_league",
+                              format_func=lambda k: LEAGUES[k]["label"]) or "ncaab"
+st.caption("Predictions from a team-rating model (offense / defense ratings with home advantage, fitted on every "
+           "earlier game) using ESPN's scoreboard. **Tracking mode:** each pick is saved with the DraftKings price at "
            "prediction time; no edge over the market is claimed until the live record shows one.")
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def _load() -> pd.DataFrame:
-    return load_predictions(LEAGUE)
+def _load(league: str) -> pd.DataFrame:
+    return load_predictions(league)
 
 
-p = _load()
+p = _load(LEAGUE)
 if p.empty:
-    st.info("No college predictions yet. The pipeline backfills two seasons on its first run, then predicts every "
-            "game in the next 36 hours.", icon=":material/info:")
+    st.info(f"No {LEAGUES[LEAGUE]['label']} predictions yet. The pipeline backfills two seasons on its first run, "
+            "then predicts every game in the next 36 hours.", icon=":material/info:")
     st.stop()
 
 settled = p[p["correct"].notna()]
@@ -50,8 +52,8 @@ today = datetime.now(UTC).astimezone(ET).date()
 days = sorted(p["game_date"].unique(), reverse=True)
 default = str(today) if str(today) in days else days[0]
 with st.container(horizontal=True, vertical_alignment="bottom"):
-    day = st.selectbox("Date (ET)", days, index=days.index(default), key="cb_day", width=180)
-    only_odds = st.toggle("Only games with odds", key="cb_odds")
+    day = st.selectbox("Date (ET)", days, index=days.index(default), key=f"lg_day_{LEAGUE}", width=180)
+    only_odds = st.toggle("Only games with odds", key="lg_odds")
 v = p[p["game_date"] == day]
 if only_odds:
     v = v[v["ml_home"].notna()]

@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 import pandas as pd
-from scipy.stats import norm
+from scipy.stats import norm, skellam
 
 
 @dataclass(frozen=True)
@@ -29,8 +29,28 @@ class Params:
     half_life: float = 10000.0   # days; tuning preferred no decay within a season
     prior_weight: float = 0.2    # multiplier for games from earlier seasons
     alpha: float = 0.25          # ridge penalty on O and D
-    sigma: float = 12.0          # margin standard deviation for win probability
+    sigma: float = 12.0          # margin standard deviation for win probability ("normal")
     total_sigma: float = 17.5
+    dist: str = "normal"         # "normal" (basketball) or "poisson" (hockey: goals as Poisson counts)
+    ot_home: float = 0.5         # "poisson": share of regulation ties (OT/shootout) won by the home team
+
+
+LEAGUE_PARAMS: dict[str, Params] = {"ncaab": Params()}
+
+
+def params_for(league: str) -> Params:
+    """Tuned settings for a league (see each league's entry for how they were chosen)."""
+    return LEAGUE_PARAMS.get(league, Params())
+
+
+def win_prob(hp: float, ap: float, p: Params) -> float:
+    """Home win probability from predicted scores."""
+    if p.dist == "poisson":
+        lh, la = max(hp, 0.2), max(ap, 0.2)
+        ahead = 1 - skellam.cdf(0, lh, la)          # more goals in regulation
+        tie = skellam.pmf(0, lh, la)
+        return float(ahead + tie * p.ot_home)
+    return float(norm.cdf((hp - ap) / p.sigma))
 
 
 @dataclass
@@ -50,13 +70,16 @@ class Fit:
         ap = self.mu + oa - dh
         margin = hp - ap
         return {"pred_home_pts": hp, "pred_away_pts": ap, "pred_margin": margin, "pred_total": hp + ap,
-                "home_win_prob": float(norm.cdf(margin / p.sigma)),
+                "home_win_prob": win_prob(hp, ap, p),
                 "known": ih is not None and ia is not None}
 
 
-def fit(games: pd.DataFrame, as_of: pd.Timestamp, season: int, p: Params) -> Fit | None:
-    """Fit on final games before ``as_of`` (a date). ``season`` is the season being predicted."""
-    g = games[(games["status"] == "final") & (games["date"] < as_of)].dropna(subset=["home_score", "away_score"])
+def fit(games: pd.DataFrame, as_of: pd.Timestamp, season: int, p: Params,
+        cols: tuple[str, str] = ("home_score", "away_score")) -> Fit | None:
+    """Fit on final games before ``as_of`` (a date). ``season`` is the season being predicted. ``cols`` are the
+    per-side quantities to rate (points by default; e.g. shots for hockey)."""
+    hcol, acol = cols
+    g = games[(games["status"] == "final") & (games["date"] < as_of)].dropna(subset=[hcol, acol])
     if len(g) < 50:
         return None
     teams = {t: i for i, t in enumerate(pd.unique(pd.concat([g["home_id"], g["away_id"]])))}
@@ -74,7 +97,7 @@ def fit(games: pd.DataFrame, as_of: pd.Timestamp, season: int, p: Params) -> Fit
                       np.column_stack([zero, zero + 1, 2 + ai, 2 + n + hi])])    # away points
     vals = np.vstack([np.column_stack([np.ones(len(g)), 1.0 - neutral, np.ones(len(g)), -np.ones(len(g))]),
                       np.column_stack([np.ones(len(g)), np.zeros(len(g)), np.ones(len(g)), -np.ones(len(g))])])
-    y = np.concatenate([g["home_score"].to_numpy(float), g["away_score"].to_numpy(float)])
+    y = np.concatenate([g[hcol].to_numpy(float), g[acol].to_numpy(float)])
     ww = np.concatenate([w, w])
     A = np.zeros((k, k))
     b = np.zeros(k)
@@ -134,6 +157,11 @@ def backtest(games: pd.DataFrame, seasons: list[int], p: Params, min_season_game
     if min_season_games:
         bt = bt[(bt["home_games"] >= min_season_games) & (bt["away_games"] >= min_season_games)]
     return bt
+
+
+def rescore(bt: pd.DataFrame, p: Params) -> pd.Series:
+    """Home win probabilities of a backtest under different probability settings (same fitted scores)."""
+    return pd.Series([win_prob(h, a, p) for h, a in zip(bt["pred_home_pts"], bt["pred_away_pts"])], index=bt.index)
 
 
 def metrics(bt: pd.DataFrame) -> dict:

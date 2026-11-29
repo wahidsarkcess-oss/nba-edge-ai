@@ -82,8 +82,12 @@ def fetch_day(league: str, d: date, session: requests.Session | None = None, tim
     r = s.get(BASE.format(path=cfg["espn_path"]), params=params, timeout=timeout,
               headers={"User-Agent": "nba-edge-ai/0.4"})
     r.raise_for_status()
-    rows = [parse_event(league, ev) for ev in r.json().get("events") or []]
-    return [x | {"game_date": d.isoformat(), "season": season_of(league, d)} for x in rows if x]
+    out = []
+    for ev in r.json().get("events") or []:
+        row = parse_event(league, ev)
+        if row:
+            out.append(row | probable_goalies(ev) | {"game_date": d.isoformat(), "season": season_of(league, d)})
+    return out
 
 
 def fetch_range(league: str, start: date, end: date, pause: float = 0.15, log=print) -> list[dict]:
@@ -101,4 +105,69 @@ def fetch_range(league: str, start: date, end: date, pause: float = 0.15, log=pr
                     _time.sleep(1 + attempt)
             d += timedelta(days=1)
             _time.sleep(pause)
+    return out
+
+
+SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/{path}/summary"
+
+
+def _int(x):
+    v = _float(x)
+    return None if v is None else int(v)
+
+
+def parse_hockey_summary(game_id: str, d: dict) -> dict | None:
+    """Shots, shootout goals and the main goalie (most time on ice) per side from an NHL game summary."""
+    box = d.get("boxscore") or {}
+    sides = {}
+    comps = ((d.get("header") or {}).get("competitions") or [{}])[0].get("competitors") or []
+    side_of = {str(c.get("team", {}).get("id")): c.get("homeAway") for c in comps}
+    for t in box.get("teams") or []:
+        side = side_of.get(str(t["team"]["id"]))
+        if side:
+            st = {x.get("name"): x.get("displayValue") for x in t.get("statistics") or []}
+            sides[side] = {"shots": _int(st.get("shotsTotal")), "so": _int(st.get("shootoutGoals")) or 0}
+    for team in box.get("players") or []:
+        side = side_of.get(str(team["team"]["id"]))
+        if not side or side not in sides:
+            continue
+        for grp in team.get("statistics") or []:
+            if grp.get("name") != "goalies":
+                continue
+            lab = grp.get("labels") or []
+            best = None
+            for a in grp.get("athletes") or []:
+                s = dict(zip(lab, a.get("stats") or []))
+                mins = sum(float(x) * m for x, m in zip(str(s.get("TOI", "0:00")).split(":"), (60, 1))) / 60 \
+                    if ":" in str(s.get("TOI", "")) else 0.0
+                if best is None or mins > best[0]:
+                    best = (mins, str(a["athlete"]["id"]), a["athlete"].get("displayName"), _int(s.get("SA")),
+                            _int(s.get("GA")))
+            if best:
+                sides[side] |= {"goalie_id": best[1], "goalie": best[2], "goalie_sa": best[3], "goalie_ga": best[4]}
+    if set(sides) != {"home", "away"}:
+        return None
+    row = {"game_id": str(game_id)}
+    for side in ("home", "away"):
+        for k in ("shots", "so", "goalie_id", "goalie", "goalie_sa", "goalie_ga"):
+            row[f"{side}_{k}"] = sides[side].get(k)
+    return row
+
+
+def fetch_summary(league: str, game_id: str, session: requests.Session | None = None, timeout: int = 30) -> dict:
+    s = session or requests
+    r = s.get(SUMMARY.format(path=LEAGUES[league]["espn_path"]), params={"event": game_id}, timeout=timeout,
+              headers={"User-Agent": "nba-edge-ai/0.4"})
+    r.raise_for_status()
+    return r.json()
+
+
+def probable_goalies(ev: dict) -> dict:
+    """{"home_goalie_id", "home_goalie", "away_goalie_id", "away_goalie"} from scoreboard probables (hockey)."""
+    out = {}
+    for c in ((ev.get("competitions") or [{}])[0].get("competitors") or []):
+        for pr in c.get("probables") or []:
+            if pr.get("name") == "probableStartingGoalie" and pr.get("athlete"):
+                out[f"{c.get('homeAway')}_goalie_id"] = str(pr["athlete"].get("id"))
+                out[f"{c.get('homeAway')}_goalie"] = pr["athlete"].get("displayName")
     return out

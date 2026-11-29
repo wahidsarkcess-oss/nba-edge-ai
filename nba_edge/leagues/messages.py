@@ -42,7 +42,8 @@ def picks_message(league: str, db_path=None, now: datetime | None = None, top: i
         team, prob, price = _pick(r)
         t = pd.Timestamp(r["tipoff_utc"]).tz_convert(ET).strftime("%I:%M %p").lstrip("0")
         lines.append(f"**{r['away_abbr']} @ {r['home_abbr']}** {t} - {team} {prob:.0%}"
-                     + (f" @ {price:.2f}" if price else "") + f", margin {abs(r['pred_margin']):.0f}")
+                     + (f" @ {price:.2f}" if price else "")
+                     + f", margin {abs(r['pred_margin']):.{LEAGUES[league].get('decimals', 0)}f}")
     more = len(p) - min(top, len(p))
     body = "\n".join(lines) + (f"\n…and {more} more in the app." if more else "")
     body += ("\n\n_Tracking mode: the model's picks are recorded with the price at prediction time; no edge is "

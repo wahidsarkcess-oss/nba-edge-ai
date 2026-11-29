@@ -14,7 +14,7 @@ GitHub Actions (scheduled)          GitHub release "data-store" (private)       
   and the self-gating *cycle* (pregame re-check, pregame/closing odds, postgame results/settlement, health
   check) every time. GitHub delays or drops scheduled runs under load (in Nov 2026 it started roughly a quarter
   of them, often hours late), so nothing depends on one particular slot firing: the first run that starts
-  catches up. Schedules fire only from the default branch. About 37 slots/day; check usage under
+  catches up. For dependable timing, add the free external clock in `docs/EXTERNAL_SCHEDULER.md`. Schedules fire only from the default branch. About 37 slots/day; check usage under
   *Settings → Billing → Usage* in the first week (private repositories get 2,000 free minutes/month).
 * **Data source** - stats.nba.com does not answer GitHub-hosted runners (verified: every request times out),
   so the cloud sets `NBA_EDGE_DATA_SOURCE=cdn`: schedule, results and player box scores come from cdn.nba.com
@@ -100,6 +100,14 @@ After the daily run a phone message lists today's games (the 12 most confident w
 message adds the college record. Picks are in **tracking mode**: no edge is claimed until the live record against
 DraftKings shows one. Leagues: repository variable `NBA_EDGE_LEAGUES` (default `ncaab`; `none` turns it off).
 Backtests: `python -m nba_edge.leagues.cli backtest ncaab --seasons 2026`.
+
+**NHL.** Same daily cycle with a hockey model (`nba_edge/leagues/hockey.py`): shots-on-goal team ratings, goalie
+save percentage shrunk toward the league (2,000 prior shots), the probable starting goalie from ESPN's scoreboard
+(else the team's usual starter), expected goals scaled to league scoring (adds empty-net goals back) and a Poisson
+win model with regulation ties split for overtime. A goals-only rating was near a coin flip (log loss 0.686); v2
+was tuned on 2025-26 (0.683) and tested on 2026-27: log loss 0.668, 60.4% of winners (419 games). Game
+summaries (shots, goalies) for finished games are fetched up to 400 per run, so the first-time backfill of ~3,200
+games spreads over the first few runs. `NBA_EDGE_LEAGUES` defaults to `ncaab,nhl`.
 
 **Spread and total picks.** Each game in the predictions message also lists the model's spread and total
 side (from the stored score interval vs the bookmaker line with the largest edge), and the results message adds
