@@ -86,7 +86,7 @@ def fetch_stats(league: str, db_path: Path | None = None, limit: int = SUMMARIES
     for gid in store.missing_stats(league, db_path, limit):
         try:
             r = espn.parse_hockey_summary(gid, summary(league, gid))
-        except Exception:  # noqa: BLE001 - one bad summary never stops the rest
+        except Exception:  # noqa: BLE001, S112 - one bad summary never stops the rest; retried next run
             continue
         if r:
             rows.append(r)
