@@ -127,3 +127,35 @@ def summary(df: pd.DataFrame) -> pd.DataFrame:
                                                   lean_correct=("lean_correct", "sum")).reset_index()
     out["hit_rate"] = out["lean_correct"] / out["graded"]
     return out
+
+
+def market_picks(df: pd.DataFrame) -> dict:
+    """{prediction_id: {"spread": pick, "total": pick}} from ``lines_vs_model`` rows.
+
+    A pick is the side whose model probability beats that bookmaker's no-vig probability, taken from the
+    bookmaker with the largest edge (line shopping, like the moneyline best price):
+        {"market", "side", "label", "line", "prob", "edge_pp", "odds", "ev", "bookmaker", "result"}
+    ``label`` reads like "BOS -6.5" or "Under 229.5"; ``result`` is the side that covered once settled.
+    """
+    out: dict = {}
+    if df.empty:
+        return out
+    for (pid, market), g in df.groupby(["prediction_id", "market"]):
+        a, b = SIDES[market]
+        best = None
+        for r in g.to_dict(orient="records"):
+            pa, na = r[f"p_model_{a}"], r[f"p_novig_{a}"]
+            side, prob, edge = (a, pa, pa - na) if pa >= na else (b, 1 - pa, na - pa)
+            odds = r[f"odds_{side}"]
+            if market == "total":
+                label = f"{'Over' if side == 'over' else 'Under'} {r['line']:g}"
+            else:
+                away, home = r["game"].split(" @ ")
+                label = f"{home} {r['line']:+g}" if side == "home" else f"{away} {-r['line']:+g}"
+            cand = {"market": market, "side": side, "label": label, "line": r["line"], "prob": float(prob),
+                    "edge_pp": float(edge * 100), "odds": float(odds), "ev": float(prob * odds - 1),
+                    "bookmaker": r["bookmaker"], "result": r["result"]}
+            if best is None or cand["edge_pp"] > best["edge_pp"]:
+                best = cand
+        out.setdefault(int(pid), {})[market] = best
+    return out

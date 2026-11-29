@@ -90,6 +90,13 @@ also carries the running flat-stake moneyline record and closing-line value (see
 On Mondays the report also sends a weekly summary of the previous Monday-Sunday: straight-up record, simulated
 moneyline record and ROI (flat stakes), closing-line value, totals lean record, best call and worst miss.
 
+**Spread and total picks.** Each game in the predictions message also lists the model's spread and total
+side (from the stored score interval vs the bookmaker line with the largest edge), and the results message adds
+their record ("Spread 3-8 · Totals 6-5"). In the first live weeks these picks were overconfident (spreads 47-55,
+totals 29-34 at about 57% stated confidence), so by default they are *tracked*: listed without 🔥 and never
+counted by `NBA_EDGE_NTFY_MIN_EDGE_PP`. Set `NBA_EDGE_NTFY_SPREAD_TOTAL` to `value` to rate them like moneyline
+picks or `off` to hide them.
+
 **Line-move alerts.** After each cycle job, games starting within 12 hours are checked: when the median no-vig
 moneyline probability of the model's pick has moved at least 4 percentage points since the prediction (same
 bookmakers, like for like), an alert says which way (📈 toward the pick, 📉 against it), the price change and the

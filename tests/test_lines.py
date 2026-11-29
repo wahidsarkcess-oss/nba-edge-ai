@@ -60,3 +60,18 @@ def test_push_and_incomplete_market(patch):
     d = lines.lines_vs_model()
     assert d["market"].tolist() == ["total"] and d.iloc[0]["result"] == "push"
     assert pd.isna(d.iloc[0]["lean_correct"]) or d.iloc[0]["lean_correct"] is None
+
+
+
+def test_market_picks_choose_value_side_and_label(patch):
+    # model home by 3.6 vs home -6.5: the value is on the away side (+6.5)
+    patch([_pred(actual_home_pts=110, actual_away_pts=105)],
+          [_q(2, "spread", "home", -6.5, 1.93, "2026-11-19T16:00:00Z"),
+           _q(2, "spread", "away", 6.5, 1.89, "2026-11-19T16:00:00Z"),
+           _q(3, "total", "over", 225.5, 1.87, "2026-11-19T14:30:00Z"),
+           _q(3, "total", "under", 225.5, 1.95, "2026-11-19T14:30:00Z")])
+    picks = lines.market_picks(lines.lines_vs_model())[1]
+    sp, tot = picks["spread"], picks["total"]
+    assert sp["side"] == "away" and sp["label"] == "GSW +6.5" and sp["edge_pp"] > 0 and sp["result"] == "away"
+    assert tot["side"] == "over" and tot["label"] == "Over 225.5" and tot["prob"] > 0.5
+    assert tot["ev"] == pytest.approx(tot["prob"] * 1.87 - 1)

@@ -89,6 +89,14 @@ def moneyline_edges(p, db_path=None) -> dict:
     return out
 
 
+def spread_total_mode() -> str:
+    """NBA_EDGE_NTFY_SPREAD_TOTAL: 'track' (default: shown, never flagged or counted as value), 'value' (flagged
+    and counted like moneyline picks) or 'off'. Spread/total probabilities come from a normal approximation of the
+    score interval and were overconfident in the first live weeks, hence the default."""
+    raw = os.environ.get("NBA_EDGE_NTFY_SPREAD_TOTAL", "").strip().lower()
+    return raw if raw in ("track", "value", "off") else "track"
+
+
 def predictions_message(since_iso: str, db_path=None, game_date: str | None = None) -> tuple[str, str] | None:
     sql = ("SELECT prediction_id, game_id, game_date, tipoff_utc, home_team, away_team, home_win_prob, "
            "pred_total, pred_margin, confidence FROM predictions WHERE created_at >= ?")
@@ -98,27 +106,36 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
     p = read_sql(sql + " ORDER BY tipoff_utc", params, path=db_path)
     if p.empty:
         return None
-    totals = {}
+    picks: dict = {}
     try:
-        from nba_edge.markets.lines import lines_vs_model
+        from nba_edge.markets.lines import lines_vs_model, market_picks
         lv = lines_vs_model(db_path)
         if not lv.empty:
-            t = lv[(lv["market"] == "total") & lv["prediction_id"].isin(p["prediction_id"])]
-            totals = {r.prediction_id: r for r in t.itertuples()}
-    except Exception:  # lines are optional context
-        totals = {}
+            picks = market_picks(lv[lv["prediction_id"].isin(p["prediction_id"])])
+    except Exception:  # noqa: BLE001 - lines are optional context
+        picks = {}
     try:
         edges = moneyline_edges(p, db_path)
     except Exception:  # noqa: BLE001 - odds are optional context
         edges = {}
     threshold = min_edge_pp()
     total, day = len(p), p["game_date"].iloc[0]
+
+    mode = spread_total_mode()
+
+    def game_edges(pid) -> list[float]:
+        e = [edges[pid]["edge_pp"]] if pid in edges else []
+        return e + ([x["edge_pp"] for x in (picks.get(pid) or {}).values()] if mode == "value" else [])
+
     if threshold > 0:
-        p = p[[edges.get(pid, {}).get("edge_pp", float("-inf")) >= threshold for pid in p["prediction_id"]]]
+        p = p[[max(game_edges(pid), default=float("-inf")) >= threshold for pid in p["prediction_id"]]]
         if p.empty:
+            what = "moneyline, spread or total" if mode == "value" else "moneyline"
             return (f"NBA EDGE: no value picks for {day}",
-                    f"{total} prediction(s) made; none beat the market by {threshold:g}+ pp.\n\n_Informational only._")
-    lines = []
+                    f"{total} game(s) predicted; no {what} pick beat the market by "
+                    f"{threshold:g}+ pp.\n\n_Informational only._")
+    hot = 3.0 if threshold <= 0 else threshold
+    lines, n_value = [], 0
     for r in p.itertuples():
         pick, prob = (r.home_team, r.home_win_prob) if r.home_win_prob >= 0.5 else (r.away_team, 1 - r.home_win_prob)
         tip = ""
@@ -128,19 +145,35 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
         line = f"**{r.away_team} @ {r.home_team}** {tip} - {pick} {prob:.0%}"
         if r.pred_total == r.pred_total and r.pred_total is not None:
             line += f", total {r.pred_total:.0f}"
-            t = totals.get(r.prediction_id)
-            if t is not None:
-                line += f" (O/U {t.line:g}: {t.model_lean} {t.lean_prob:.0%})"
         e = edges.get(r.prediction_id)
         if e is not None:
-            mark = "🔥 " if threshold > 0 or e["edge_pp"] >= 3 else ""
-            line += f"\n  {mark}edge {e['team']} {e['edge_pp']:+.1f} pp @ {e['odds']:.2f} (EV {e['ev']:+.0%})"
+            fire = e["edge_pp"] >= hot
+            n_value += fire
+            line += (f"\n  {'🔥 ' if fire else ''}ML {e['team']} {e['edge_pp']:+.1f} pp @ {e['odds']:.2f} "
+                     f"(EV {e['ev']:+.0%})")
+        for market in ("spread", "total") if mode != "off" else ():
+            m = (picks.get(r.prediction_id) or {}).get(market)
+            if m is None:
+                continue
+            if mode == "value":
+                fire = m["edge_pp"] >= hot
+                n_value += fire
+                line += (f"\n  {'🔥 ' if fire else ''}{market} {m['label']}: {m['prob']:.0%} "
+                         f"({m['edge_pp']:+.1f} pp @ {m['odds']:.2f})")
+            else:
+                line += f"\n  {market} {m['label']} @ {m['odds']:.2f} _(tracking)_"
         lines.append(line)
     if threshold > 0:
-        title = f"NBA EDGE: {len(p)} value pick(s) of {total} for {day}"
-        foot = f"\n\n_Edge >= {threshold:g} pp vs no-vig market. Informational only._"
+        title = f"NBA EDGE: {n_value} value pick(s) in {len(p)} of {total} games for {day}"
+        foot = (f"\n\n_🔥 = edge >= {threshold:g} pp vs the no-vig market "
+                f"({'moneyline, spread, total' if mode == 'value' else 'moneyline'}).")
+        foot += (" Spread/total picks are tracked, not rated: unproven so far." if mode == "track" else "")
+        foot += " Informational only._"
     else:
-        title, foot = f"NBA EDGE: {len(p)} prediction(s) for {day}", "\n\n_Informational only._"
+        title = f"NBA EDGE: {len(p)} prediction(s) for {day}"
+        foot = ("\n\n_🔥 = edge >= 3 pp vs the no-vig market."
+                + (" Spread/total picks are tracked, not rated: unproven so far." if mode == "track" else "")
+                + " Informational only._")
     return title, "\n".join(lines) + foot
 
 
@@ -156,10 +189,34 @@ def results_message(db_path=None, today=None) -> tuple[str, str] | None:
     rows = [f"{'✅' if c else '❌'} {a} {ap:.0f} @ {h} {hp:.0f}" for a, h, ap, hp, c in
             zip(p["away_team"], p["home_team"], p["actual_away_pts"], p["actual_home_pts"], p["correct"])]
     body = "\n".join(rows)
+    ats = spread_total_record_line(db_path, f"{day:%Y-%m-%d}")
+    if ats:
+        body += "\n\n" + ats
     record = running_record_line(db_path)
     if record:
         body += "\n\n" + record
     return f"NBA EDGE: {hits}/{len(p)} correct on {day:%b %d}", body
+
+
+def spread_total_record_line(db_path=None, game_date: str | None = None) -> str | None:
+    """Record of the spread and total picks (the side the model favours vs the market, at the line it was
+    priced at) for one game date; pushes are not counted."""
+    try:
+        from nba_edge.markets.lines import lines_vs_model, market_picks
+        lv = lines_vs_model(db_path)
+        if lv.empty:
+            return None
+        lv = lv[lv["game_date"] == game_date] if game_date else lv
+        picks = market_picks(lv)
+    except Exception:  # noqa: BLE001 - context only
+        return None
+    parts = []
+    for market, label in (("spread", "Spread"), ("total", "Totals")):
+        graded = [m for g in picks.values() if (m := g.get(market)) and m["result"] not in (None, "push")]
+        if graded:
+            w = sum(m["result"] == m["side"] for m in graded)
+            parts.append(f"{label} {w}-{len(graded) - w}")
+    return ("_" + " · ".join(parts) + "._") if parts else None
 
 
 def running_record_line(db_path=None) -> str | None:
