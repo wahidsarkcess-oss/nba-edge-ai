@@ -1,0 +1,69 @@
+"""Phone messages for other leagues (sent through nba_edge.cloud.notify.send).
+
+Picks are in tracking mode: listed with model probability and the bookmaker price at prediction time, never
+flagged as value, until a live record against the market exists.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+
+from nba_edge.leagues import LEAGUES
+from nba_edge.leagues.daily import load_predictions
+
+ET = ZoneInfo("America/New_York")
+
+
+def _pick(r) -> tuple[str, float, float | None]:
+    home = r["home_win_prob"] >= 0.5
+    team = r["home_abbr"] if home else r["away_abbr"]
+    price = r["ml_home"] if home else r["ml_away"]
+    return team, float(r["home_win_prob"] if home else 1 - r["home_win_prob"]), (None if pd.isna(price) else price)
+
+
+def picks_message(league: str, db_path=None, now: datetime | None = None, top: int = 12) -> tuple[str, str] | None:
+    """Today's (US Eastern) upcoming predictions: count, then the most confident ``top`` with prices."""
+    now = now or datetime.now(UTC)
+    day = now.astimezone(ET).date()
+    p = load_predictions(league, db_path)
+    if p.empty:
+        return None
+    tip = pd.to_datetime(p["tipoff_utc"], utc=True, errors="coerce")
+    p = p[(tip > now) & (tip.dt.tz_convert(ET).dt.date == day)].copy()
+    if p.empty:
+        return None
+    p["conf"] = p["home_win_prob"].where(p["home_win_prob"] >= 0.5, 1 - p["home_win_prob"])
+    with_odds = int(p["ml_home"].notna().sum())
+    lines = []
+    for r in p.sort_values("conf", ascending=False).head(top).to_dict(orient="records"):
+        team, prob, price = _pick(r)
+        t = pd.Timestamp(r["tipoff_utc"]).tz_convert(ET).strftime("%I:%M %p").lstrip("0")
+        lines.append(f"**{r['away_abbr']} @ {r['home_abbr']}** {t} - {team} {prob:.0%}"
+                     + (f" @ {price:.2f}" if price else "") + f", margin {abs(r['pred_margin']):.0f}")
+    more = len(p) - min(top, len(p))
+    body = "\n".join(lines) + (f"\n…and {more} more in the app." if more else "")
+    body += ("\n\n_Tracking mode: the model's picks are recorded with the price at prediction time; no edge is "
+             "claimed until the live record shows one. Informational only._")
+    short = LEAGUES[league]["short"]
+    return f"{short}: {len(p)} game(s) today, {with_odds} with odds (tracking)", body
+
+
+def results_line(league: str, db_path=None, day: date | None = None) -> str | None:
+    """'NCAAB yesterday: 41-22 (65%) · season 410-190 (68%)' from settled predictions."""
+    day = day or (datetime.now(ET).date() - timedelta(days=1))
+    p = load_predictions(league, db_path)
+    p = p[p["settled_at"].notna() & p["correct"].notna()]
+    if p.empty:
+        return None
+    y = p[p["game_date"] == day.isoformat()]
+    short = LEAGUES[league]["short"]
+    parts = []
+    if len(y):
+        w = int(y["correct"].sum())
+        parts.append(f"yesterday {w}-{len(y) - w} ({w / len(y):.0%})")
+    w = int(p["correct"].sum())
+    parts.append(f"to date {w}-{len(p) - w} ({w / len(p):.0%})")
+    return f"_{short} picks {' · '.join(parts)} (tracking)._"

@@ -1,0 +1,215 @@
+"""Other leagues: ESPN scoreboard parsing, storage and the team-rating model (synthetic data only)."""
+
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from nba_edge.leagues import espn, model, store
+
+
+def _event(gid="1", home="H", away="A", hs="80", as_="70", status="STATUS_FINAL", neutral=False, odds=None):
+    comp = {"neutralSite": neutral, "status": {"type": {"name": status}},
+            "competitors": [{"homeAway": "home", "score": hs, "team": {"id": home, "abbreviation": home,
+                                                                        "displayName": f"{home} U"}},
+                            {"homeAway": "away", "score": as_, "team": {"id": away, "abbreviation": away,
+                                                                         "displayName": f"{away} U"}}]}
+    if odds:
+        comp["odds"] = [odds]
+    return {"id": gid, "date": "2026-11-29T18:00Z", "competitions": [comp]}
+
+
+def test_parse_event_scores_status_and_odds():
+    r = espn.parse_event("ncaab", _event())
+    assert (r["home_id"], r["away_id"], r["home_score"], r["away_score"], r["status"]) == ("H", "A", 80, 70, "final")
+    up = espn.parse_event("ncaab", _event(status="STATUS_SCHEDULED", neutral=True, odds={
+        "provider": {"name": "DraftKings"}, "spread": -8.5, "overUnder": 141.5,
+        "moneyline": {"home": {"close": {"odds": "-395"}}, "away": {"close": {"odds": "+310"}}}}))
+    assert up["home_score"] is None and up["neutral"] == 1 and up["status"] == "scheduled"
+    assert up["spread_home"] == -8.5 and up["total_line"] == 141.5 and up["odds_provider"] == "DraftKings"
+    assert up["ml_home"] == pytest.approx(1 + 100 / 395, abs=1e-4) and up["ml_away"] == pytest.approx(4.10)
+    off = espn.parse_event("ncaab", _event(odds={"moneyline": {"home": {"close": {"odds": "OFF"}}}}))
+    assert off["ml_home"] is None
+    assert espn.parse_event("ncaab", {"id": "x", "competitions": [{"competitors": []}]}) is None
+
+
+def test_season_label():
+    assert espn.season_of("ncaab", date(2026, 11, 29)) == 2027
+    assert espn.season_of("ncaab", date(2027, 3, 20)) == 2027
+
+
+def test_store_keeps_odds_once_payload_drops_them(db_path):
+    pre = espn.parse_event("ncaab", _event(status="STATUS_SCHEDULED", odds={"spread": -3.5, "overUnder": 140}))
+    store.upsert_games([pre | {"game_date": "2026-11-29", "season": 2027}], db_path)
+    post = espn.parse_event("ncaab", _event())
+    store.upsert_games([post | {"game_date": "2026-11-29", "season": 2027}], db_path)
+    (g,) = store.load_games("ncaab", db_path).to_dict("records")
+    assert g["status"] == "final" and g["home_score"] == 80 and g["spread_home"] == -3.5 and g["total_line"] == 140
+
+
+def _league(seed=0, teams=12, days=80, start=date(2025, 11, 3)):
+    """Round-robin-ish synthetic season with known strengths; home teams get +3."""
+    rng = np.random.default_rng(seed)
+    off = {f"T{i}": 16 * (i - teams / 2) / teams for i in range(teams)}   # college-like spread of strength
+    dfn = {f"T{i}": 10 * (i - teams / 2) / teams for i in range(teams)}
+    names = list(off)
+    rows = []
+    for d in range(days):
+        day = start + timedelta(days=d)
+        order = rng.permutation(names)
+        for j in range(0, teams, 2):
+            h, a = order[j], order[j + 1]
+            hp = 72 + 3 + off[h] - dfn[a] + rng.normal(0, 7)
+            ap = 72 + off[a] - dfn[h] + rng.normal(0, 7)
+            rows.append({"league": "ncaab", "game_id": f"{d}-{j}", "season": 2026, "game_date": day.isoformat(),
+                         "home_id": h, "away_id": a, "neutral": 0, "status": "final", "home_score": round(hp),
+                         "away_score": round(ap), "spread_home": None, "total_line": None, "ml_home": None,
+                         "ml_away": None})
+    return pd.DataFrame(rows), off, dfn
+
+
+def test_model_recovers_strengths_and_home_edge():
+    games, off, dfn = _league()
+    g = model.prepare(games)
+    f = model.fit(g, pd.Timestamp("2026-02-01"), 2026, model.Params(half_life=1e6, alpha=0.5))
+    true = np.array([off[t] + dfn[t] for t in f.teams])
+    est = np.array([f.O[i] + f.D[i] for i in f.teams.values()])
+    assert np.corrcoef(true, est)[0, 1] > 0.9
+    assert 1.5 < f.hca < 4.5 and 70 < f.mu < 74
+    best, worst = max(off, key=lambda t: off[t] + dfn[t]), min(off, key=lambda t: off[t] + dfn[t])
+    p = f.predict(best, worst, 0, model.Params())
+    assert p["home_win_prob"] > 0.6 and p["pred_margin"] > 3 and p["known"]
+    assert f.predict("NEW", worst, 1, model.Params())["known"] is False
+
+
+def test_predict_day_uses_only_earlier_games():
+    games, _, _ = _league(days=40)
+    day = pd.Timestamp("2025-11-30")
+    base = model.predict_day(games, day, model.Params())
+    later = games.copy()
+    later.loc[pd.to_datetime(later["game_date"]) >= day, ["home_score", "away_score"]] = [200, 0]  # change the future
+    assert np.allclose(model.predict_day(later, day, model.Params())["home_win_prob"], base["home_win_prob"])
+
+
+def test_backtest_and_metrics():
+    games, _, _ = _league(days=60)
+    bt = model.backtest(games, [2026], model.Params())
+    m = model.metrics(bt)
+    assert m["n"] > 200 and 0.5 < m["accuracy"] <= 1 and m["log_loss"] < 0.69
+
+
+# ---------------------------------------------------------------- daily cycle
+from datetime import UTC, datetime
+
+from nba_edge.db import get_connection
+from nba_edge.leagues import daily
+
+
+def _history(db, days=40):
+    games, _, _ = _league(days=days)
+    rows = games.assign(tipoff_utc=games["game_date"] + "T23:00Z", home_name=games["home_id"] + " U",
+                        away_name=games["away_id"] + " U", home_abbr=games["home_id"], away_abbr=games["away_id"],
+                        odds_provider=None).to_dict("records")
+    store.upsert_games(rows, db)
+    return games
+
+
+def _upcoming(gid, home, away, day="2025-12-13", tip="2025-12-13T23:00Z", status="scheduled", hs=None, as_=None):
+    return {"league": "ncaab", "game_id": gid, "season": 2026, "game_date": day, "tipoff_utc": tip, "home_id": home,
+            "home_name": home, "home_abbr": home, "away_id": away, "away_name": away, "away_abbr": away, "neutral": 0,
+            "status": status, "home_score": hs, "away_score": as_, "spread_home": -6.5, "total_line": 150.5,
+            "ml_home": 1.4, "ml_away": 3.1, "odds_provider": "DraftKings"}
+
+
+NOW = datetime(2025, 12, 13, 15, 0, tzinfo=UTC)
+
+
+def test_predict_once_with_odds_and_horizon(db_path):
+    _history(db_path)
+    store.upsert_games([_upcoming("U1", "T11", "T0"), _upcoming("U2", "T1", "T2", "2025-12-16", "2025-12-16T23:00Z")],
+                       db_path)
+    assert daily.predict("ncaab", db_path, NOW) == 1            # U2 is beyond the 36 h horizon
+    assert daily.predict("ncaab", db_path, NOW) == 0            # never predicted twice
+    (p,) = daily.load_predictions("ncaab", db_path).to_dict("records")
+    assert p["game_id"] == "U1" and p["home_win_prob"] > 0.7 and p["spread_home"] == -6.5 and p["ml_home"] == 1.4
+    assert p["model_version"] == "ncaab-ratings-v1" and p["home_games"] > 0
+    import sqlite3
+    with pytest.raises(sqlite3.DatabaseError), get_connection(db_path) as conn:
+        conn.execute("UPDATE league_predictions SET home_win_prob = 0.1")
+    with pytest.raises(sqlite3.DatabaseError), get_connection(db_path) as conn:
+        conn.execute("DELETE FROM league_predictions")
+
+
+def test_settle_once(db_path):
+    _history(db_path)
+    store.upsert_games([_upcoming("U1", "T11", "T0")], db_path)
+    daily.predict("ncaab", db_path, NOW)
+    assert daily.settle("ncaab", db_path, NOW) == 0             # not final yet
+    store.upsert_games([_upcoming("U1", "T11", "T0", status="final", hs=81, as_=70)], db_path)
+    assert daily.settle("ncaab", db_path, NOW) == 1
+    (p,) = daily.load_predictions("ncaab", db_path).to_dict("records")
+    assert (p["home_score"], p["away_score"], p["correct"]) == (81, 70, 1) and p["settled_at"]
+    assert daily.settle("ncaab", db_path, NOW) == 0
+
+
+def test_cycle_backfills_when_empty_and_enabled_leagues(db_path, monkeypatch):
+    calls = []
+
+    def fake_fetch(league, start, end):
+        calls.append((start, end))
+        return []
+    monkeypatch.setattr(daily, "MIN_HISTORY", 10)
+    out = daily.cycle("ncaab", db_path, NOW, fetch=fake_fetch)
+    assert calls[0] == (date(2024, 11, 1), date(2025, 12, 13))   # previous + current season
+    assert calls[1] == (date(2025, 12, 12), date(2025, 12, 14))  # refresh yesterday..tomorrow (ET)
+    assert out == {"backfilled": 0, "refreshed": 0, "settled": 0, "predicted": 0}
+    _history(db_path)
+    calls.clear()
+    daily.cycle("ncaab", db_path, NOW, fetch=fake_fetch)
+    assert len(calls) == 1                                        # history present: no backfill
+    monkeypatch.delenv("NBA_EDGE_LEAGUES", raising=False)
+    assert daily.enabled_leagues() == ["ncaab"]
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "")
+    assert daily.enabled_leagues() == []
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "ncaab, nope")
+    assert daily.enabled_leagues() == ["ncaab"]
+
+
+def test_picks_message_and_results_line(db_path):
+    from nba_edge.leagues import messages
+    _history(db_path)
+    store.upsert_games([_upcoming("U1", "T11", "T0"), _upcoming("U2", "T1", "T10", tip="2025-12-13T20:00Z")], db_path)
+    daily.predict("ncaab", db_path, NOW)
+    title, body = messages.picks_message("ncaab", db_path, NOW, top=1)
+    assert title == "NCAAB: 2 game(s) today, 2 with odds (tracking)"
+    assert body.count("**") == 2 and "…and 1 more in the app." in body and "Tracking mode" in body
+    assert messages.picks_message("ncaab", db_path, datetime(2025, 12, 14, 12, 0, tzinfo=UTC)) is None  # tipped
+    assert messages.results_line("ncaab", db_path, date(2025, 12, 13)) is None                          # unsettled
+    store.upsert_games([_upcoming("U1", "T11", "T0", status="final", hs=80, as_=60),
+                        _upcoming("U2", "T1", "T10", tip="2025-12-13T20:00Z", status="final", hs=60, as_=90)], db_path)
+    daily.settle("ncaab", db_path, NOW)
+    line = messages.results_line("ncaab", db_path, date(2025, 12, 13))
+    assert line == "_NCAAB picks yesterday 2-0 (100%) · to date 2-0 (100%) (tracking)._"
+
+
+def test_pipeline_runs_league_cycle_and_sends_picks(db_path, monkeypatch):
+    from nba_edge import scheduler_job
+    from nba_edge.cloud import job as J
+    from nba_edge.cloud import notify, storage
+    from nba_edge.leagues import messages
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "ncaab")
+    monkeypatch.setenv("NBA_EDGE_NTFY_TOPIC", "t")
+    cycles, sent = [], []
+    monkeypatch.setattr(storage, "pull", lambda *a, **k: {})
+    monkeypatch.setattr(storage, "push", lambda *a, **k: {})
+    monkeypatch.setattr(scheduler_job, "main", lambda argv: 0)
+    monkeypatch.setattr(daily, "cycle", lambda league, *a, **k: cycles.append(league) or {})
+    monkeypatch.setattr(notify, "send", lambda title, msg, **k: sent.append(title) or True)
+    monkeypatch.setattr(notify, "predictions_message", lambda *a, **k: None)
+    monkeypatch.setattr(messages, "picks_message", lambda league, *a, **k: (f"{league} picks", "x"))
+    assert J.main(["run"]) == 0 and cycles == ["ncaab"] and sent == ["ncaab picks"]
+    sent.clear()
+    assert J.main(["cycle"]) == 0 and cycles == ["ncaab", "ncaab"] and sent == []   # picks only after the daily run
+    monkeypatch.setattr(daily, "cycle", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("espn down")))
+    assert J.main(["cycle"]) == 0                                                  # never fails the NBA pipeline

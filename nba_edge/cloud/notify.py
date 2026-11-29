@@ -183,8 +183,9 @@ def results_message(db_path=None, today=None) -> tuple[str, str] | None:
                  "FROM predictions WHERE game_date = ? AND settled_at IS NOT NULL", (f"{day:%Y-%m-%d}",),
                  path=db_path)
     p = p.dropna(subset=["correct"])
-    if p.empty:
-        return None
+    if p.empty:   # no NBA games that day: still report other leagues
+        leagues = _league_result_lines(db_path, day)
+        return (f"NBA EDGE: results for {day:%b %d}", leagues) if leagues else None
     hits = int(p["correct"].sum())
     rows = [f"{'✅' if c else '❌'} {a} {ap:.0f} @ {h} {hp:.0f}" for a, h, ap, hp, c in
             zip(p["away_team"], p["home_team"], p["actual_away_pts"], p["actual_home_pts"], p["correct"])]
@@ -195,7 +196,18 @@ def results_message(db_path=None, today=None) -> tuple[str, str] | None:
     record = running_record_line(db_path)
     if record:
         body += "\n\n" + record
+    leagues = _league_result_lines(db_path, day)
+    if leagues:
+        body += "\n" + leagues
     return f"NBA EDGE: {hits}/{len(p)} correct on {day:%b %d}", body
+
+
+def _league_result_lines(db_path=None, day=None) -> str:
+    try:
+        from nba_edge.leagues import daily, messages
+        return "\n".join(x for lg in daily.enabled_leagues() if (x := messages.results_line(lg, db_path, day)))
+    except Exception:  # noqa: BLE001 - context only
+        return ""
 
 
 def spread_total_record_line(db_path=None, game_date: str | None = None) -> str | None:

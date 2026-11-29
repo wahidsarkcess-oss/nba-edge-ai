@@ -90,6 +90,17 @@ also carries the running flat-stake moneyline record and closing-line value (see
 On Mondays the report also sends a weekly summary of the previous Monday-Sunday: straight-up record, simulated
 moneyline record and ROI (flat stakes), closing-line value, totals lean record, best call and worst miss.
 
+**College basketball (and other leagues).** `nba_edge/leagues/` runs a separate, league-agnostic engine on
+ESPN's public scoreboard: every pipeline run refreshes yesterday-to-tomorrow (results, fixtures, DraftKings odds),
+settles finished games and predicts each game tipping off within 36 hours once (`league_predictions`, saved with
+the price at that moment). The model is a ridge-fitted offense/defense team rating with home court; tuned on
+2025-26 and tested on 2026-27 games (79% of winners, 67% when both teams have 5+ games; 60-80% confidence ran
+6-8 points high). The first run backfills the previous and current season (~300 ESPN requests, a few minutes).
+After the daily run a phone message lists today's games (the 12 most confident with prices), and the results
+message adds the college record. Picks are in **tracking mode**: no edge is claimed until the live record against
+DraftKings shows one. Leagues: repository variable `NBA_EDGE_LEAGUES` (default `ncaab`; `none` turns it off).
+Backtests: `python -m nba_edge.leagues.cli backtest ncaab --seasons 2026`.
+
 **Spread and total picks.** Each game in the predictions message also lists the model's spread and total
 side (from the stored score interval vs the bookmaker line with the largest edge), and the results message adds
 their record ("Spread 3-8 · Totals 6-5"). In the first live weeks these picks were overconfident (spreads 47-55,

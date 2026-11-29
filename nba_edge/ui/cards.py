@@ -126,3 +126,37 @@ def evidence_hero(s: dict, perf: dict | None = None) -> str:
             f'<div class="edge-spot-pick">{have}<span class="edge-of"> / {target}</span></div>'
             f'<div class="edge-meta">eligible model-vs-market comparisons · {int(s.get("remaining") or 0)} to go</div>'
             f'</div></div>{side}</div>')
+
+
+def league_card(r: dict) -> str:
+    """One prediction of another league (``league_predictions`` row)."""
+    p_home = float(r["home_win_prob"])
+    home_pick = p_home >= 0.5
+    pick = r["home_abbr"] if home_pick else r["away_abbr"]
+    price = _num(r.get("ml_home") if home_pick else r.get("ml_away"))
+    hs, as_ = _num(r.get("home_score")), _num(r.get("away_score"))
+    if hs is not None and as_ is not None and _num(r.get("correct")) is not None:
+        res = ('<span class="edge-chip green">Won</span>' if int(r["correct"]) else
+               '<span class="edge-chip red">Lost</span>')
+        final = f' · Final <b>{as_:.0f}–{hs:.0f}</b>'
+    else:
+        res, final = '<span class="edge-chip blue">Pending</span>', ""
+    tip = pd.Timestamp(r["tipoff_utc"]).tz_convert("America/New_York").strftime("%I:%M %p").lstrip("0") \
+        if r.get("tipoff_utc") else ""
+    line = []
+    if _num(r.get("spread_home")) is not None:
+        line.append(f'{_e(r["home_abbr"])} {float(r["spread_home"]):+g}')
+    if _num(r.get("total_line")) is not None:
+        line.append(f'O/U {float(r["total_line"]):g}')
+    market = " · ".join(line) or "no odds yet"
+    neutral = " · neutral" if int(r.get("neutral") or 0) else ""
+    return (f'<div class="edge-card"><div class="edge-card-head"><div>'
+            f'<div class="edge-teams">{_e(r["away_abbr"])}<span class="at">@</span>{_e(r["home_abbr"])}</div>'
+            f'<div class="edge-meta">{_e(r.get("away_name"))} at {_e(r.get("home_name"))} · {tip} ET{neutral}</div>'
+            f'</div>{res}</div>'
+            f'{_bar(r["away_abbr"], r["home_abbr"], p_home)}'
+            f'<div class="edge-card-foot"><span>Pick <b>{_e(pick)}</b>'
+            + (f' @ {price:.2f}' if price else "")
+            + f' · Pred {float(r["pred_away_pts"]):.0f}–{float(r["pred_home_pts"]):.0f}{final}</span>'
+            f'<span class="edge-chip gray">tracking</span></div>'
+            f'<div class="edge-meta">Market {market}</div></div>')
