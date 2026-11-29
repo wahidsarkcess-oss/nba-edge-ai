@@ -97,3 +97,119 @@ def test_backtest_and_metrics():
     bt = model.backtest(games, [2026], model.Params())
     m = model.metrics(bt)
     assert m["n"] > 200 and 0.5 < m["accuracy"] <= 1 and m["log_loss"] < 0.69
+
+
+# ---------------------------------------------------------------- daily cycle
+from datetime import UTC, datetime
+
+from nba_edge.db import get_connection
+from nba_edge.leagues import daily
+
+
+def _history(db, days=40):
+    games, _, _ = _league(days=days)
+    rows = games.assign(tipoff_utc=games["game_date"] + "T23:00Z", home_name=games["home_id"] + " U",
+                        away_name=games["away_id"] + " U", home_abbr=games["home_id"], away_abbr=games["away_id"],
+                        odds_provider=None).to_dict("records")
+    store.upsert_games(rows, db)
+    return games
+
+
+def _upcoming(gid, home, away, day="2025-12-13", tip="2025-12-13T23:00Z", status="scheduled", hs=None, as_=None):
+    return {"league": "ncaab", "game_id": gid, "season": 2026, "game_date": day, "tipoff_utc": tip, "home_id": home,
+            "home_name": home, "home_abbr": home, "away_id": away, "away_name": away, "away_abbr": away, "neutral": 0,
+            "status": status, "home_score": hs, "away_score": as_, "spread_home": -6.5, "total_line": 150.5,
+            "ml_home": 1.4, "ml_away": 3.1, "odds_provider": "DraftKings"}
+
+
+NOW = datetime(2025, 12, 13, 15, 0, tzinfo=UTC)
+
+
+def test_predict_once_with_odds_and_horizon(db_path):
+    _history(db_path)
+    store.upsert_games([_upcoming("U1", "T11", "T0"), _upcoming("U2", "T1", "T2", "2025-12-16", "2025-12-16T23:00Z")],
+                       db_path)
+    assert daily.predict("ncaab", db_path, NOW) == 1            # U2 is beyond the 36 h horizon
+    assert daily.predict("ncaab", db_path, NOW) == 0            # never predicted twice
+    (p,) = daily.load_predictions("ncaab", db_path).to_dict("records")
+    assert p["game_id"] == "U1" and p["home_win_prob"] > 0.7 and p["spread_home"] == -6.5 and p["ml_home"] == 1.4
+    assert p["model_version"] == "ncaab-ratings-v1" and p["home_games"] > 0
+    import sqlite3
+    with pytest.raises(sqlite3.DatabaseError), get_connection(db_path) as conn:
+        conn.execute("UPDATE league_predictions SET home_win_prob = 0.1")
+    with pytest.raises(sqlite3.DatabaseError), get_connection(db_path) as conn:
+        conn.execute("DELETE FROM league_predictions")
+
+
+def test_settle_once(db_path):
+    _history(db_path)
+    store.upsert_games([_upcoming("U1", "T11", "T0")], db_path)
+    daily.predict("ncaab", db_path, NOW)
+    assert daily.settle("ncaab", db_path, NOW) == 0             # not final yet
+    store.upsert_games([_upcoming("U1", "T11", "T0", status="final", hs=81, as_=70)], db_path)
+    assert daily.settle("ncaab", db_path, NOW) == 1
+    (p,) = daily.load_predictions("ncaab", db_path).to_dict("records")
+    assert (p["home_score"], p["away_score"], p["correct"]) == (81, 70, 1) and p["settled_at"]
+    assert daily.settle("ncaab", db_path, NOW) == 0
+
+
+def test_cycle_backfills_when_empty_and_enabled_leagues(db_path, monkeypatch):
+    calls = []
+
+    def fake_fetch(league, start, end):
+        calls.append((start, end))
+        return []
+    monkeypatch.setattr(daily, "MIN_HISTORY", 10)
+    out = daily.cycle("ncaab", db_path, NOW, fetch=fake_fetch)
+    assert calls[0] == (date(2024, 11, 1), date(2025, 12, 13))   # previous + current season
+    assert calls[1] == (date(2025, 12, 12), date(2025, 12, 14))  # refresh yesterday..tomorrow (ET)
+    assert out == {"backfilled": 0, "refreshed": 0, "settled": 0, "predicted": 0}
+    _history(db_path)
+    calls.clear()
+    daily.cycle("ncaab", db_path, NOW, fetch=fake_fetch)
+    assert len(calls) == 1                                        # history present: no backfill
+    monkeypatch.delenv("NBA_EDGE_LEAGUES", raising=False)
+    assert daily.enabled_leagues() == ["ncaab"]
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "")
+    assert daily.enabled_leagues() == []
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "ncaab, nope")
+    assert daily.enabled_leagues() == ["ncaab"]
+
+
+def test_picks_message_and_results_line(db_path):
+    from nba_edge.leagues import messages
+    _history(db_path)
+    store.upsert_games([_upcoming("U1", "T11", "T0"), _upcoming("U2", "T1", "T10", tip="2025-12-13T20:00Z")], db_path)
+    daily.predict("ncaab", db_path, NOW)
+    title, body = messages.picks_message("ncaab", db_path, NOW, top=1)
+    assert title == "NCAAB: 2 game(s) today, 2 with odds (tracking)"
+    assert body.count("**") == 2 and "…and 1 more in the app." in body and "Tracking mode" in body
+    assert messages.picks_message("ncaab", db_path, datetime(2025, 12, 14, 12, 0, tzinfo=UTC)) is None  # tipped
+    assert messages.results_line("ncaab", db_path, date(2025, 12, 13)) is None                          # unsettled
+    store.upsert_games([_upcoming("U1", "T11", "T0", status="final", hs=80, as_=60),
+                        _upcoming("U2", "T1", "T10", tip="2025-12-13T20:00Z", status="final", hs=60, as_=90)], db_path)
+    daily.settle("ncaab", db_path, NOW)
+    line = messages.results_line("ncaab", db_path, date(2025, 12, 13))
+    assert line == "_NCAAB picks yesterday 2-0 (100%) · to date 2-0 (100%) (tracking)._"
+
+
+def test_pipeline_runs_league_cycle_and_sends_picks(db_path, monkeypatch):
+    from nba_edge import scheduler_job
+    from nba_edge.cloud import job as J
+    from nba_edge.cloud import notify, storage
+    from nba_edge.leagues import messages
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "ncaab")
+    monkeypatch.setenv("NBA_EDGE_NTFY_TOPIC", "t")
+    cycles, sent = [], []
+    monkeypatch.setattr(storage, "pull", lambda *a, **k: {})
+    monkeypatch.setattr(storage, "push", lambda *a, **k: {})
+    monkeypatch.setattr(scheduler_job, "main", lambda argv: 0)
+    monkeypatch.setattr(daily, "cycle", lambda league, *a, **k: cycles.append(league) or {})
+    monkeypatch.setattr(notify, "send", lambda title, msg, **k: sent.append(title) or True)
+    monkeypatch.setattr(notify, "predictions_message", lambda *a, **k: None)
+    monkeypatch.setattr(messages, "picks_message", lambda league, *a, **k: (f"{league} picks", "x"))
+    assert J.main(["run"]) == 0 and cycles == ["ncaab"] and sent == ["ncaab picks"]
+    sent.clear()
+    assert J.main(["cycle"]) == 0 and cycles == ["ncaab", "ncaab"] and sent == []   # picks only after the daily run
+    monkeypatch.setattr(daily, "cycle", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("espn down")))
+    assert J.main(["cycle"]) == 0                                                  # never fails the NBA pipeline

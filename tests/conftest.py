@@ -18,6 +18,12 @@ from nba_edge.db import init_db
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def _no_other_leagues(monkeypatch):
+    """Other leagues fetch live ESPN data in the pipeline; tests opt in explicitly (NBA_EDGE_LEAGUES)."""
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "")
+
+
 @pytest.fixture
 def db_path(tmp_path, monkeypatch) -> Path:
     path = tmp_path / "test.db"

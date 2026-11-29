@@ -122,6 +122,9 @@ def main(argv: list[str] | None = None) -> int:
         if job == "report" and codes[job] == 0:
             _mark_report()
 
+    if argv[0] in ("auto", "cycle", "run"):
+        _leagues_cycle()
+
     try:
         print("push:", storage.push(("db", "logs")), flush=True)
     except storage.StorageError as exc:
@@ -132,6 +135,17 @@ def main(argv: list[str] | None = None) -> int:
     ok = all(c in OK_CODES for c in codes.values())
     _notify(argv[0], jobs, codes, ok, started)
     return 0 if ok else 1
+
+
+def _leagues_cycle() -> None:
+    """Other leagues (NBA_EDGE_LEAGUES, default ncaab): refresh, settle, predict. A failure here is reported as a
+    warning and never fails the NBA pipeline."""
+    from nba_edge.leagues import daily
+    for league in daily.enabled_leagues():
+        try:
+            print(f"league {league}:", daily.cycle(league), flush=True)
+        except Exception as exc:  # noqa: BLE001 - isolate other leagues from the NBA pipeline
+            _annotate("warning", f"league {league}: {type(exc).__name__}: {exc}")
 
 
 def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> None:
@@ -153,6 +167,12 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
             if msg and notify.send(*msg[:2], tags="chart_with_upwards_trend"):
                 line_alerts.mark_sent(msg[2])
                 storage.push(("db",))  # keep the sent-alert record so the next cycle does not repeat it
+        if "run" in jobs:   # once a day: other leagues' picks for today
+            from nba_edge.leagues import daily, messages
+            for league in daily.enabled_leagues():
+                msg = messages.picks_message(league)
+                if msg:
+                    notify.send(*msg, tags="mortar_board")
         if "report" in jobs:
             msg = notify.results_message()
             if msg:

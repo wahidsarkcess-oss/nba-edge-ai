@@ -490,6 +490,35 @@ CREATE TABLE IF NOT EXISTS league_games (
 );
 CREATE INDEX IF NOT EXISTS ix_league_games_date ON league_games(league, game_date);
 
+-- other leagues' predictions: one per game and model version, immutable except the outcome columns
+CREATE TABLE IF NOT EXISTS league_predictions (
+    prediction_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+    league         TEXT NOT NULL,
+    game_id        TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    model_version  TEXT NOT NULL,
+    game_date      TEXT NOT NULL,
+    tipoff_utc     TEXT,
+    home_id TEXT NOT NULL, home_name TEXT, home_abbr TEXT,
+    away_id TEXT NOT NULL, away_name TEXT, away_abbr TEXT,
+    neutral        INTEGER NOT NULL DEFAULT 0,
+    home_win_prob  REAL NOT NULL,
+    pred_home_pts  REAL, pred_away_pts REAL, pred_margin REAL, pred_total REAL,
+    home_games     INTEGER, away_games INTEGER,      -- games each team had played this season
+    spread_home    REAL, total_line REAL, ml_home REAL, ml_away REAL, odds_provider TEXT,  -- at prediction time
+    home_score     REAL, away_score REAL, correct INTEGER, settled_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_league_predictions ON league_predictions(league, game_id, model_version);
+CREATE TRIGGER IF NOT EXISTS trg_league_predictions_immutable
+BEFORE UPDATE OF league, game_id, created_at, model_version, home_id, away_id, home_win_prob, pred_margin,
+                 pred_total, spread_home, total_line, ml_home, ml_away ON league_predictions
+BEGIN SELECT RAISE(ABORT, 'league predictions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_league_predictions_settle_once
+BEFORE UPDATE OF home_score, away_score, correct, settled_at ON league_predictions WHEN OLD.settled_at IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'league prediction already settled'); END;
+CREATE TRIGGER IF NOT EXISTS trg_league_predictions_no_delete BEFORE DELETE ON league_predictions
+BEGIN SELECT RAISE(ABORT, 'league predictions cannot be deleted'); END;
+
 -- phone notifications already sent (e.g. one line-move alert per prediction and direction)
 CREATE TABLE IF NOT EXISTS notification_log (
     key         TEXT PRIMARY KEY,
