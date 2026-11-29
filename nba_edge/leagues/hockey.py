@@ -13,7 +13,7 @@ started (summary) stands in for it. Unknown goalies get the league save percenta
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -25,7 +25,8 @@ from nba_edge.leagues import model
 class HockeyParams:
     w_shots: float = 0.5
     goalie_k: float = 1000.0
-    rating: model.Params = model.Params(half_life=10000, prior_weight=0.5, alpha=30.0, dist="poisson", ot_home=0.5)
+    rating: model.Params = field(default_factory=lambda: model.Params(
+        half_life=10000, prior_weight=0.5, alpha=30.0, dist="poisson", ot_home=0.5))
 
 
 def prepare(games: pd.DataFrame, stats: pd.DataFrame) -> pd.DataFrame:
