@@ -64,23 +64,23 @@ def fit(games: pd.DataFrame, as_of: pd.Timestamp, season: int, p: Params) -> Fit
     age = (as_of - g["date"]).dt.days.to_numpy(dtype=float)
     w = 0.5 ** (age / p.half_life) * np.where(g["season"].to_numpy() == season, 1.0, p.prior_weight)
     neutral = g["neutral"].to_numpy(dtype=float)
-    # unknowns: [mu, hca, O_0..O_n-1, D_0..D_n-1]; two observations per game
+    # unknowns: [mu, hca, O_0..O_n-1, D_0..D_n-1]; two observations per game, each touching 4 unknowns,
+    # so the normal equations are accumulated directly (no dense design matrix)
     k = 2 + 2 * n
-    m = len(g)
-    rows = np.arange(2 * m)
-    X = np.zeros((2 * m, k))
-    X[:, 0] = 1.0
-    X[:m, 1] = 1.0 - neutral
-    X[rows[:m], 2 + hi] = 1.0          # home offence
-    X[rows[:m], 2 + n + ai] = -1.0     # away defence
-    X[rows[m:], 2 + ai] = 1.0          # away offence
-    X[rows[m:], 2 + n + hi] = -1.0     # home defence
+    zero = np.zeros(len(g), dtype=int)
+    cols = np.vstack([np.column_stack([zero, zero + 1, 2 + hi, 2 + n + ai]),     # home points
+                      np.column_stack([zero, zero + 1, 2 + ai, 2 + n + hi])])    # away points
+    vals = np.vstack([np.column_stack([np.ones(len(g)), 1.0 - neutral, np.ones(len(g)), -np.ones(len(g))]),
+                      np.column_stack([np.ones(len(g)), np.zeros(len(g)), np.ones(len(g)), -np.ones(len(g))])])
     y = np.concatenate([g["home_score"].to_numpy(float), g["away_score"].to_numpy(float)])
     ww = np.concatenate([w, w])
-    Xw = X * ww[:, None]
-    A = X.T @ Xw
+    A = np.zeros((k, k))
+    b = np.zeros(k)
+    for i in range(4):
+        np.add.at(b, cols[:, i], ww * vals[:, i] * y)
+        for j in range(4):
+            np.add.at(A, (cols[:, i], cols[:, j]), ww * vals[:, i] * vals[:, j])
     A[2:, 2:] += p.alpha * np.eye(2 * n)
-    b = Xw.T @ y
     sol = np.linalg.solve(A, b)
     cur = g[g["season"] == season]
     counts = pd.concat([cur["home_id"], cur["away_id"]]).value_counts().to_dict()
@@ -141,7 +141,7 @@ def metrics(bt: pd.DataFrame) -> dict:
     q = np.clip(bt["home_win_prob"].to_numpy(float), 1e-6, 1 - 1e-6)
     margin = (bt["home_score"] - bt["away_score"]).to_numpy(float)
     total = (bt["home_score"] + bt["away_score"]).to_numpy(float)
-    return {"n": int(len(bt)), "accuracy": float(((q >= 0.5) == y).mean()),
+    return {"n": len(bt), "accuracy": float(((q >= 0.5) == y).mean()),
             "log_loss": float(-(y * np.log(q) + (1 - y) * np.log(1 - q)).mean()),
             "brier": float(((q - y) ** 2).mean()),
             "margin_mae": float(np.abs(bt["pred_margin"].to_numpy() - margin).mean()),

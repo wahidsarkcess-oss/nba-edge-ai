@@ -10,13 +10,14 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from nba_edge.leagues import LEAGUES, espn, model, store
 
 
 def refresh(league: str, db_path=None, today: date | None = None, back: int = 1, ahead: int = 2) -> dict:
-    today = today or date.today()
+    today = today or datetime.now(UTC).astimezone(ZoneInfo("America/New_York")).date()  # scoreboard dates are ET
     rows = espn.fetch_range(league, today - timedelta(days=back), today + timedelta(days=ahead))
     return {"games": store.upsert_games(rows, db_path)}
 
