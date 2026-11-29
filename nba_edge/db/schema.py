@@ -472,6 +472,24 @@ BEGIN SELECT RAISE(ABORT, 'pregame updates are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS trg_pregame_updates_no_delete BEFORE DELETE ON pregame_updates
 BEGIN SELECT RAISE(ABORT, 'pregame updates cannot be deleted'); END;
 
+-- other leagues (nba_edge/leagues): ESPN scoreboard games; odds are the latest captured before tipoff
+CREATE TABLE IF NOT EXISTS league_games (
+    league        TEXT NOT NULL,
+    game_id       TEXT NOT NULL,
+    season        INTEGER NOT NULL,
+    game_date     TEXT NOT NULL,                 -- ESPN scoreboard date (US Eastern)
+    tipoff_utc    TEXT,
+    home_id       TEXT NOT NULL, home_name TEXT, home_abbr TEXT,
+    away_id       TEXT NOT NULL, away_name TEXT, away_abbr TEXT,
+    neutral       INTEGER NOT NULL DEFAULT 0,
+    status        TEXT NOT NULL,
+    home_score    REAL, away_score REAL,
+    spread_home   REAL, total_line REAL, ml_home REAL, ml_away REAL, odds_provider TEXT,
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+CREATE INDEX IF NOT EXISTS ix_league_games_date ON league_games(league, game_date);
+
 -- phone notifications already sent (e.g. one line-move alert per prediction and direction)
 CREATE TABLE IF NOT EXISTS notification_log (
     key         TEXT PRIMARY KEY,

@@ -1,0 +1,155 @@
+"""Team-rating model for leagues without the NBA feature set (college basketball first).
+
+Points model, fitted by weighted ridge regression on every earlier game:
+
+    home_pts = mu + hca * (not neutral) + O[home] - D[away] + e
+    away_pts = mu                       + O[away] - D[home] + e
+
+O = offensive rating, D = defensive rating (points prevented), mu = league scoring level, hca = home-court
+advantage. Weights decay with age (``half_life`` days); games from earlier seasons are further multiplied by
+``prior_weight`` so last season acts as a prior that the new season quickly overrides. Ridge (``alpha``) shrinks
+teams with few games toward average. Margin = home_pts - away_pts; win probability = Phi(margin / sigma).
+
+Leakage: ``predict_day`` fits only on games strictly before the day being predicted.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+
+import numpy as np
+import pandas as pd
+from scipy.stats import norm
+
+
+@dataclass(frozen=True)
+class Params:
+    half_life: float = 45.0      # days
+    prior_weight: float = 0.35   # multiplier for games from earlier seasons
+    alpha: float = 4.0           # ridge penalty on O and D
+    sigma: float = 11.0          # margin standard deviation for win probability
+    total_sigma: float = 17.0
+
+
+@dataclass
+class Fit:
+    teams: dict              # team_id -> index
+    O: np.ndarray
+    D: np.ndarray
+    mu: float
+    hca: float
+    n_games: dict            # team_id -> weighted games (current season)
+
+    def predict(self, home: str, away: str, neutral: int, p: Params) -> dict:
+        ih, ia = self.teams.get(home), self.teams.get(away)
+        oh, dh = (self.O[ih], self.D[ih]) if ih is not None else (0.0, 0.0)
+        oa, da = (self.O[ia], self.D[ia]) if ia is not None else (0.0, 0.0)
+        hp = self.mu + (0.0 if neutral else self.hca) + oh - da
+        ap = self.mu + oa - dh
+        margin = hp - ap
+        return {"pred_home_pts": hp, "pred_away_pts": ap, "pred_margin": margin, "pred_total": hp + ap,
+                "home_win_prob": float(norm.cdf(margin / p.sigma)),
+                "known": ih is not None and ia is not None}
+
+
+def fit(games: pd.DataFrame, as_of: pd.Timestamp, season: int, p: Params) -> Fit | None:
+    """Fit on final games before ``as_of`` (a date). ``season`` is the season being predicted."""
+    g = games[(games["status"] == "final") & (games["date"] < as_of)].dropna(subset=["home_score", "away_score"])
+    if len(g) < 50:
+        return None
+    teams = {t: i for i, t in enumerate(pd.unique(pd.concat([g["home_id"], g["away_id"]])))}
+    n = len(teams)
+    hi = g["home_id"].map(teams).to_numpy()
+    ai = g["away_id"].map(teams).to_numpy()
+    age = (as_of - g["date"]).dt.days.to_numpy(dtype=float)
+    w = 0.5 ** (age / p.half_life) * np.where(g["season"].to_numpy() == season, 1.0, p.prior_weight)
+    neutral = g["neutral"].to_numpy(dtype=float)
+    # unknowns: [mu, hca, O_0..O_n-1, D_0..D_n-1]; two observations per game
+    k = 2 + 2 * n
+    m = len(g)
+    rows = np.arange(2 * m)
+    X = np.zeros((2 * m, k))
+    X[:, 0] = 1.0
+    X[:m, 1] = 1.0 - neutral
+    X[rows[:m], 2 + hi] = 1.0          # home offence
+    X[rows[:m], 2 + n + ai] = -1.0     # away defence
+    X[rows[m:], 2 + ai] = 1.0          # away offence
+    X[rows[m:], 2 + n + hi] = -1.0     # home defence
+    y = np.concatenate([g["home_score"].to_numpy(float), g["away_score"].to_numpy(float)])
+    ww = np.concatenate([w, w])
+    Xw = X * ww[:, None]
+    A = X.T @ Xw
+    A[2:, 2:] += p.alpha * np.eye(2 * n)
+    b = Xw.T @ y
+    sol = np.linalg.solve(A, b)
+    cur = g[g["season"] == season]
+    counts = pd.concat([cur["home_id"], cur["away_id"]]).value_counts().to_dict()
+    return Fit(teams=teams, O=sol[2:2 + n], D=sol[2 + n:], mu=float(sol[0]), hca=float(sol[1]), n_games=counts)
+
+
+def prepare(games: pd.DataFrame) -> pd.DataFrame:
+    g = games.copy()
+    g["date"] = pd.to_datetime(g["game_date"])
+    return g
+
+
+def predict_day(games: pd.DataFrame, day, p: Params, fitted: Fit | None = None) -> pd.DataFrame:
+    """Predictions for every game on ``day`` using only earlier games."""
+    g = games if "date" in games else prepare(games)
+    day = pd.Timestamp(day)
+    todays = g[g["date"] == day]
+    if todays.empty:
+        return pd.DataFrame()
+    season = int(todays["season"].iloc[0])
+    f = fitted or fit(g, day, season, p)
+    if f is None:
+        return pd.DataFrame()
+    rows = []
+    for r in todays.itertuples():
+        pr = f.predict(r.home_id, r.away_id, int(r.neutral), p)
+        rows.append({"game_id": r.game_id, "home_games": f.n_games.get(r.home_id, 0),
+                     "away_games": f.n_games.get(r.away_id, 0), **pr})
+    return pd.DataFrame(rows)
+
+
+def backtest(games: pd.DataFrame, seasons: list[int], p: Params, min_season_games: int = 0) -> pd.DataFrame:
+    """Walk forward day by day through ``seasons``: each day is predicted from earlier games only."""
+    g = prepare(games)
+    out = []
+    for season in seasons:
+        days = sorted(g.loc[(g["season"] == season) & (g["status"] == "final"), "date"].unique())
+        for d in days:
+            pr = predict_day(g, d, p)
+            if pr.empty:
+                continue
+            out.append(pr.assign(date=d, season=season))
+    if not out:
+        return pd.DataFrame()
+    bt = pd.concat(out, ignore_index=True).merge(
+        g[["game_id", "home_score", "away_score", "neutral", "home_id", "away_id", "spread_home", "total_line",
+           "ml_home", "ml_away"]], on="game_id")
+    bt = bt.dropna(subset=["home_score", "away_score"])
+    if min_season_games:
+        bt = bt[(bt["home_games"] >= min_season_games) & (bt["away_games"] >= min_season_games)]
+    return bt
+
+
+def metrics(bt: pd.DataFrame) -> dict:
+    if bt.empty:
+        return {"n": 0}
+    y = (bt["home_score"] > bt["away_score"]).astype(int).to_numpy()
+    q = np.clip(bt["home_win_prob"].to_numpy(float), 1e-6, 1 - 1e-6)
+    margin = (bt["home_score"] - bt["away_score"]).to_numpy(float)
+    total = (bt["home_score"] + bt["away_score"]).to_numpy(float)
+    return {"n": int(len(bt)), "accuracy": float(((q >= 0.5) == y).mean()),
+            "log_loss": float(-(y * np.log(q) + (1 - y) * np.log(1 - q)).mean()),
+            "brier": float(((q - y) ** 2).mean()),
+            "margin_mae": float(np.abs(bt["pred_margin"].to_numpy() - margin).mean()),
+            "total_mae": float(np.abs(bt["pred_total"].to_numpy() - total).mean()),
+            "margin_sd": float(np.std(bt["pred_margin"].to_numpy() - margin)),
+            "total_sd": float(np.std(bt["pred_total"].to_numpy() - total)),
+            "home_rate": float(y.mean())}
+
+
+def params_dict(p: Params) -> dict:
+    return asdict(p)
