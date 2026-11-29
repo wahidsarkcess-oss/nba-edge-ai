@@ -328,3 +328,12 @@ def test_odds_freeze_at_tipoff_and_clv_roi(db_path):
     s = performance.summary("ncaab", db_path)
     assert s["bets"] == 1 and s["wins"] == 1 and s["profit"] == pytest.approx(0.5) and s["roi_pct"] == pytest.approx(50)
     assert s["clv_bets"] == 1 and s["avg_clv_pct"] == pytest.approx((1.5 / 1.4 - 1) * 100) and s["beat_close_rate"] == 1
+
+
+
+def test_missing_stats_newest_first(db_path):
+    for gid, day in (("A", "2025-10-08"), ("B", "2025-11-20"), ("C", "2025-10-20")):
+        store.upsert_games([{"league": "nhl", "game_id": gid, "season": 2026, "game_date": day, "home_id": "H",
+                             "away_id": "V", "neutral": 0, "status": "final", "home_score": 3, "away_score": 2}],
+                           db_path)
+    assert store.missing_stats("nhl", db_path, limit=2) == ["B", "C"]
