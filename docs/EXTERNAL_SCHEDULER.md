@@ -1,0 +1,52 @@
+# Reliable pipeline timing with an external clock
+
+GitHub delays or silently drops scheduled workflow runs under load (on Nov 29, 2026 it skipped every slot for
+4.5 hours). Runs started through GitHub's **workflow dispatch API** start right away, so a free external cron
+service that calls that API gives the pipeline dependable timing. Every run is `auto` and only does what is due,
+so extra or overlapping runs are harmless (the workflow's concurrency group runs them one at a time).
+
+About 5 minutes of setup.
+
+## 1. A GitHub token that can only start this workflow
+
+1. GitHub → your avatar → **Settings** → **Developer settings** → **Personal access tokens** →
+   **Fine-grained tokens** → **Generate new token**.
+2. Name: `nba-edge-ai pipeline clock`. Expiration: up to 1 year (set a reminder to renew it).
+3. **Repository access** → *Only select repositories* → `nba-edge-ai`.
+4. **Permissions** → *Repository permissions* → **Actions: Read and write**. Leave everything else at
+   *No access* (Metadata: Read-only is added automatically).
+5. **Generate token** and copy it (it is shown once). It can start workflows in this repository and nothing else.
+
+## 2. The schedule on cron-job.org
+
+1. Sign up at <https://cron-job.org> (free) and choose **Create cronjob**.
+2. **URL**: `https://api.github.com/repos/wahidsarkcess-oss/nba-edge-ai/actions/workflows/pipeline.yml/dispatches`
+3. **Advanced** tab:
+   - Request method: **POST**
+   - Headers:
+     - `Accept: application/vnd.github+json`
+     - `Authorization: Bearer <your token>`
+     - `X-GitHub-Api-Version: 2022-11-28`
+     - `Content-Type: application/json`
+   - Request body: `{"ref":"main","inputs":{"job":"auto"}}`
+   - Time zone: **UTC**
+4. Create three jobs with the same request and these schedules (UTC). Together they are about 24 runs a day,
+   roughly 1,450 billed minutes a month, inside the 2,000 free minutes of a private repository:
+
+   | Job | Minutes | Hours (UTC) | Why |
+   |---|---|---|---|
+   | Game window | 7, 37 | 22–23, 0–4 | pregame re-checks, closing odds, line moves, results |
+   | Daytime | 7 | 15–21 | daily run (first run after 10:00 ET), report, early tipoffs |
+   | Overnight | 7 | 7, 10, 13 | late results and settlement |
+
+5. Use **Test run** on one job: GitHub answers **204 No Content** when it worked, and a run with the event
+   `workflow_dispatch` appears under the repository's **Actions** tab.
+
+## Notes
+
+- GitHub's own schedule stays in place as a backup. Once the external clock has run reliably for a few days, the
+  `schedule:` block in `.github/workflows/pipeline.yml` can be reduced to a few backup slots to save minutes.
+- Check usage under GitHub **Settings → Billing → Usage** in the first week.
+- To stop: disable the cron-job.org jobs, or revoke the token in GitHub (Fine-grained tokens → Revoke).
+- A `401`/`403` answer means the token expired, was revoked, or lacks *Actions: Read and write*; `404` usually
+  means a typo in the URL or that the token does not include this repository.

@@ -14,7 +14,7 @@ GitHub Actions (scheduled)          GitHub release "data-store" (private)       
   and the self-gating *cycle* (pregame re-check, pregame/closing odds, postgame results/settlement, health
   check) every time. GitHub delays or drops scheduled runs under load (in Nov 2026 it started roughly a quarter
   of them, often hours late), so nothing depends on one particular slot firing: the first run that starts
-  catches up. Schedules fire only from the default branch. About 37 slots/day; check usage under
+  catches up. For dependable timing, add the free external clock in `docs/EXTERNAL_SCHEDULER.md`. Schedules fire only from the default branch. About 37 slots/day; check usage under
   *Settings → Billing → Usage* in the first week (private repositories get 2,000 free minutes/month).
 * **Data source** - stats.nba.com does not answer GitHub-hosted runners (verified: every request times out),
   so the cloud sets `NBA_EDGE_DATA_SOURCE=cdn`: schedule, results and player box scores come from cdn.nba.com
