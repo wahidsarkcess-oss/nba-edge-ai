@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
+from nba_edge.teams import matchup
 from nba_edge.db import read_sql
 from nba_edge.markets import config
 
@@ -101,7 +102,8 @@ def lines_vs_model(db_path: Path | None = None) -> pd.DataFrame:
                 lean = a if p_a >= 0.5 else b
                 rows.append({
                     "prediction_id": p.prediction_id, "game_id": p.game_id, "game_date": p.game_date,
-                    "game": f"{p.away_team} @ {p.home_team}", "tipoff_utc": p.tipoff_utc,
+                    "game": f"{p.away_team} @ {p.home_team}", "game_full": matchup(p.away_team, p.home_team),
+                    "tipoff_utc": p.tipoff_utc,
                     "model_version": p.model_version, "market": market, "bookmaker": book,
                     "odds_basis": basis, "captured_at_utc": snap.loc[a, "captured_at_utc"],
                     "line": line, "model_projection": round(float(proj), 1), "model_edge_pts": round(edge_pts, 1),

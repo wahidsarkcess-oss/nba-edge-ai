@@ -392,5 +392,5 @@ def test_notification_messages_from_database(db_path):
                     "'2026-11-20T01:00:00Z', 1, 2, 'MEM', 'GSW', 0.62, 0.38, 231.0)")
     title, body = notify.predictions_message("2026-11-19T16:40:00+00:00")
     assert title == "NBA EDGE: 1 prediction(s) for 2026-11-19"
-    assert "GSW @ MEM" in body and "MEM 62%" in body and "8:00 PM ET" in body and "total 231" in body
+    assert "Golden State Warriors @ Memphis Grizzlies" in body and "MEM 62%" in body and "8:00 PM ET" in body and "total 231" in body
     assert notify.predictions_message("2026-11-19T17:00:00+00:00") is None

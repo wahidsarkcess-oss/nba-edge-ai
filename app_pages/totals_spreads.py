@@ -49,13 +49,13 @@ with st.container(horizontal=True):
     else:
         st.metric("Settled: model lean correct", "-", border=True)
 
-cols = ["game_date", "game", "bookmaker", "line", "model_projection", "model_edge_pts", "model_lean", "lean_prob",
+cols = ["game_date", "game_full", "bookmaker", "line", "model_projection", "model_edge_pts", "model_lean", "lean_prob",
         f"p_model_{a}", f"p_novig_{a}", f"odds_{a}", f"odds_{b}", f"ev_{a}", f"ev_{b}", "odds_basis",
         "captured_at_utc", "actual", "result", "lean_correct"]
 st.dataframe(
-    v.sort_values(["game_date", "game", "bookmaker"])[cols], hide_index=True, width="stretch",
+    v.sort_values(["game_date", "game_full", "bookmaker"])[cols], hide_index=True, width="stretch",
     column_config={
-        "game_date": "Date (ET)", "game": "Game", "bookmaker": "Bookmaker",
+        "game_date": "Date (ET)", "game_full": "Game", "bookmaker": "Bookmaker",
         "line": st.column_config.NumberColumn("Line", format="%.1f",
                                               help="Total points line, or the home team's spread"),
         "model_projection": st.column_config.NumberColumn(

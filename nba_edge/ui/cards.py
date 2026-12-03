@@ -8,6 +8,8 @@ import math
 
 import pandas as pd
 
+from nba_edge.teams import full_name, matchup
+
 CONF_COLOR = {"strong": "green", "moderate": "blue", "lean": "gray", "toss-up": "orange"}
 
 
@@ -58,7 +60,8 @@ def prediction_card(r: dict) -> str:
     conf_chip = f'<span class="edge-chip {CONF_COLOR.get(conf, "gray")}">{_e(conf)}</span>' if conf else ""
     return (f'<div class="edge-card"><div class="edge-card-head"><div>'
             f'<div class="edge-teams">{_e(r["away_team"])}<span class="at">@</span>{_e(r["home_team"])}</div>'
-            f'<div class="edge-meta">{_e(r.get("game_date"))} · pick <b>{_e(pick)}</b></div></div>{res}</div>'
+            f'<div class="edge-meta">{_e(matchup(r["away_team"], r["home_team"], " at "))}</div>'
+            f'<div class="edge-meta">{_e(r.get("game_date"))} · pick <b>{_e(full_name(pick))}</b></div></div>{res}</div>'
             f'{_bar(r["away_team"], r["home_team"], p_home)}'
             f'<div class="edge-card-foot"><span>{score}</span><span class="edge-foot">{conf_chip}</span>'
             f'</div><div class="edge-meta">#{_e(r.get("prediction_id"))} · {_e(r.get("model_version"))}</div></div>')

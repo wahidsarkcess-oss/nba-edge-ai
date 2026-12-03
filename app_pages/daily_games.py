@@ -14,6 +14,7 @@ from nba_edge.fixtures import (
 from nba_edge.ml import registry
 from nba_edge.players.availability import fetch_espn_injuries, injury_freshness
 from nba_edge.tracker import load_predictions
+from nba_edge.teams import matchup
 from nba_edge.ui import data as D
 
 DB = D.db_key()
@@ -193,6 +194,7 @@ def _card(r: dict) -> str:
             f'<span class="edge-chip {STATUS_COLOR.get(status, "gray")}">{e(status)}</span>')
     out = [(f'<div class="edge-game"><div class="edge-game-head"><div>'
             f'<div class="edge-teams">{e(r["away_team"])}<span class="at">@</span>{e(r["home_team"])}</div>'
+            f'<div class="edge-meta">{e(matchup(r["away_team"], r["home_team"], " at "))}</div>'
             f'<div class="edge-meta">{e(r["tipoff_et"])} · {e(r.get("arena") or "")}</div></div>{chip}</div>')]
     if status in ("live", "final") and pd.notna(r["home_score"]):
         out.append(f'<div class="edge-score">{e(r["away_team"])} {int(r["away_score"])} – {int(r["home_score"])} '

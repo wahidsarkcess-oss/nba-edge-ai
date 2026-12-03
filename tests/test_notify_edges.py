@@ -62,7 +62,7 @@ def test_filter_keeps_only_value_picks(edb, monkeypatch):
     monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "3")
     title, body = notify.predictions_message(SINCE, edb)
     assert title == "NBA EDGE: 1 value pick(s) in 1 of 3 games for 2026-01-09"
-    assert "LAL @ BOS" in body and "MIA @ NYK" not in body and "🔥" in body
+    assert "Los Angeles Lakers @ Boston Celtics" in body and "Miami Heat @ New York Knicks" not in body and "🔥" in body
     monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "20")
     title, body = notify.predictions_message(SINCE, edb)
     assert title == "NBA EDGE: no value picks for 2026-01-09" and "3 game(s) predicted" in body
@@ -122,7 +122,7 @@ def test_message_adds_spread_and_total_picks(edb, monkeypatch):
     _, body = notify.predictions_message(SINCE, edb)
     assert "spread BOS -5.5 @ 1.91 _(tracking)_" in body
     games, ou = body.split("\n\n**🎯 Over / Under**\n")
-    assert "Under 221.5" not in games and ou.startswith("**LAL @ BOS** Under 221.5 @ 1.91 _(tracking)_")
+    assert "Under 221.5" not in games and ou.startswith("**Los Angeles Lakers @ Boston Celtics** Under 221.5 @ 1.91 _(tracking)_")
     assert "🔥 spread" not in body and "tracked, not rated" in body
     monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "8")
     title, _ = notify.predictions_message(SINCE, edb)
@@ -131,7 +131,7 @@ def test_message_adds_spread_and_total_picks(edb, monkeypatch):
     monkeypatch.setenv("NBA_EDGE_NTFY_SPREAD_TOTAL", "value")
     title, body = notify.predictions_message(SINCE, edb)
     assert title == "NBA EDGE: 2 value pick(s) in 1 of 1 games for 2026-01-09"
-    assert "🔥 spread BOS -5.5: 62% (+12.0 pp @ 1.91)" in body and "🔥 **LAL @ BOS** Under 221.5: 60%" in body
+    assert "🔥 spread BOS -5.5: 62% (+12.0 pp @ 1.91)" in body and "🔥 **Los Angeles Lakers @ Boston Celtics** Under 221.5: 60%" in body
     assert "ML BOS" in body and "🔥 ML" not in body
     # 'off': not listed
     monkeypatch.setenv("NBA_EDGE_NTFY_SPREAD_TOTAL", "off")

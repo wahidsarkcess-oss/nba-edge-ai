@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from nba_edge.teams import matchup
 from nba_edge.db import read_sql
 
 ET = ZoneInfo("America/New_York")
@@ -142,7 +143,7 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
         if r.tipoff_utc:
             t_et = datetime.fromisoformat(str(r.tipoff_utc).replace("Z", "+00:00")).astimezone(ET)
             tip = t_et.strftime("%I:%M %p").lstrip("0") + " ET"
-        line = f"**{r.away_team} @ {r.home_team}** {tip} - {pick} {prob:.0%}"
+        line = f"**{matchup(r.away_team, r.home_team)}** {tip} - {pick} {prob:.0%}"
         if r.pred_total == r.pred_total and r.pred_total is not None:
             line += f", total {r.pred_total:.0f}"
         e = edges.get(r.prediction_id)
@@ -166,7 +167,7 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
                 line += f"\n  {prefix}spread {text}"
             else:  # over/under picks get their own section below the games
                 model = f" · model {r.pred_total:.0f}" if r.pred_total == r.pred_total and r.pred_total else ""
-                ou_lines.append(f"{prefix}**{r.away_team} @ {r.home_team}** {text}{model}")
+                ou_lines.append(f"{prefix}**{matchup(r.away_team, r.home_team)}** {text}{model}")
         lines.append(line)
     if threshold > 0:
         title = f"NBA EDGE: {n_value} value pick(s) in {len(p)} of {total} games for {day}"
