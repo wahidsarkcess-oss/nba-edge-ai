@@ -1,0 +1,95 @@
+"""Today across every sport on one phone-friendly page: NBA, other leagues' picks and the soccer goals Top 10."""
+
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import streamlit as st
+
+from nba_edge.db import read_sql
+from nba_edge.leagues import LEAGUES
+from nba_edge.ui import cards
+
+ET = ZoneInfo("America/New_York")
+now = datetime.now(UTC)
+today = now.astimezone(ET).date()
+
+with st.container(horizontal=True, vertical_alignment="bottom"):
+    day = st.segmented_control("Day", ["Today", "Tomorrow"], default="Today", key="td_day") or "Today"
+    upcoming_only = st.toggle("Hide games that have started", value=True, key="td_upcoming")
+target = today if day == "Today" else today + timedelta(days=1)
+st.caption(f"{target:%A, %B} {target.day} (US Eastern). Picks are informational only - not betting advice.")
+
+
+def _on_day(df: pd.DataFrame, col: str = "tipoff_utc") -> pd.DataFrame:
+    if df.empty:
+        return df
+    t = pd.to_datetime(df[col], utc=True, errors="coerce")
+    keep = t.dt.tz_convert(ET).dt.date == target
+    if upcoming_only:
+        keep &= t > now
+    return df[keep].assign(_t=t[keep]).sort_values("_t")
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _nba() -> pd.DataFrame:
+    return read_sql("SELECT * FROM predictions WHERE game_id IS NOT NULL ORDER BY prediction_id")
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _leagues() -> pd.DataFrame:
+    return read_sql("SELECT * FROM league_predictions ORDER BY prediction_id")
+
+
+@st.cache_data(ttl=600, show_spinner="Screening soccer fixtures...")
+def _goals() -> pd.DataFrame:
+    from nba_edge.leagues.goals import screen
+    return screen()
+
+
+# ---------------------------------------------------------------- NBA
+st.subheader(":material/sports_basketball: NBA", divider="orange")
+nba = _on_day(_nba())
+if len(nba):
+    nba = nba.drop_duplicates("game_id", keep="last")   # latest model version per game
+    st.markdown(cards.cards_html(nba, cards.prediction_card), unsafe_allow_html=True)
+else:
+    st.caption("No NBA predictions for this day yet (made about 24 hours before tip-off).")
+
+# ---------------------------------------------------------------- other leagues (two-way)
+lg = _leagues()
+for league in ("nfl", "nhl", "ncaab"):
+    cfg = LEAGUES[league]
+    v = _on_day(lg[lg["league"] == league]) if len(lg) else lg
+    if v.empty:
+        continue
+    icon = {"nfl": ":material/sports_football:", "nhl": ":material/sports_hockey:"}.get(
+        league, ":material/sports_basketball:")
+    st.subheader(f"{icon} {cfg['label']}", divider="orange")
+    v = v.drop_duplicates("game_id", keep="last")
+    conf = v["home_win_prob"].where(v["home_win_prob"] >= 0.5, 1 - v["home_win_prob"])
+    top = v.assign(_c=conf).sort_values("_c", ascending=False)
+    shown = top.head(8) if league == "ncaab" else top
+    st.markdown(cards.cards_html(shown, cards.league_card), unsafe_allow_html=True)
+    if len(top) > len(shown):
+        st.caption(f"Most confident {len(shown)} of {len(top)} games - all of them on More Leagues.")
+
+# ---------------------------------------------------------------- soccer goals top 10
+st.subheader(":material/sports_soccer: Soccer goals - Top 10", divider="orange")
+g = _goals()
+if g.empty:
+    st.caption("No soccer data yet.")
+else:
+    from nba_edge.leagues.goals import MARKETS, top_picks
+    top = top_picks(g, [target], now=now if upcoming_only else None)
+    if top.empty:
+        st.caption("No fixture passes 5 of 6 screens for this day.")
+    else:
+        st.dataframe(pd.DataFrame({
+            "Match": top["home_name"] + " vs " + top["away_name"],
+            "Kick-off": top["t"].dt.tz_convert(ET).dt.strftime("%I:%M %p").str.lstrip("0"),
+            "Pick": top["best"].map(MARKETS), "Estimate": top["best_prob"],
+            "Comp.": top["league"].map(lambda k: LEAGUES[k]["short"])}),
+            hide_index=True, width="stretch", column_config={
+                "Estimate": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1)})
+        st.caption("Full reports, market check and track record on the Goals Screener page.")

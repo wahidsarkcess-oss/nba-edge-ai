@@ -32,6 +32,9 @@ def P(path, title, icon, help, **kw):
 page = st.navigation(
     {
         "Today": [
+            P("app_pages/today.py", "Today (all sports)", ":material/today:",
+              "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
+              "the soccer goals Top 10."),
             P("app_pages/dashboard.py", "Overview", ":material/space_dashboard:",
               "League standings, team form and season trends from your imported games, plus model status.",
               default=True),
