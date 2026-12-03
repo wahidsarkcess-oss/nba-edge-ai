@@ -83,7 +83,13 @@ def fetch_day(league: str, d: date, session: requests.Session | None = None, tim
               headers={"User-Agent": "nba-edge-ai/0.4"})
     r.raise_for_status()
     out = []
+    types = cfg.get("season_types")
     for ev in r.json().get("events") or []:
+        if types and (ev.get("season") or {}).get("type") not in types:
+            continue   # e.g. NFL preseason
+        if {c.get("team", {}).get("abbreviation") for c in (ev.get("competitions") or [{}])[0].get("competitors") or []} \
+                & {"AFC", "NFC"}:
+            continue   # all-star game (Pro Bowl)
         row = parse_event(league, ev)
         if row:
             out.append(row | probable_goalies(ev) | {"game_date": d.isoformat(), "season": season_of(league, d)})

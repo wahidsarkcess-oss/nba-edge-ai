@@ -23,7 +23,7 @@ from nba_edge.db import get_connection, init_db, read_sql
 from nba_edge.leagues import LEAGUES, espn, model, store
 
 ET = ZoneInfo("America/New_York")
-MODEL_VERSION = {"ncaab": "ncaab-ratings-v1", "nhl": "nhl-ratings-v1"}
+MODEL_VERSION = {"ncaab": "ncaab-ratings-v1", "nhl": "nhl-ratings-v1", "nfl": "nfl-ratings-v1"}
 MIN_HISTORY = 2000
 PRED_COLS = ["league", "game_id", "created_at", "model_version", "game_date", "tipoff_utc", "home_id", "home_name",
              "home_abbr", "away_id", "away_name", "away_abbr", "neutral", "home_win_prob", "pred_home_pts",
@@ -61,7 +61,7 @@ def ensure_history(league: str, db_path: Path | None = None, now: datetime | Non
         return 0
     today = _et_today(now or datetime.now(UTC))
     season = espn.season_of(league, today)
-    rows = fetch(league, season_start(league, season - 1), today)
+    rows = fetch(league, season_start(league, season - LEAGUES[league].get("backfill_seasons", 1)), today)
     return store.upsert_games(rows, db_path)
 
 

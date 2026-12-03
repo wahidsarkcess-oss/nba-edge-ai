@@ -35,7 +35,13 @@ class Params:
     ot_home: float = 0.5         # "poisson": share of regulation ties (OT/shootout) won by the home team
 
 
-LEAGUE_PARAMS: dict[str, Params] = {"ncaab": Params()}
+LEAGUE_PARAMS: dict[str, Params] = {
+    "ncaab": Params(),
+    # NFL: tuned on the 2023-24 and 2024-25 seasons (walk-forward log loss; half life 90-10000 d, prior weight
+    # 0.2-0.7, alpha 1-30, sigma 12-15), tested once on 2025-26 (63.2% winners, log loss 0.635, 285 games) and
+    # 2026-27 to date (62.0%, 0.625, 179 games). total_sigma = out-of-sample total error SD on the tuning seasons.
+    "nfl": Params(half_life=180.0, prior_weight=0.7, alpha=3.0, sigma=13.5, total_sigma=13.3),
+}
 
 
 def params_for(league: str) -> Params:

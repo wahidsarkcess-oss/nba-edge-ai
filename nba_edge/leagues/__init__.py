@@ -22,4 +22,14 @@ LEAGUES = {
         "decimals": 1,              # goals: show one decimal
         "model": "hockey",          # shots + goalies expected goals (nba_edge/leagues/hockey.py)
     },
+    "nfl": {
+        "label": "NFL football",
+        "short": "NFL",
+        "espn_path": "football/nfl",
+        "espn_params": {"limit": "100"},
+        "season_start_month": 8,    # season label = year it ends (Sep - Feb); preseason (Aug) is filtered out
+        "season_types": (2, 3),     # ESPN season type: 2 regular season, 3 postseason (1 = preseason, skipped)
+        "min_history": 500,         # ~285 games a season
+        "backfill_seasons": 2,      # first run loads the two previous seasons + the current one (>= 500 games)
+    },
 }

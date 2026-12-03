@@ -138,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _leagues_cycle() -> None:
-    """Other leagues (NBA_EDGE_LEAGUES, default ncaab): refresh, settle, predict. A failure here is reported as a
+    """Other leagues (NBA_EDGE_LEAGUES; the workflow default is ncaab,nhl,nfl): refresh, settle, predict. A failure here is reported as a
     warning and never fails the NBA pipeline."""
     from nba_edge.leagues import daily
     for league in daily.enabled_leagues():
