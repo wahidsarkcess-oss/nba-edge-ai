@@ -394,3 +394,16 @@ def test_notification_messages_from_database(db_path):
     assert title == "NBA EDGE: 1 prediction(s) for 2026-11-19"
     assert "Golden State Warriors @ Memphis Grizzlies" in body and "MEM 62%" in body and "8:00 PM ET" in body and "total 231" in body
     assert notify.predictions_message("2026-11-19T17:00:00+00:00") is None
+
+
+def test_predictions_message_includes_predicted_score(db_path):
+    import sqlite3
+    from nba_edge.cloud import notify
+    with sqlite3.connect(db_path) as con:
+        con.execute("INSERT INTO predictions(game_id, created_at, model_version, model_kind, game_date, tipoff_utc, "
+                    "home_team_id, away_team_id, home_team, away_team, home_win_prob, away_win_prob, pred_total, "
+                    "pred_home_pts, pred_away_pts) VALUES ('0022600002', '2026-11-19T16:41:00+00:00', 'v1', "
+                    "'production', '2026-11-19', '2026-11-20T01:00:00Z', 1, 2, 'MEM', 'GSW', 0.62, 0.38, 231.0, "
+                    "118.4, 112.6)")
+    _, body = notify.predictions_message("2026-11-19T16:40:00+00:00")
+    assert "pred GSW 113-118 MEM" in body and "total 231" in body

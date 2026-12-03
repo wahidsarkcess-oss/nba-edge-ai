@@ -23,6 +23,15 @@ def _pick(r) -> tuple[str, float, float | None]:
     return label, prob, price
 
 
+def _score(r, league: str) -> str:
+    """', pred BUF 24-27 KC' - predicted score, away first (soccer and hockey to one decimal)."""
+    a, h = r.get("pred_away_pts"), r.get("pred_home_pts")
+    if a is None or h is None or pd.isna(a) or pd.isna(h):
+        return ""
+    dec = 1 if LEAGUES[league].get("three_way") else LEAGUES[league].get("decimals", 0)
+    return f", pred {r['away_abbr']} {a:.{dec}f}-{h:.{dec}f} {r['home_abbr']}"
+
+
 def picks_message(league: str, db_path=None, now: datetime | None = None, top: int = 12) -> tuple[str, str] | None:
     """Today's (US Eastern) upcoming predictions: count, then the most confident ``top`` with prices."""
     now = now or datetime.now(UTC)
@@ -43,8 +52,7 @@ def picks_message(league: str, db_path=None, now: datetime | None = None, top: i
         t = pd.Timestamp(r["tipoff_utc"]).tz_convert(ET).strftime("%I:%M %p").lstrip("0")
         lines.append(f"**{r['away_abbr']} @ {r['home_abbr']}** {t} - {team} {prob:.0%}"
                      + (f" @ {price:.2f}" if price else "")
-                     + (f", score {r['pred_away_pts']:.1f}-{r['pred_home_pts']:.1f}" if LEAGUES[league].get("three_way")
-                        else f", margin {abs(r['pred_margin']):.{LEAGUES[league].get('decimals', 0)}f}"))
+                     + _score(r, league))
     more = len(p) - min(top, len(p))
     body = "\n".join(lines) + (f"\n…and {more} more in the app." if more else "")
     from nba_edge.leagues.totals import add_over_under

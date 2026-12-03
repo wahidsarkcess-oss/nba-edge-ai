@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from statistics import median
 from zoneinfo import ZoneInfo
 
+import pandas as pd
 import requests
 
 from nba_edge.teams import matchup
@@ -100,7 +101,7 @@ def spread_total_mode() -> str:
 
 def predictions_message(since_iso: str, db_path=None, game_date: str | None = None) -> tuple[str, str] | None:
     sql = ("SELECT prediction_id, game_id, game_date, tipoff_utc, home_team, away_team, home_win_prob, "
-           "pred_total, pred_margin, confidence FROM predictions WHERE created_at >= ?")
+           "pred_total, pred_margin, pred_home_pts, pred_away_pts, confidence FROM predictions WHERE created_at >= ?")
     params: tuple = (since_iso,)
     if game_date:
         sql, params = sql + " AND game_date = ?", params + (game_date,)
@@ -144,6 +145,8 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
             t_et = datetime.fromisoformat(str(r.tipoff_utc).replace("Z", "+00:00")).astimezone(ET)
             tip = t_et.strftime("%I:%M %p").lstrip("0") + " ET"
         line = f"**{matchup(r.away_team, r.home_team)}** {tip} - {pick} {prob:.0%}"
+        if pd.notna(r.pred_away_pts) and pd.notna(r.pred_home_pts):   # predicted score, away-home like the matchup
+            line += f", pred {r.away_team} {r.pred_away_pts:.0f}-{r.pred_home_pts:.0f} {r.home_team}"
         if r.pred_total == r.pred_total and r.pred_total is not None:
             line += f", total {r.pred_total:.0f}"
         e = edges.get(r.prediction_id)
