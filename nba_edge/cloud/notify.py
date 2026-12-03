@@ -135,7 +135,7 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
                     f"{total} game(s) predicted; no {what} pick beat the market by "
                     f"{threshold:g}+ pp.\n\n_Informational only._")
     hot = 3.0 if threshold <= 0 else threshold
-    lines, n_value = [], 0
+    lines, ou_lines, n_value = [], [], 0
     for r in p.itertuples():
         pick, prob = (r.home_team, r.home_win_prob) if r.home_win_prob >= 0.5 else (r.away_team, 1 - r.home_win_prob)
         tip = ""
@@ -158,10 +158,15 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
             if mode == "value":
                 fire = m["edge_pp"] >= hot
                 n_value += fire
-                line += (f"\n  {'🔥 ' if fire else ''}{market} {m['label']}: {m['prob']:.0%} "
-                         f"({m['edge_pp']:+.1f} pp @ {m['odds']:.2f})")
+                text = f"{m['label']}: {m['prob']:.0%} ({m['edge_pp']:+.1f} pp @ {m['odds']:.2f})"
+                prefix = "🔥 " if fire else ""
             else:
-                line += f"\n  {market} {m['label']} @ {m['odds']:.2f} _(tracking)_"
+                text, prefix = f"{m['label']} @ {m['odds']:.2f} _(tracking)_", ""
+            if market == "spread":
+                line += f"\n  {prefix}spread {text}"
+            else:  # over/under picks get their own section below the games
+                model = f" · model {r.pred_total:.0f}" if r.pred_total == r.pred_total and r.pred_total else ""
+                ou_lines.append(f"{prefix}**{r.away_team} @ {r.home_team}** {text}{model}")
         lines.append(line)
     if threshold > 0:
         title = f"NBA EDGE: {n_value} value pick(s) in {len(p)} of {total} games for {day}"
@@ -174,7 +179,10 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
         foot = ("\n\n_🔥 = edge >= 3 pp vs the no-vig market."
                 + (" Spread/total picks are tracked, not rated: unproven so far." if mode == "track" else "")
                 + " Informational only._")
-    return title, "\n".join(lines) + foot
+    body = "\n".join(lines)
+    if ou_lines:
+        body += "\n\n**🎯 Over / Under**\n" + "\n".join(ou_lines)
+    return title, body + foot
 
 
 def results_message(db_path=None, today=None) -> tuple[str, str] | None:
