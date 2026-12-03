@@ -7,7 +7,8 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge.leagues import LEAGUES, SOCCER
-from nba_edge.leagues.goals import INDICATORS, MARKETS, reason, screen, track_record
+from nba_edge.leagues.goals import (INDICATORS, MARKETS, TOP_MIN_PASSES, reason, screen, top_picks, top_record,
+                                    track_record)
 
 ET = ZoneInfo("America/New_York")
 
@@ -30,8 +31,9 @@ if df.empty:
     st.stop()
 
 now = datetime.now(UTC)
-tab_league, tab_cup, tab_record = st.tabs([":material/stadium: Leagues", ":material/emoji_events: Cups & international",
-                                           ":material/fact_check: Track record"])
+tab_top, tab_league, tab_cup, tab_record = st.tabs([":material/star: Top 10", ":material/stadium: Leagues",
+                                                    ":material/emoji_events: Cups & international",
+                                                    ":material/fact_check: Track record"])
 
 
 def fixtures_view(kind: str, key: str) -> None:
@@ -97,6 +99,37 @@ def report_card(r: dict) -> None:
             st.caption(f"Sample: last {int(r['form_games']) if pd.notna(r['form_games']) else 0} matches per team "
                        f"(10 wanted, 6 minimum). Competition average {r['league_goals']:.2f} goals per game.")
 
+
+with tab_top:
+    st.caption(f"The ten strongest fixtures across all {len(SOCCER)} competitions (leagues and cups): at least "
+               f"{TOP_MIN_PASSES} of 6 screens passed, ranked by the estimated probability of the best market.")
+    when = st.segmented_control("Day", ["Today", "Tomorrow", "Next 3 days"], default="Today",
+                                key="gs_top_when") or "Today"
+    today = now.astimezone(ET).date()
+    days = {"Today": [today], "Tomorrow": [today + timedelta(days=1)],
+            "Next 3 days": [today + timedelta(days=i) for i in range(3)]}[when]
+    top = top_picks(df, days, now=now)
+    rec = top_record(df, since=(now - timedelta(days=90)).date())
+    if len(rec):
+        n, hits = int(rec["selections"].sum()), int(rec["hits"].sum())
+        est = float((rec["avg_estimate"] * rec["selections"]).sum() / n)
+        st.caption(f"Past 90 days, each day's top 10 as it looked before kick-off: **{hits}/{n} hit ({hits / n:.0%})** "
+                   f"vs {est:.0%} estimated. The top of any ranked list runs a little optimistic, because ranking "
+                   f"favours the estimates that happen to be too high.")
+    if top.empty:
+        st.info("No upcoming fixture passes enough screens for this day yet.", icon=":material/info:")
+    else:
+        tip = top["t"].dt.tz_convert(ET).dt.strftime("%a %I:%M %p")
+        st.dataframe(pd.DataFrame({
+            "#": range(1, len(top) + 1), "Match": top["home_name"] + " vs " + top["away_name"],
+            "Competition": top["league"].map(lambda k: LEAGUES[k]["label"]), "Kick-off (ET)": tip,
+            "Best selection": top["best"].map(MARKETS), "Estimate": top["best_prob"],
+            "Screens": top["passes"].astype(int).astype(str) + "/6", "Risk": top["risk"]}),
+            hide_index=True, width="stretch", column_config={
+                "Estimate": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1)})
+        st.caption("Full reports:")
+        for r in top.to_dict(orient="records"):
+            report_card(r)
 
 with tab_league:
     fixtures_view("league", "gs_league")

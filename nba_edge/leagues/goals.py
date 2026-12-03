@@ -14,7 +14,7 @@ recent rate was more accurate (Brier score) than the team-rating model's per-mat
 raw last-10 frequencies and than any blend of them. Matches passing all six indicators still went over 2-3
 points more often than their league rate in the 2025-27 test seasons (3,042 matches); lower scores showed no
 consistent effect. ``LIFTS`` are those adjustments, learned on seasons up to 2024-25. The first-half rate comes
-from stored half-time scores (Poisson approximation until 40 are available) and gets no adjustment.
+from stored half-time scores, shrunk toward a goals-based Poisson approximation, and gets no adjustment.
 
 Screening thresholds are filters, not guarantees; nothing here is betting advice.
 """
@@ -49,7 +49,8 @@ LIFTS = {
 }
 # fallback when a competition has too little history (averages of the 28 competitions, 2023-26)
 POOLED = {"o15": 0.745, "o25": 0.509, "u35": 0.735, "btts": 0.526, "goals": 2.62}
-FIRST_HALF_SHARE = 0.44   # share of goals scored before half-time (until a league has its own half-time data)
+FIRST_HALF_SHARE = 0.41   # share of goals scored before half-time (1,117 stored half-time scores, 28 competitions)
+H1_PRIOR_GAMES = 100      # weight of the goals-based first-half estimate against observed half-time scores
 
 
 def _hits(hs, as_, h1=None) -> dict:
@@ -112,7 +113,10 @@ def screen_league(league: str, db_path: Path | None = None) -> pd.DataFrame:
         out[f"p_{m}"] = (base + adj).clip(0.02, 0.98)
     goals = out["tot_mean"].where(~few, POOLED["goals"])
     approx = 1 - np.exp(-FIRST_HALF_SHARE * goals)
-    out["p_h1o05"] = out["h1_mean"].where(out["h1_count"].fillna(0) >= 40, approx).clip(0.02, 0.98)
+    # observed first-half rate, shrunk toward the goals-based approximation (worth H1_PRIOR_GAMES matches):
+    # 40-game samples swing by +-6 points, so the observed rate only dominates once hundreds are stored
+    n_h1 = out["h1_count"].fillna(0)
+    out["p_h1o05"] = ((n_h1 * out["h1_mean"].fillna(0) + H1_PRIOR_GAMES * approx) / (n_h1 + H1_PRIOR_GAMES)).clip(0.02, 0.98)
     out["league_goals"] = goals
 
     pcols = [f"p_{m}" for m in MARKETS]
@@ -217,3 +221,41 @@ def results_line(df: pd.DataFrame | None = None, day=None, db_path: Path | None 
     if len(six):
         line += f" · 6/6 fixtures {int(six['best_hit'].sum())}/{len(six)}"
     return line + "._"
+
+
+TOP_N, TOP_MIN_PASSES = 10, 5
+
+
+def top_picks(df: pd.DataFrame, days, n: int = TOP_N, min_passes: int = TOP_MIN_PASSES, now=None) -> pd.DataFrame:
+    """The ``n`` strongest fixtures across every competition for the given US-Eastern dates: at least
+    ``min_passes`` of 6 screens, ranked by the estimated probability of their best market (then screens passed,
+    then the competition's scoring level). Upcoming fixtures only when ``now`` is given."""
+    from zoneinfo import ZoneInfo
+    if df.empty:
+        return df
+    et = ZoneInfo("America/New_York")
+    v = df[df["passes"].fillna(-1) >= min_passes].copy()
+    v["day"] = v["t"].dt.tz_convert(et).dt.date
+    v = v[v["day"].isin(set(days))]
+    if now is not None:
+        v = v[(v["status"] == "scheduled") & (v["t"] > now)]
+    return v.sort_values(["best_prob", "passes", "league_goals"], ascending=False).head(n)
+
+
+def top_record(df: pd.DataFrame, since=None, n: int = TOP_N, min_passes: int = TOP_MIN_PASSES) -> pd.DataFrame:
+    """Each past day's top ``n`` (as the list would have looked before kick-off), graded: per day selections,
+    hits and average estimate."""
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    s = df[(df["status"] == "final") & (df["passes"].fillna(-1) >= min_passes)].copy()
+    if since is not None:
+        s = s[s["t"] >= pd.Timestamp(since, tz="UTC")]
+    if s.empty:
+        return pd.DataFrame(columns=["day", "selections", "hits", "hit_rate", "avg_estimate"])
+    s["day"] = s["t"].dt.tz_convert(et).dt.date
+    s = s.sort_values(["best_prob", "passes", "league_goals"], ascending=False).groupby("day").head(n)
+    s = s[s["best_hit"].notna()]
+    out = s.groupby("day").agg(selections=("best_hit", "size"), hits=("best_hit", "sum"),
+                               avg_estimate=("best_prob", "mean")).reset_index()
+    out["hit_rate"] = out["hits"] / out["selections"]
+    return out.sort_values("day", ascending=False)[["day", "selections", "hits", "hit_rate", "avg_estimate"]]

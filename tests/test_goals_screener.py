@@ -109,3 +109,14 @@ def test_refresh_lookahead(db_path):
     daily.refresh("europa", db_path, now, fetch=fake)
     daily.refresh("nhl", db_path, now, fetch=fake)
     assert [(b - a).days for _, a, b in seen] == [4, 4]   # every league: yesterday..+3 days
+
+
+def test_top_picks_rank_and_filter(league):
+    df = goals.screen_league("epl", league)
+    day = df.loc[df["status"] == "scheduled", "t"].min().tz_convert("America/New_York").date()
+    top = goals.top_picks(df, [day])
+    assert top["home_id"].tolist() == ["A"]                 # C v D fails the 5-of-6 screen minimum
+    assert goals.top_picks(df, [day], min_passes=0)["home_id"].tolist()[0] in {"A", "C"}
+    rec = goals.top_record(df)
+    assert {"day", "selections", "hits", "hit_rate", "avg_estimate"} <= set(rec.columns)
+    assert (rec["selections"] <= goals.TOP_N).all() and rec["hits"].le(rec["selections"]).all()
