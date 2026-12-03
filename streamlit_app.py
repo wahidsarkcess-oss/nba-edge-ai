@@ -54,6 +54,9 @@ page = st.navigation(
               "out-of-sample record."),
         ],
         "Analytics": [
+            P("app_pages/track_record.py", "Track Record (all)", ":material/fact_check:",
+              "One record for everything: NBA, every other league, the soccer goals screener and the market check, "
+              "with calibration and a weekly trend."),
             P("app_pages/statistical_intelligence.py", "Statistical Intelligence", ":material/query_stats:",
               "Data-quality audit, league history, Elo ratings and pre-game feature relationships."),
             P("app_pages/players.py", "Player Intelligence", ":material/person_search:",
