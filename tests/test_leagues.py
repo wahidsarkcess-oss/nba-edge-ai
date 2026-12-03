@@ -162,7 +162,7 @@ def test_cycle_backfills_when_empty_and_enabled_leagues(db_path, monkeypatch):
     monkeypatch.setattr(daily, "MIN_HISTORY", 10)
     out = daily.cycle("ncaab", db_path, NOW, fetch=fake_fetch)
     assert calls[0] == (date(2024, 11, 1), date(2025, 12, 13))   # previous + current season
-    assert calls[1] == (date(2025, 12, 12), date(2025, 12, 14))  # refresh yesterday..tomorrow (ET)
+    assert calls[1] == (date(2025, 12, 12), date(2025, 12, 16))  # refresh yesterday..+3 days (ET)
     assert out == {"backfilled": 0, "refreshed": 0, "stats": 0, "settled": 0, "predicted": 0, "halftime": 0}
     _history(db_path)
     calls.clear()

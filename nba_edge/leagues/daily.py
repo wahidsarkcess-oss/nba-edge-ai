@@ -72,7 +72,7 @@ def ensure_history(league: str, db_path: Path | None = None, now: datetime | Non
 
 def refresh(league: str, db_path: Path | None = None, now: datetime | None = None, fetch=espn.fetch_range) -> int:
     today = _et_today(now or datetime.now(UTC))
-    ahead = LEAGUES[league].get("lookahead_days", 1)   # predictions still only within the horizon (36 h)
+    ahead = LEAGUES[league].get("lookahead_days", 3)   # fixtures 3 days ahead; predictions still within 36 h
     rows = fetch(league, today - timedelta(days=1), today + timedelta(days=ahead))
     if LEAGUES[league].get("model") == "hockey":
         store.upsert_probables(league, rows, db_path)
