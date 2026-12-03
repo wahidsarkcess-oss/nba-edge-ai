@@ -212,8 +212,15 @@ def results_message(db_path=None, today=None) -> tuple[str, str] | None:
 
 def _league_result_lines(db_path=None, day=None) -> str:
     try:
-        from nba_edge.leagues import daily, messages
-        return "\n".join(x for lg in daily.enabled_leagues() if (x := messages.results_line(lg, db_path, day)))
+        from nba_edge.leagues import LEAGUES, daily, goals, messages
+        enabled = daily.enabled_leagues()
+        lines = [x for lg in enabled if not LEAGUES[lg].get("three_way")
+                 and (x := messages.results_line(lg, db_path, day))]
+        if any(LEAGUES[lg].get("three_way") for lg in enabled):   # soccer: one goals-screener line, not 28
+            soccer = goals.results_line(db_path=db_path, day=day)
+            if soccer:
+                lines.append(soccer)
+        return "\n".join(lines)
     except Exception:  # noqa: BLE001 - context only
         return ""
 

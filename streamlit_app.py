@@ -41,8 +41,11 @@ page = st.navigation(
             P("app_pages/data_collection.py", "Data Collection Monitor", ":material/fact_check:",
               "Evidence coverage: decision-time and closing odds per prediction, readiness, source health and runs."),
             P("app_pages/leagues.py", "More Leagues", ":material/sports:",
-              "College basketball and NHL: daily predictions from the team-rating model, saved with the market "
-              "price (tracking mode)."),
+              "College basketball, NHL, NFL and soccer: daily predictions from the team-rating models, saved with "
+              "the market price (tracking mode)."),
+            P("app_pages/goals_screener.py", "Goals Screener", ":material/sports_soccer:",
+              "Soccer goals markets (Over 1.5 / 2.5, Under 3.5, BTTS, first-half Over 0.5) for every fixture in "
+              "28 competitions: screening indicators, estimates and track record."),
             P("app_pages/ensemble_predictions.py", "Predictions", ":material/online_prediction:",
               "Win probabilities, projected scores with intervals and lineup information for any matchup, plus the "
               "out-of-sample record."),

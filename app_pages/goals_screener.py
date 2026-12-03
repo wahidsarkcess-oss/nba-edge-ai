@@ -1,0 +1,127 @@
+"""Soccer goals screener: pre-match goals markets for every fixture, one consistent screening system."""
+
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import streamlit as st
+
+from nba_edge.leagues import LEAGUES, SOCCER
+from nba_edge.leagues.goals import INDICATORS, MARKETS, reason, screen, track_record
+
+ET = ZoneInfo("America/New_York")
+
+st.caption("Every fixture is screened the same way from data available before kick-off: six indicators over each "
+           "team's last 10 matches, and an **estimated probability = the competition's rate over the last year + "
+           "a small adjustment for the screens passed**. On 33,000 past matches this was more accurate than per-match "
+           "model probabilities; matches passing 6/6 screens went over about 2-3 points more often than their "
+           "league. Screens are filters, not guarantees. **Informational only - not betting advice.**")
+
+
+@st.cache_data(ttl=600, show_spinner="Screening fixtures...")
+def _screen() -> pd.DataFrame:
+    return screen()
+
+
+df = _screen()
+if df.empty:
+    st.info("No soccer data yet. The pipeline loads two seasons per competition on its first runs.",
+            icon=":material/info:")
+    st.stop()
+
+now = datetime.now(UTC)
+tab_league, tab_cup, tab_record = st.tabs([":material/stadium: Leagues", ":material/emoji_events: Cups & international",
+                                           ":material/fact_check: Track record"])
+
+
+def fixtures_view(kind: str, key: str) -> None:
+    comps = [k for k in SOCCER if LEAGUES[k].get("kind", "league") == kind]
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        window = st.segmented_control("When", ["Today", "Tomorrow", "Next 3 days"], default="Today",
+                                      key=f"{key}_when") or "Today"
+        chosen = st.multiselect("Competitions", comps, format_func=lambda k: LEAGUES[k]["label"],
+                                placeholder="All competitions", key=f"{key}_comps", width=360)
+        min_pass = st.select_slider("Screens passed (min)", options=list(range(0, 7)), value=0, key=f"{key}_min")
+    today = now.astimezone(ET).date()
+    start, end = {"Today": (today, today), "Tomorrow": (today + timedelta(days=1),) * 2,
+                  "Next 3 days": (today, today + timedelta(days=2))}[window]
+    v = df[df["league"].isin(chosen or comps) & (df["status"] == "scheduled") & (df["t"] > now)].copy()
+    v["day"] = v["t"].dt.tz_convert(ET).dt.date
+    v = v[(v["day"] >= start) & (v["day"] <= end)]
+    if min_pass:
+        v = v[v["passes"].fillna(-1) >= min_pass]
+    v = v.sort_values(["best_prob", "passes"], ascending=False)
+    with st.container(horizontal=True):
+        st.metric("Fixtures", len(v), border=True)
+        st.metric("Passing 6/6 screens", int((v["passes"] == 6).sum()), border=True)
+        st.metric("Passing 5+ screens", int((v["passes"] >= 5).sum()), border=True)
+    if v.empty:
+        st.info("No fixtures for this selection.", icon=":material/info:")
+        return
+    show = st.session_state.get(f"{key}_n", 20)
+    for r in v.head(show).to_dict(orient="records"):
+        report_card(r)
+    if len(v) > show:
+        st.button(f"Show more ({len(v) - show} left)", key=f"{key}_more",
+                  on_click=lambda: st.session_state.update({f"{key}_n": show + 20}))
+
+
+def report_card(r: dict) -> None:
+    tip = r["t"].tz_convert(ET).strftime("%a %b %d, %I:%M %p ET")
+    with st.container(border=True):
+        st.markdown(f"**{r['home_name']} vs {r['away_name']}**  \n"
+                    f":gray[{LEAGUES[r['league']]['label']} · {tip}]")
+        left, right = st.columns([1, 1])
+        with left:
+            st.dataframe(pd.DataFrame({"Market": list(MARKETS.values()),
+                                       "Estimated probability": [r[f"p_{m}"] for m in MARKETS]}),
+                         hide_index=True, width="stretch", column_config={
+                             "Estimated probability": st.column_config.ProgressColumn(format="%.0f%%", min_value=0,
+                                                                                      max_value=1)})
+        with right:
+            passes = "-" if pd.isna(r["passes"]) else f"{int(r['passes'])}/6"
+            st.markdown(f"**Best statistical selection:** {MARKETS[r['best']]}  \n"
+                        f"**Risk assessment:** {r['risk']}  \n"
+                        f"**Screens passed:** {passes}")
+            st.caption(f"Reason: {reason(r)}")
+        with st.expander("Screening indicators"):
+            rows = []
+            for col, label, thr, kind in INDICATORS:
+                val = r.get(col)
+                ok = None if pd.isna(val) else val >= thr
+                fmt = (lambda x: f"{x:.2f}") if kind == "goals" else (lambda x: f"{x:.0%}")
+                rows.append({"Indicator": label, "Value": "-" if pd.isna(val) else fmt(val),
+                             "Threshold": f"{thr:g}+" if kind == "goals" else f"{thr:.0%}+",
+                             "Passed": "-" if ok is None else ("✅" if ok else "❌")})
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            st.caption(f"Sample: last {int(r['form_games']) if pd.notna(r['form_games']) else 0} matches per team "
+                       f"(10 wanted, 6 minimum). Competition average {r['league_goals']:.2f} goals per game.")
+
+
+with tab_league:
+    fixtures_view("league", "gs_league")
+with tab_cup:
+    st.caption("Cups and international competitions are screened separately: rotation, two-legged ties and mixed "
+               "levels change scoring patterns, and teams play fewer matches in them.")
+    fixtures_view("cup", "gs_cup")
+with tab_record:
+    days = st.segmented_control("Period", [30, 90, 365], default=90, format_func=lambda d: f"Last {d} days",
+                                key="gs_period") or 90
+    since = (now - timedelta(days=days)).date()
+    rec = track_record(df, since)
+    st.caption("Settled fixtures in the period, graded as if the best statistical selection had been taken. Computed "
+               "the same way as live screens (only data before each kick-off). First-half grading needs the "
+               "half-time score, which is collected for recent games.")
+    if rec.empty:
+        st.info("No settled fixtures in this period yet.", icon=":material/info:")
+    else:
+        st.dataframe(rec, hide_index=True, column_config={
+            "hit_rate": st.column_config.NumberColumn("Hit rate", format="percent"),
+            "avg_estimate": st.column_config.NumberColumn("Avg. estimate", format="percent")})
+        s = df[df["best_hit"].notna() & (df["t"] >= pd.Timestamp(since, tz="UTC"))]
+        by = s.groupby("passes").agg(fixtures=("best_hit", "size"), hit_rate=("best_hit", "mean"),
+                                     avg_estimate=("best_prob", "mean")).reset_index()
+        st.caption("By screens passed:")
+        st.dataframe(by, hide_index=True, column_config={
+            "passes": "Screens passed", "hit_rate": st.column_config.NumberColumn("Hit rate", format="percent"),
+            "avg_estimate": st.column_config.NumberColumn("Avg. estimate", format="percent")})

@@ -538,6 +538,15 @@ BEGIN SELECT RAISE(ABORT, 'league prediction already settled'); END;
 CREATE TRIGGER IF NOT EXISTS trg_league_predictions_no_delete BEFORE DELETE ON league_predictions
 BEGIN SELECT RAISE(ABORT, 'league predictions cannot be deleted'); END;
 
+-- soccer half-time scores (from ESPN game summaries) for first-half goal markets
+CREATE TABLE IF NOT EXISTS league_halftime (
+    league     TEXT NOT NULL,
+    game_id    TEXT NOT NULL,
+    home_ht    REAL, away_ht REAL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+
 -- phone notifications already sent (e.g. one line-move alert per prediction and direction)
 CREATE TABLE IF NOT EXISTS notification_log (
     key         TEXT PRIMARY KEY,

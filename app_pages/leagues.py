@@ -12,8 +12,8 @@ from nba_edge.ui import cards
 
 ET = ZoneInfo("America/New_York")
 
-LEAGUE = st.segmented_control("League", list(LEAGUES), default="ncaab", key="lg_league",
-                              format_func=lambda k: LEAGUES[k]["label"]) or "ncaab"
+LEAGUE = st.selectbox("League", list(LEAGUES), key="lg_league", width=320,
+                      format_func=lambda k: LEAGUES[k]["label"] + (" (soccer)" if LEAGUES[k].get("three_way") else ""))
 st.caption("Predictions from a team-rating model (offense / defense ratings with home advantage, fitted on every "
            "earlier game) using ESPN's scoreboard. **Tracking mode:** each pick is saved with the DraftKings price at "
            "prediction time; no edge over the market is claimed until the live record shows one.")

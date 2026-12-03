@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nba_edge.leagues import espn, model, store
+from nba_edge.leagues import LEAGUES, espn, model, store
 
 
 def _event(gid="1", home="H", away="A", hs="80", as_="70", status="STATUS_FINAL", neutral=False, odds=None):
@@ -163,13 +163,13 @@ def test_cycle_backfills_when_empty_and_enabled_leagues(db_path, monkeypatch):
     out = daily.cycle("ncaab", db_path, NOW, fetch=fake_fetch)
     assert calls[0] == (date(2024, 11, 1), date(2025, 12, 13))   # previous + current season
     assert calls[1] == (date(2025, 12, 12), date(2025, 12, 14))  # refresh yesterday..tomorrow (ET)
-    assert out == {"backfilled": 0, "refreshed": 0, "stats": 0, "settled": 0, "predicted": 0}
+    assert out == {"backfilled": 0, "refreshed": 0, "stats": 0, "settled": 0, "predicted": 0, "halftime": 0}
     _history(db_path)
     calls.clear()
     daily.cycle("ncaab", db_path, NOW, fetch=fake_fetch)
     assert len(calls) == 1                                        # history present: no backfill
     monkeypatch.delenv("NBA_EDGE_LEAGUES", raising=False)
-    assert daily.enabled_leagues() == ["ncaab", "nhl", "nfl", "epl", "laliga", "ucl"]
+    assert daily.enabled_leagues() == list(LEAGUES)
     monkeypatch.setenv("NBA_EDGE_LEAGUES", "")
     assert daily.enabled_leagues() == []
     monkeypatch.setenv("NBA_EDGE_LEAGUES", "ncaab, nope")

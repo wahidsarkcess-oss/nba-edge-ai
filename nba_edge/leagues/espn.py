@@ -215,6 +215,20 @@ def fetch_summary(league: str, game_id: str, session: requests.Session | None = 
     return r.json()
 
 
+def parse_halftime(d: dict) -> tuple[float, float] | None:
+    """(home, away) first-half goals from a soccer game summary (linescores[0] of each side)."""
+    comps = ((d.get("header") or {}).get("competitions") or [{}])[0].get("competitors") or []
+    out = {}
+    for c in comps:
+        ls = c.get("linescores") or []
+        if not ls:
+            return None
+        out[c.get("homeAway")] = _float(ls[0].get("displayValue", ls[0].get("value")))
+    if set(out) != {"home", "away"} or None in out.values():
+        return None
+    return out["home"], out["away"]
+
+
 def probable_goalies(ev: dict) -> dict:
     """{"home_goalie_id", "home_goalie", "away_goalie_id", "away_goalie"} from scoreboard probables (hockey)."""
     out = {}

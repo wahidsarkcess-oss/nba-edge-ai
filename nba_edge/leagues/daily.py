@@ -25,6 +25,8 @@ from nba_edge.leagues import LEAGUES, espn, model, store
 ET = ZoneInfo("America/New_York")
 MODEL_VERSION = {"ncaab": "ncaab-ratings-v1", "nhl": "nhl-ratings-v1", "nfl": "nfl-ratings-v1",
                  "epl": "epl-goals-v1", "laliga": "laliga-goals-v1", "ucl": "ucl-goals-v1"}
+for _k, _c in LEAGUES.items():   # every other configured league
+    MODEL_VERSION.setdefault(_k, f"{_k}-goals-v1" if _c.get("three_way") else f"{_k}-ratings-v1")
 MIN_HISTORY = 2000
 PRED_COLS = ["league", "game_id", "created_at", "model_version", "game_date", "tipoff_utc", "home_id", "home_name",
              "home_abbr", "away_id", "away_name", "away_abbr", "neutral", "home_win_prob", "pred_home_pts",
@@ -34,7 +36,9 @@ PRED_COLS = ["league", "game_id", "created_at", "model_version", "game_date", "t
 
 def enabled_leagues() -> list[str]:
     raw = os.environ.get("NBA_EDGE_LEAGUES")
-    names = list(LEAGUES) if raw is None else [x.strip() for x in raw.split(",") if x.strip()]  # 'none' -> []
+    if raw is None or raw.strip().lower() == "all":
+        return list(LEAGUES)
+    names = [x.strip() for x in raw.split(",") if x.strip()]  # 'none' -> []
     return [x for x in names if x in LEAGUES]
 
 
@@ -180,13 +184,69 @@ def settle(league: str, db_path: Path | None = None, now: datetime | None = None
         return cur.rowcount
 
 
-def cycle(league: str, db_path: Path | None = None, now: datetime | None = None, fetch=espn.fetch_range) -> dict:
-    """One pipeline pass for a league. Returns counts per step."""
+HALFTIME_PER_CYCLE = 40
+HALFTIME_WARMUP = 120   # half-time scores kept per league for its first-half goal rate
+
+
+def fetch_halftime(league: str, db_path: Path | None = None, limit: int = HALFTIME_PER_CYCLE,
+                   summary=None) -> int:
+    """Soccer: half-time scores for finished games, newest first - every finished game of the last 10 days (so
+    first-half picks can be graded) plus older ones until the league has ``HALFTIME_WARMUP``."""
+    if not LEAGUES[league].get("three_way"):
+        return 0
+    summary = summary or espn.fetch_summary
+    init_db(db_path)
+    have = read_sql("SELECT COUNT(*) n FROM league_halftime WHERE league=?", (league,), path=db_path)["n"].iloc[0]
+    recent = (datetime.now(UTC) - timedelta(days=10)).date().isoformat()
+    todo = read_sql("""SELECT g.game_id, g.game_date FROM league_games g LEFT JOIN league_halftime h
+                       ON h.league = g.league AND h.game_id = g.game_id
+                       WHERE g.league = ? AND g.status = 'final' AND h.game_id IS NULL
+                       ORDER BY g.game_date DESC LIMIT ?""", (league, limit), path=db_path)
+    if have >= HALFTIME_WARMUP:
+        todo = todo[todo["game_date"] >= recent]
+    def one(gid):
+        try:
+            return gid, espn.parse_halftime(summary(league, gid))
+        except Exception:  # noqa: BLE001 - retried next cycle
+            return gid, None
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(8) as ex:   # summaries are independent: fetch in parallel
+        got = list(ex.map(one, todo["game_id"]))
+    stamp = datetime.now(UTC).isoformat(timespec="seconds")
+    rows = [(league, gid, ht[0], ht[1], stamp) for gid, ht in got if ht]
+    if rows:
+        with get_connection(db_path) as conn:
+            conn.executemany("INSERT OR REPLACE INTO league_halftime VALUES (?,?,?,?,?)", rows)
+    return len(rows)
+
+
+def _due(league: str, db_path: Path | None, now: datetime) -> bool:
+    """Leagues with ``refresh_minutes`` (soccer) run at most that often; a run is recorded in schema_meta."""
+    gap = LEAGUES[league].get("refresh_minutes")
+    if not gap:
+        return True
+    init_db(db_path)
+    last = read_sql("SELECT value FROM schema_meta WHERE key=?", (f"league_cycle:{league}",), path=db_path)
+    if len(last) and (now - datetime.fromisoformat(last["value"].iloc[0])) < timedelta(minutes=gap):
+        return False
+    with get_connection(db_path) as conn:
+        conn.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+                     (f"league_cycle:{league}", now.isoformat(timespec="seconds")))
+    return True
+
+
+def cycle(league: str, db_path: Path | None = None, now: datetime | None = None, fetch=espn.fetch_range,
+          force: bool = False) -> dict:
+    """One pipeline pass for a league. Returns counts per step ({"skipped": ...} when not due yet)."""
+    if not force and not _due(league, db_path, now or datetime.now(UTC)):
+        return {"skipped": f"refreshes every {LEAGUES[league]['refresh_minutes']} min"}
     out = {"backfilled": ensure_history(league, db_path, now, fetch)}
     out["refreshed"] = refresh(league, db_path, now, fetch)
     out["stats"] = fetch_stats(league, db_path)
     out["settled"] = settle(league, db_path, now)
     out["predicted"] = predict(league, db_path, now)
+    out["halftime"] = fetch_halftime(league, db_path)
     return out
 
 

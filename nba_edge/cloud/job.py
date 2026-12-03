@@ -138,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _leagues_cycle() -> None:
-    """Other leagues (NBA_EDGE_LEAGUES; the workflow default is ncaab,nhl,nfl,epl,laliga,ucl): refresh, settle, predict. A failure here is reported as a
+    """Other leagues (NBA_EDGE_LEAGUES; the workflow default is all): refresh, settle, predict. A failure here is reported as a
     warning and never fails the NBA pipeline."""
     from nba_edge.leagues import daily
     for league in daily.enabled_leagues():
@@ -168,11 +168,18 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
                 line_alerts.mark_sent(msg[2])
                 storage.push(("db",))  # keep the sent-alert record so the next cycle does not repeat it
         if "run" in jobs:   # once a day: other leagues' picks for today
-            from nba_edge.leagues import daily, messages
-            for league in daily.enabled_leagues():
+            from nba_edge.leagues import LEAGUES, daily, goals, messages
+            enabled = daily.enabled_leagues()
+            for league in enabled:
+                if LEAGUES[league].get("three_way"):
+                    continue   # soccer: one goals-screener message below instead of one per competition
                 msg = messages.picks_message(league)
                 if msg:
                     notify.send(*msg, tags="mortar_board")
+            if any(LEAGUES[lg].get("three_way") for lg in enabled):
+                msg = goals.goals_message()
+                if msg:
+                    notify.send(*msg, tags="soccer")
         if "report" in jobs:
             msg = notify.results_message()
             if msg:

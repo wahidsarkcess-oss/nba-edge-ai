@@ -134,3 +134,11 @@ change, who is newly out or back, and the new margin and total. Settings (reposi
 
 Markets → Totals & Spreads compares saved predictions with game totals (ESPN / DraftKings) and point spreads
 (both odds feeds): model probability from the stored score interval, no-vig, EV and settled grading.
+
+## Soccer goals screener
+
+`NBA_EDGE_LEAGUES` defaults to `all`: college basketball, NHL, NFL and 28 soccer competitions (domestic leagues and,
+screened separately, UEFA cups and the Nations League). Soccer competitions refresh every 6 hours; the first run
+loads two seasons each (one ESPN request per month) and half-time scores are collected for first-half markets.
+The **Goals Screener** page and one daily phone message cover Over 1.5 / 2.5, Under 3.5, BTTS and first-half
+Over 0.5 (see `nba_edge/leagues/goals.py` for the method and its validation).

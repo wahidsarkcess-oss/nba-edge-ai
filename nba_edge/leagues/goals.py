@@ -1,0 +1,219 @@
+"""Soccer goals-market screener (pre-match): Over 1.5, Over 2.5, Under 3.5, BTTS and first-half Over 0.5.
+
+Every fixture is screened the same way, from data that existed before kick-off:
+
+* six indicators over each team's last 10 finished matches in the competition (at least 6 needed):
+  home team scoring rate >= 1.3, away team scoring rate >= 1.0, combined average goals >= 2.5,
+  Over 1.5 frequency >= 75%, Over 2.5 frequency >= 55%, BTTS frequency >= 55% (frequencies pooled over both
+  teams' matches);
+* estimated probability = the competition's rate over the previous 365 days + a small adjustment for the number
+  of indicators passed (``LIFTS``).
+
+Why this estimate (validation on 33,000 matches in 28 competitions, 2026-12-03): out of sample, the league's
+recent rate was more accurate (Brier score) than the team-rating model's per-match probabilities, than the teams'
+raw last-10 frequencies and than any blend of them. Matches passing all six indicators still went over 2-3
+points more often than their league rate in the 2025-27 test seasons (3,042 matches); lower scores showed no
+consistent effect. ``LIFTS`` are those adjustments, learned on seasons up to 2024-25. The first-half rate comes
+from stored half-time scores (Poisson approximation until 40 are available) and gets no adjustment.
+
+Screening thresholds are filters, not guarantees; nothing here is betting advice.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from nba_edge.db import read_sql
+from nba_edge.leagues import LEAGUES
+
+MARKETS = {"o15": "Over 1.5", "o25": "Over 2.5", "u35": "Under 3.5", "btts": "Both Teams to Score",
+           "h1o05": "First-half Over 0.5"}
+INDICATORS = [  # (column, label, threshold, kind)
+    ("home_rate", "Home team scoring rate", 1.3, "goals"),
+    ("away_rate", "Away team scoring rate", 1.0, "goals"),
+    ("combined", "Combined average goals", 2.5, "goals"),
+    ("o15_freq", "Over 1.5 frequency", 0.75, "pct"),
+    ("o25_freq", "Over 2.5 frequency", 0.55, "pct"),
+    ("btts_freq", "BTTS frequency", 0.55, "pct"),
+]
+FORM_N, MIN_FORM = 10, 6
+# probability adjustment by indicators passed (0-6), learned on seasons <= 2024-25 (see module docstring)
+LIFTS = {
+    "o15": {0: -0.021, 1: -0.006, 2: -0.011, 3: -0.004, 4: 0.007, 5: 0.006, 6: 0.035},
+    "o25": {0: -0.017, 1: -0.021, 2: -0.015, 3: -0.015, 4: 0.021, 5: 0.010, 6: 0.053},
+    "u35": {0: 0.024, 1: 0.027, 2: 0.017, 3: 0.007, 4: -0.016, 5: -0.002, 6: -0.058},
+    "btts": {0: -0.006, 1: -0.001, 2: 0.002, 3: -0.006, 4: 0.007, 5: 0.006, 6: 0.040},
+}
+# fallback when a competition has too little history (averages of the 28 competitions, 2023-26)
+POOLED = {"o15": 0.745, "o25": 0.509, "u35": 0.735, "btts": 0.526, "goals": 2.62}
+FIRST_HALF_SHARE = 0.44   # share of goals scored before half-time (until a league has its own half-time data)
+
+
+def _hits(hs, as_, h1=None) -> dict:
+    tot = hs + as_
+    out = {"o15": tot >= 2, "o25": tot >= 3, "u35": tot <= 3, "btts": (hs > 0) & (as_ > 0)}
+    if h1 is not None:
+        out["h1o05"] = h1 >= 1
+    return out
+
+
+def screen_league(league: str, db_path: Path | None = None) -> pd.DataFrame:
+    """Every game of a soccer competition with indicators, estimates, best selection and (if final) results."""
+    g = read_sql("""SELECT g.*, h.home_ht, h.away_ht FROM league_games g LEFT JOIN league_halftime h
+                    ON h.league = g.league AND h.game_id = g.game_id WHERE g.league = ?""", (league,), path=db_path)
+    if g.empty:
+        return pd.DataFrame()
+    g["t"] = pd.to_datetime(g["tipoff_utc"], utc=True, errors="coerce")
+    g = g.dropna(subset=["t"]).sort_values("t").reset_index(drop=True)
+    fin = g[g["status"] == "final"].dropna(subset=["home_score", "away_score"]).copy()
+    g = g[g["status"].isin(["scheduled", "final", "final_et"])].copy()
+    if fin.empty:
+        return pd.DataFrame()
+    fin["tot"] = fin["home_score"] + fin["away_score"]
+    for k, v in _hits(fin["home_score"], fin["away_score"]).items():
+        fin[k] = v.astype(float)
+    fin["h1"] = fin["home_ht"] + fin["away_ht"]
+
+    # league rates over the previous 365 days (strictly before each kick-off)
+    lr = fin.set_index("t")[["o15", "o25", "u35", "btts", "tot"]].rolling("365D").agg(["mean", "count"])
+    lr.columns = [f"{a}_{b}" for a, b in lr.columns]
+    lr = lr.reset_index()[["t", "o15_mean", "o25_mean", "u35_mean", "btts_mean", "tot_mean", "tot_count"]]
+    ht = fin.dropna(subset=["h1"]).set_index("t")["h1"].ge(1).astype(float).rolling("730D").agg(["mean", "count"])
+    ht = ht.reset_index().rename(columns={"mean": "h1_mean", "count": "h1_count"})
+    out = pd.merge_asof(g, lr.sort_values("t"), on="t", allow_exact_matches=False)
+    out = pd.merge_asof(out, ht.sort_values("t"), on="t", allow_exact_matches=False)
+
+    # team form: last 10 finished matches before kick-off (either venue)
+    long = pd.concat([fin.assign(team=fin["home_id"], gf=fin["home_score"]),
+                      fin.assign(team=fin["away_id"], gf=fin["away_score"])]).sort_values("t").reset_index(drop=True)
+    roll = long.groupby("team")[["gf", "tot", "o15", "o25", "btts"]].rolling(FORM_N, min_periods=1).mean()
+    roll["n"] = long.groupby("team")["gf"].rolling(FORM_N, min_periods=1).count()
+    roll = roll.reset_index(level=0).join(long[["t"]]).sort_values("t")
+    for side in ("home", "away"):
+        f = roll.rename(columns={c: f"{side}_{c}" for c in ("gf", "tot", "o15", "o25", "btts", "n")})
+        out = pd.merge_asof(out.sort_values("t"), f.rename(columns={"team": f"{side}_id"}), on="t",
+                            by=f"{side}_id", allow_exact_matches=False)
+    out["home_rate"], out["away_rate"] = out["home_gf"], out["away_gf"]
+    for col, src in (("combined", "tot"), ("o15_freq", "o15"), ("o25_freq", "o25"), ("btts_freq", "btts")):
+        out[col] = (out[f"home_{src}"] + out[f"away_{src}"]) / 2
+    enough = (out["home_n"] >= MIN_FORM) & (out["away_n"] >= MIN_FORM)
+    passes = sum((out[c] >= thr).astype(int) for c, _, thr, _ in INDICATORS)
+    out["passes"] = passes.where(enough)
+    out["form_games"] = out[["home_n", "away_n"]].min(axis=1)
+
+    # estimates
+    few = out["tot_count"].fillna(0) < 60
+    for m in ("o15", "o25", "u35", "btts"):
+        base = out[f"{m}_mean"].where(~few, POOLED[m])
+        adj = out["passes"].map(LIFTS[m]).fillna(0.0)
+        out[f"p_{m}"] = (base + adj).clip(0.02, 0.98)
+    goals = out["tot_mean"].where(~few, POOLED["goals"])
+    approx = 1 - np.exp(-FIRST_HALF_SHARE * goals)
+    out["p_h1o05"] = out["h1_mean"].where(out["h1_count"].fillna(0) >= 40, approx).clip(0.02, 0.98)
+    out["league_goals"] = goals
+
+    pcols = [f"p_{m}" for m in MARKETS]
+    best = out[pcols].idxmax(axis=1).str[2:]
+    out["best"] = best
+    out["best_prob"] = out[pcols].max(axis=1)
+    level = np.select([out["best_prob"] >= 0.80, out["best_prob"] >= 0.70], [0, 1], 2)
+    weak = out["passes"].isna() | (out["passes"] < 4) | (out["form_games"] < FORM_N)
+    out["risk"] = pd.Series(np.minimum(level + weak.astype(int), 2)).map({0: "Low", 1: "Moderate", 2: "High"}).values
+
+    # results
+    final = out["status"] == "final"
+    res = _hits(out["home_score"], out["away_score"], out["home_ht"] + out["away_ht"])
+    for m in MARKETS:
+        hit = res.get(m)
+        out[f"hit_{m}"] = hit.astype(float).where(final) if hit is not None else np.nan
+    out.loc[out["home_ht"].isna(), "hit_h1o05"] = np.nan
+    out["best_hit"] = [r[f"hit_{b}"] if isinstance(b, str) else np.nan for b, r in zip(out["best"], out.to_dict("records"))]
+    out["league"] = league
+    out["kind"] = LEAGUES[league].get("kind", "league")
+    return out
+
+
+def reason(r: dict) -> str:
+    """One-line explanation from the indicators (no claims beyond the data)."""
+    if pd.isna(r.get("passes")):
+        return (f"Too few recent matches for both teams (need {MIN_FORM}); estimate is the competition's rate "
+                f"({r['league_goals']:.2f} goals per game over the last year).")
+    bits = [f"passes {int(r['passes'])}/6 screens",
+            f"combined average {r['combined']:.1f} goals",
+            f"Over 1.5 in {r['o15_freq']:.0%} and both teams scoring in {r['btts_freq']:.0%} of the teams' last "
+            f"{int(r['form_games'])} matches",
+            f"scoring rates {r['home_rate']:.1f} (home) and {r['away_rate']:.1f} (away)",
+            f"competition average {r['league_goals']:.2f} goals per game"]
+    return bits[0].capitalize() + ": " + "; ".join(bits[1:]) + "."
+
+
+def screen(leagues: list[str] | None = None, db_path: Path | None = None) -> pd.DataFrame:
+    """All soccer competitions (or ``leagues``) stacked."""
+    from nba_edge.leagues import SOCCER
+    parts = [screen_league(lg, db_path) for lg in (leagues or SOCCER)]
+    parts = [p for p in parts if not p.empty]
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+
+
+def track_record(df: pd.DataFrame, since=None) -> pd.DataFrame:
+    """Settled fixtures: per market, how often the best selection hit vs the estimated probability."""
+    s = df[df["best_hit"].notna()]
+    if since is not None:
+        s = s[s["t"] >= pd.Timestamp(since, tz="UTC")]
+    if s.empty:
+        return pd.DataFrame(columns=["market", "selections", "hit_rate", "avg_estimate"])
+    out = s.groupby("best").agg(selections=("best_hit", "size"), hit_rate=("best_hit", "mean"),
+                                avg_estimate=("best_prob", "mean")).reset_index()
+    out["market"] = out["best"].map(MARKETS)
+    return out[["market", "selections", "hit_rate", "avg_estimate"]]
+
+
+def goals_message(df: pd.DataFrame | None = None, now=None, top: int = 10, db_path: Path | None = None):
+    """Daily phone message: today's (US Eastern) league fixtures passing 6/6 screens, strongest first."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    now = now or datetime.now(UTC)
+    df = screen(db_path=db_path) if df is None else df
+    if df.empty:
+        return None
+    v = df[(df["status"] == "scheduled") & (df["t"] > now)]
+    v = v[v["t"].dt.tz_convert(et).dt.date == now.astimezone(et).date()]
+    if v.empty:
+        return None
+    strong = v[v["passes"] == 6].sort_values("best_prob", ascending=False)
+    lines = []
+    for r in strong.head(top).to_dict(orient="records"):
+        tip = r["t"].tz_convert(et).strftime("%I:%M %p").lstrip("0")
+        lines.append(f"**{r['home_abbr']} vs {r['away_abbr']}** ({LEAGUES[r['league']]['short']} {tip}) "
+                     f"{MARKETS[r['best']]} {r['best_prob']:.0%} · {r['risk']} risk"
+                     + (" · cup" if r["kind"] == "cup" else ""))
+    more = len(strong) - min(top, len(strong))
+    body = ("\n".join(lines) + (f"\n…and {more} more in the app." if more else "")) if lines else \
+        "No fixture passes all six screens today."
+    body += ("\n\n_Estimate = competition's recent rate + screen adjustment; 6/6 matches have gone over about 2-3 "
+             "points more often than their league. Filters, not guarantees. Informational only._")
+    return f"⚽ Goals screener: {len(strong)} of {len(v)} fixtures pass 6/6 today", body
+
+
+def results_line(df: pd.DataFrame | None = None, day=None, db_path: Path | None = None) -> str | None:
+    """'Goals screener yesterday: best selection 31/40 (78%, est. 76%) · 6/6 fixtures 9/11' for the results message."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    day = day or (datetime.now(et).date() - timedelta(days=1))
+    df = screen(db_path=db_path) if df is None else df
+    if df.empty:
+        return None
+    s = df[df["best_hit"].notna() & (df["t"].dt.tz_convert(et).dt.date == day)]
+    if s.empty:
+        return None
+    six = s[s["passes"] == 6]
+    line = (f"_Goals screener {day:%b %d}: best selection {int(s['best_hit'].sum())}/{len(s)} "
+            f"({s['best_hit'].mean():.0%}, est. {s['best_prob'].mean():.0%})")
+    if len(six):
+        line += f" · 6/6 fixtures {int(six['best_hit'].sum())}/{len(six)}"
+    return line + "._"

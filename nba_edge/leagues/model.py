@@ -53,9 +53,16 @@ LEAGUE_PARAMS: dict[str, Params] = {
 }
 
 
+# soccer competitions without their own tuning: settings between the three tuned soccer leagues
+SOCCER_DEFAULT = Params(half_life=365.0, prior_weight=0.7, alpha=1.0, dist="soccer", draw_boost=1.1)
+
+
 def params_for(league: str) -> Params:
     """Tuned settings for a league (see each league's entry for how they were chosen)."""
-    return LEAGUE_PARAMS.get(league, Params())
+    if league in LEAGUE_PARAMS:
+        return LEAGUE_PARAMS[league]
+    from nba_edge.leagues import LEAGUES
+    return SOCCER_DEFAULT if LEAGUES.get(league, {}).get("three_way") else Params()
 
 
 def outcome_probs(hg: float, ag: float, p: Params) -> tuple[float, float, float]:
