@@ -294,10 +294,9 @@ def goals_message(df: pd.DataFrame | None = None, now=None, top: int = TOP_N, db
     for i, r in enumerate(picks.to_dict(orient="records"), 1):
         tip = r["t"].tz_convert(et).strftime("%I:%M %p").lstrip("0")
         g = xg.get((r["league"], r["game_id"]))
-        pred = f" · pred {r['home_abbr']} {g[0]:.1f}-{g[1]:.1f} {r['away_abbr']}" if g else ""
-        lines.append(f"{i}. **{r['home_abbr']} vs {r['away_abbr']}** ({LEAGUES[r['league']]['short']} {tip}) "
-                     f"{MARKETS[r['best']]} {r['best_prob']:.0%} · {int(r['passes'])}/6 · {r['risk']}{pred}"
-                     + (" · cup" if r["kind"] == "cup" else ""))
+        pred = f" · pred {g[0]:.1f}-{g[1]:.1f}" if g else ""
+        lines.append(f"{i}. **{r['home_name']} vs {r['away_name']}** ({LEAGUES[r['league']]['label']}, {tip})\n"
+                     f"    {MARKETS[r['best']]} {r['best_prob']:.0%} · {int(r['passes'])}/6 · {r['risk']} risk{pred}")
     body = "\n".join(lines) if lines else f"No fixture passes {TOP_MIN_PASSES} of 6 screens today."
     rec = top_record(df, since=(now - timedelta(days=90)).date())
     if len(rec):

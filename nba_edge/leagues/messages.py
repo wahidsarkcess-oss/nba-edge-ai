@@ -19,8 +19,14 @@ ET = ZoneInfo("America/New_York")
 
 def _pick(r) -> tuple[str, float, float | None]:
     from nba_edge.leagues.picks import pick_of
-    _, prob, label, price = pick_of(r)   # home / away, or home / draw / away for soccer
-    return label, prob, price
+    side, prob, label, price = pick_of(r)   # home / away, or home / draw / away for soccer
+    full = {"home": r.get("home_name"), "away": r.get("away_name")}.get(side) or label
+    return full, prob, price
+
+
+def _game(r) -> str:
+    """'Buffalo Bills @ Kansas City Chiefs' (full names; codes when a name is missing)."""
+    return f"{r.get('away_name') or r['away_abbr']} @ {r.get('home_name') or r['home_abbr']}"
 
 
 def _score(r, league: str) -> str:
@@ -29,7 +35,7 @@ def _score(r, league: str) -> str:
     if a is None or h is None or pd.isna(a) or pd.isna(h):
         return ""
     dec = 1 if LEAGUES[league].get("three_way") else LEAGUES[league].get("decimals", 0)
-    return f", pred {r['away_abbr']} {a:.{dec}f}-{h:.{dec}f} {r['home_abbr']}"
+    return f", pred {a:.{dec}f}-{h:.{dec}f}"
 
 
 def picks_message(league: str, db_path=None, now: datetime | None = None, top: int = 12) -> tuple[str, str] | None:
@@ -50,7 +56,7 @@ def picks_message(league: str, db_path=None, now: datetime | None = None, top: i
     for r in p.sort_values("conf", ascending=False).head(top).to_dict(orient="records"):
         team, prob, price = _pick(r)
         t = pd.Timestamp(r["tipoff_utc"]).tz_convert(ET).strftime("%I:%M %p").lstrip("0")
-        lines.append(f"**{r['away_abbr']} @ {r['home_abbr']}** {t} - {team} {prob:.0%}"
+        lines.append(f"**{_game(r)}** {t} - {team} {prob:.0%}"
                      + (f" @ {price:.2f}" if price else "")
                      + _score(r, league))
     more = len(p) - min(top, len(p))
@@ -60,7 +66,7 @@ def picks_message(league: str, db_path=None, now: datetime | None = None, top: i
     ou = ou[ou["ou_side"].notna()].sort_values("ou_prob", ascending=False)
     if len(ou):
         dec = LEAGUES[league].get("decimals", 0)
-        rows = [f"**{r['away_abbr']} @ {r['home_abbr']}** {r['ou_side'].title()} {r['total_line']:g} "
+        rows = [f"**{_game(r)}** {r['ou_side'].title()} {r['total_line']:g} "
                 f"({r['ou_prob']:.0%}) · model {r['pred_total']:.{dec}f}" for r in ou.head(top).to_dict(orient="records")]
         body += "\n\n**🎯 Over / Under**\n" + "\n".join(rows) + (
             f"\n…and {len(ou) - top} more in the app." if len(ou) > top else "")

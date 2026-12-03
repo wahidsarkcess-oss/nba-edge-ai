@@ -68,7 +68,7 @@ def test_goals_message_lists_six_of_six_fixtures(league):
     now = df.loc[df["status"] == "scheduled", "t"].min() - timedelta(hours=2)
     title, body = goals.goals_message(df, now=now)
     assert title.startswith("⚽ Goals Top 1 for ") and title.endswith("(2 fixtures screened)")
-    assert "1. **A vs B** (EPL" in body and "Over 1.5" in body and "6/6" in body and "C vs D" not in body
+    assert "1. **A vs B** (Premier League, " in body and "Over 1.5" in body and "6/6" in body and "C vs D" not in body
 
 
 def test_soccer_refresh_gate_and_force(db_path, monkeypatch):
@@ -163,4 +163,4 @@ def test_goals_message_shows_predicted_goals(league):
                     "('epl', ?, '2026-10-01T00:00:00+00:00', 'epl-goals-v1', '2026-10-12', 'A', 'B', 'A', 'B', 0.5, "
                     "0.25, 2.14, 1.38)", (up["game_id"],))
     _, body = goals.goals_message(df, now=up["t"] - timedelta(hours=2), db_path=league)
-    assert "pred A 2.1-1.4 B" in body
+    assert "· pred 2.1-1.4" in body
