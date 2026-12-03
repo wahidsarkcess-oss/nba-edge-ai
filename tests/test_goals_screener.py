@@ -120,3 +120,35 @@ def test_top_picks_rank_and_filter(league):
     rec = goals.top_record(df)
     assert {"day", "selections", "hits", "hit_rate", "avg_estimate"} <= set(rec.columns)
     assert (rec["selections"] <= goals.TOP_N).all() and rec["hits"].le(rec["selections"]).all()
+
+
+def test_total_prices_parsed():
+    from nba_edge.leagues import espn
+    ev = {"id": "1", "date": "2026-12-05T15:00Z", "competitions": [{
+        "status": {"type": {"name": "STATUS_SCHEDULED"}},
+        "competitors": [{"homeAway": "home", "team": {"id": "1", "abbreviation": "H"}},
+                        {"homeAway": "away", "team": {"id": "2", "abbreviation": "A"}}],
+        "odds": [{"provider": {"name": "DraftKings"}, "overUnder": 3.5,
+                  "total": {"over": {"close": {"line": "o3.5", "odds": "+120"}},
+                            "under": {"close": {"line": "u3.5", "odds": "-150"}}}}]}]}
+    r = espn.parse_event("epl", ev)
+    assert (r["total_line"], r["total_over"], r["total_under"]) == (3.5, 2.2, 1.6667)
+
+
+def test_market_check_novig_flags_and_grading(league):
+    with sqlite3.connect(league) as con:   # price the upcoming A v B at 2.5: over 2.10 / under 1.75
+        con.execute("UPDATE league_games SET total_line=2.5, total_over=2.10, total_under=1.75 WHERE status='scheduled' "
+                    "AND home_id='A'")
+    df = goals.screen_league("epl", league)
+    r = df[(df["status"] == "scheduled") & (df["home_id"] == "A")].iloc[0]
+    io, iu = 1 / 2.10, 1 / 1.75
+    assert r["mkt_over"] == pytest.approx(io / (io + iu)) and r["est_over"] == pytest.approx(r["p_o25"])
+    assert r["value_side"] == "over" and r["value"] and r["value_ev"] == pytest.approx(r["est_over"] * 2.10 - 1)
+    now = r["t"] - timedelta(hours=5)
+    assert goals.record_flags("epl", league, now) == 1 and goals.record_flags("epl", league, now) == 0  # once
+    with sqlite3.connect(league) as con:   # price moves to 1.95, then the game ends 2-2
+        con.execute("UPDATE league_games SET total_over=1.95, status='final', home_score=2, away_score=2 "
+                    "WHERE home_id='A' AND status='scheduled'")
+    vr = goals.value_record(league).iloc[0]
+    assert vr["won"] == 1 and vr["profit"] == pytest.approx(1.10)
+    assert vr["clv_pct"] == pytest.approx((2.10 / 1.95 - 1) * 100)

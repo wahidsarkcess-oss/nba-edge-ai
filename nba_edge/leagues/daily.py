@@ -248,6 +248,9 @@ def cycle(league: str, db_path: Path | None = None, now: datetime | None = None,
     out["settled"] = settle(league, db_path, now)
     out["predicted"] = predict(league, db_path, now)
     out["halftime"] = fetch_halftime(league, db_path)
+    if LEAGUES[league].get("three_way"):
+        from nba_edge.leagues import goals
+        out["value_flags"] = goals.record_flags(league, db_path, now)
     return out
 
 

@@ -58,6 +58,9 @@ def _league_three_way(conn: sqlite3.Connection) -> None:
     games = [r[1] for r in conn.execute("PRAGMA table_info(league_games)")]
     if games and "ml_draw" not in games:
         conn.execute("ALTER TABLE league_games ADD COLUMN ml_draw REAL")
+    for col in ("total_over", "total_under"):   # soccer goals prices
+        if games and col not in games:
+            conn.execute(f"ALTER TABLE league_games ADD COLUMN {col} REAL")
     preds = [r[1] for r in conn.execute("PRAGMA table_info(league_predictions)")]
     if not preds or "draw_prob" in preds:
         return

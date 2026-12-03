@@ -127,6 +127,8 @@ def screen_league(league: str, db_path: Path | None = None) -> pd.DataFrame:
     weak = out["passes"].isna() | (out["passes"] < 4) | (out["form_games"] < FORM_N)
     out["risk"] = pd.Series(np.minimum(level + weak.astype(int), 2)).map({0: "Low", 1: "Moderate", 2: "High"}).values
 
+    _add_value(out)
+
     # results
     final = out["status"] == "final"
     res = _hits(out["home_score"], out["away_score"], out["home_ht"] + out["away_ht"])
@@ -138,6 +140,89 @@ def screen_league(league: str, db_path: Path | None = None) -> pd.DataFrame:
     out["league"] = league
     out["kind"] = LEAGUES[league].get("kind", "league")
     return out
+
+
+# Market check. First comparison (2026-12-03, 55 priced fixtures): the estimate differed from the no-vig price by
+# 5+ points on 31 of them, up to 26 points - far more often than a real edge could explain. The estimate is mostly
+# the competition's average and ignores team strength, which the market prices (e.g. a strong attack away at a weak
+# side). So where a price exists the market is the better estimate; disagreements are only *tracked* (goals_flags)
+# to measure whether they ever pay. Nothing here is labelled value.
+VALUE_MIN_EDGE_PP = 5.0
+
+
+def _add_value(out: pd.DataFrame) -> None:
+    """Compare the estimate with the bookmaker's over/under price at the posted line (2.5 or 3.5 goals).
+
+    Adds mkt_over / mkt_under (no-vig), est_over / est_under, value_side, value_edge_pp, value_price, value_ev
+    and value (disagreement >= VALUE_MIN_EDGE_PP and EV > 0). Other lines and markets have no price."""
+    num = lambda c: pd.to_numeric(out[c], errors="coerce").to_numpy(float) if c in out else np.full(len(out), np.nan)  # noqa: E731
+    o, u, line = num("total_over"), num("total_under"), num("total_line")
+    ok = ~np.isnan(o) & ~np.isnan(u) & np.isin(line, [2.5, 3.5]) & (o > 1) & (u > 1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        io, iu = 1 / o, 1 / u
+        mo = np.where(ok, io / (io + iu), np.nan)
+    eo = np.where(ok, np.where(line == 2.5, out["p_o25"].to_numpy(float), 1 - out["p_u35"].to_numpy(float)), np.nan)
+    mu, eu = 1 - mo, 1 - eo
+    over = (eo - mo) >= (eu - mu)
+    edge = np.where(over, eo - mo, eu - mu) * 100
+    price = np.where(over, o, u)
+    est = np.where(over, eo, eu)
+    out["mkt_over"], out["mkt_under"], out["est_over"], out["est_under"] = mo, mu, eo, eu
+    out["value_side"] = np.where(ok, np.where(over, "over", "under"), None)
+    out["value_edge_pp"] = np.where(ok, edge, np.nan)
+    out["value_price"] = np.where(ok, price, np.nan)
+    out["value_ev"] = np.where(ok, est * price - 1, np.nan)
+    out["value"] = (ok & (np.nan_to_num(out["value_edge_pp"].to_numpy(float), nan=-1) >= VALUE_MIN_EDGE_PP)
+                    & (np.nan_to_num(out["value_ev"].to_numpy(float), nan=-1) > 0))
+
+
+def value_label(r: dict) -> str | None:
+    if pd.isna(r.get("value_side")):
+        return None
+    return f"{str(r['value_side']).title()} {r['total_line']:g}"
+
+
+def record_flags(league: str, db_path: Path | None = None, now=None, hours: float = 36) -> int:
+    """Store the first value flag of each fixture tipping off within ``hours`` (price at that moment)."""
+    from datetime import UTC, datetime, timedelta
+
+    from nba_edge.db import get_connection
+    now = now or datetime.now(UTC)
+    df = screen_league(league, db_path)
+    if df.empty:
+        return 0
+    v = df[df["value"] & (df["status"] == "scheduled") & (df["t"] > now) & (df["t"] <= now + timedelta(hours=hours))]
+    if v.empty:
+        return 0
+    est = np.where(v["value_side"] == "over", v["est_over"], v["est_under"])
+    nv = np.where(v["value_side"] == "over", v["mkt_over"], v["mkt_under"])
+    rows = [(league, g, now.isoformat(timespec="seconds"), float(ln), s, float(e), float(m), float(pr))
+            for g, ln, s, e, m, pr in zip(v["game_id"], v["total_line"], v["value_side"], est, nv, v["value_price"])]
+    with get_connection(db_path) as conn:
+        cur = conn.executemany("INSERT OR IGNORE INTO goals_flags VALUES (?,?,?,?,?,?,?,?)", rows)
+        return cur.rowcount
+
+
+def value_record(db_path: Path | None = None) -> pd.DataFrame:
+    """Every value flag with its closing price, closing-line value and (when final) result and flat-stake profit."""
+    f = read_sql("""SELECT f.*, g.home_abbr, g.away_abbr, g.home_name, g.away_name, g.tipoff_utc, g.status,
+                           g.home_score, g.away_score, g.total_over AS close_over, g.total_under AS close_under,
+                           g.total_line AS close_line
+                    FROM goals_flags f JOIN league_games g ON g.league = f.league AND g.game_id = f.game_id
+                    ORDER BY g.tipoff_utc""", path=db_path)
+    if f.empty:
+        return f
+    close = np.where(f["side"] == "over", f["close_over"], f["close_under"])
+    same_line = f["close_line"] == f["line"]
+    f["close_price"] = pd.Series(close, index=f.index).where(same_line)
+    f["clv_pct"] = (f["price"] / f["close_price"] - 1) * 100
+    final = (f["status"] == "final") & f["home_score"].notna()
+    tot = f["home_score"] + f["away_score"]
+    won = np.where(f["side"] == "over", tot > f["line"], tot < f["line"])
+    f["won"] = pd.Series(won, index=f.index).astype(float).where(final)
+    f["profit"] = np.where(f["won"] == 1, f["price"] - 1, -1.0)
+    f.loc[~final, "profit"] = np.nan
+    return f
 
 
 def reason(r: dict) -> str:

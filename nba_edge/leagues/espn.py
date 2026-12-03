@@ -65,7 +65,7 @@ def parse_event(league: str, ev: dict) -> dict | None:
         "home_score": _float(h.get("score")) if final else None,
         "away_score": _float(a.get("score")) if final else None,
         "spread_home": None, "total_line": None, "ml_home": None, "ml_away": None, "ml_draw": None,
-        "odds_provider": None,
+        "odds_provider": None, "total_over": None, "total_under": None,
     }
     odds = (comp.get("odds") or [None])[0]
     if odds:
@@ -83,6 +83,10 @@ def parse_event(league: str, ev: dict) -> dict | None:
         draw = ((d.get("close") or {}).get("odds") or (d.get("open") or {}).get("odds")
                 or (odds.get("drawOdds") or {}).get("moneyLine"))
         row["ml_draw"] = _american_to_decimal(draw)   # soccer three-way moneyline
+        tot = odds.get("total") or {}
+        for side in ("over", "under"):   # prices at the main total line (overUnder)
+            s = tot.get(side) or {}
+            row[f"total_{side}"] = _american_to_decimal((s.get("close") or {}).get("odds") or (s.get("open") or {}).get("odds"))
     return row
 
 

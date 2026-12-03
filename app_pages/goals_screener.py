@@ -7,8 +7,8 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge.leagues import LEAGUES, SOCCER
-from nba_edge.leagues.goals import (INDICATORS, MARKETS, TOP_MIN_PASSES, reason, screen, top_picks, top_record,
-                                    track_record)
+from nba_edge.leagues.goals import (INDICATORS, MARKETS, TOP_MIN_PASSES, VALUE_MIN_EDGE_PP, reason, screen, top_picks,
+                                    top_record, track_record, value_label, value_record)
 
 ET = ZoneInfo("America/New_York")
 
@@ -31,9 +31,9 @@ if df.empty:
     st.stop()
 
 now = datetime.now(UTC)
-tab_top, tab_league, tab_cup, tab_record = st.tabs([":material/star: Top 10", ":material/stadium: Leagues",
-                                                    ":material/emoji_events: Cups & international",
-                                                    ":material/fact_check: Track record"])
+tab_top, tab_league, tab_cup, tab_market, tab_record = st.tabs([
+    ":material/star: Top 10", ":material/stadium: Leagues", ":material/emoji_events: Cups & international",
+    ":material/price_check: Market check", ":material/fact_check: Track record"])
 
 
 def fixtures_view(kind: str, key: str) -> None:
@@ -86,6 +86,11 @@ def report_card(r: dict) -> None:
                         f"**Risk assessment:** {r['risk']}  \n"
                         f"**Screens passed:** {passes}")
             st.caption(f"Reason: {reason(r)}")
+            if value_label(r):
+                ln = r["total_line"]
+                st.caption(f"Market (DraftKings, no-vig): Over {ln:g} **{r['mkt_over']:.0%}** · Under {ln:g} "
+                           f"**{r['mkt_under']:.0%}** vs estimate {r['est_over']:.0%} / {r['est_under']:.0%}. The market "
+                           f"also prices team strength, so it is the better estimate for this line.")
         with st.expander("Screening indicators"):
             rows = []
             for col, label, thr, kind in INDICATORS:
@@ -137,6 +142,42 @@ with tab_cup:
     st.caption("Cups and international competitions are screened separately: rotation, two-legged ties and mixed "
                "levels change scoring patterns, and teams play fewer matches in them.")
     fixtures_view("cup", "gs_cup")
+with tab_market:
+    st.caption(f"Our estimate vs DraftKings' over/under price at the posted line (2.5 or 3.5 goals; other markets are "
+               f"not priced in the data). **These are disagreements, not value:** the first comparison found gaps of "
+               f"{VALUE_MIN_EDGE_PP:g}+ points on more than half of all fixtures - far too often to be real edges - because "
+               f"the estimate is mostly the competition's average while the market also prices team strength. Each "
+               f"fixture's first {VALUE_MIN_EDGE_PP:g}+ point disagreement is recorded with its price, so the table below "
+               f"shows over time whether disagreeing with the market ever pays.")
+    up = df[df["value"] & (df["status"] == "scheduled") & (df["t"] > now)].sort_values("value_edge_pp", ascending=False)
+    if up.empty:
+        st.info("No upcoming fixture with a priced line disagrees by enough.", icon=":material/info:")
+    else:
+        st.dataframe(pd.DataFrame({
+            "Match": up["home_name"] + " vs " + up["away_name"],
+            "Competition": up["league"].map(lambda k: LEAGUES[k]["label"]),
+            "Kick-off (ET)": up["t"].dt.tz_convert(ET).dt.strftime("%a %I:%M %p"),
+            "Side": [value_label(r) for r in up.to_dict(orient="records")],
+            "Price": up["value_price"],
+            "Market": [o if s == "over" else u for s, o, u in zip(up["value_side"], up["mkt_over"], up["mkt_under"])],
+            "Estimate": [o if s == "over" else u for s, o, u in zip(up["value_side"], up["est_over"], up["est_under"])],
+            "Gap (pp)": up["value_edge_pp"]}).head(40), hide_index=True, width="stretch", column_config={
+                "Price": st.column_config.NumberColumn(format="%.2f"),
+                "Market": st.column_config.NumberColumn(format="percent"),
+                "Estimate": st.column_config.NumberColumn(format="percent"),
+                "Gap (pp)": st.column_config.NumberColumn(format="%+.1f")})
+    vr = value_record()
+    graded = vr.dropna(subset=["won"]) if len(vr) else vr
+    with st.container(horizontal=True):
+        st.metric("Disagreements tracked", len(vr), border=True)
+        st.metric("Settled record", f"{int(graded['won'].sum())}-{int(len(graded) - graded['won'].sum())}"
+                  if len(graded) else "-", border=True)
+        st.metric("Flat-stake profit", f"{graded['profit'].sum():+.2f}u" if len(graded) else "-", border=True,
+                  help="1 unit at the price recorded when the disagreement was first seen.")
+        clv = vr.dropna(subset=["clv_pct"]) if len(vr) else vr
+        st.metric("Beat the closing price", f"{(clv['clv_pct'] > 0).mean():.0%}" if len(clv) else "-", border=True,
+                  help="Share of tracked prices better than the last pregame price at the same line.")
+
 with tab_record:
     days = st.segmented_control("Period", [30, 90, 365], default=90, format_func=lambda d: f"Last {d} days",
                                 key="gs_period") or 90

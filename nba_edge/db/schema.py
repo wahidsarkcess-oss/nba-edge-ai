@@ -486,6 +486,7 @@ CREATE TABLE IF NOT EXISTS league_games (
     home_score    REAL, away_score REAL,
     spread_home   REAL, total_line REAL, ml_home REAL, ml_away REAL, odds_provider TEXT,
     ml_draw       REAL,                          -- soccer three-way moneyline
+    total_over    REAL, total_under REAL,        -- prices at total_line (last pregame = closing)
     updated_at    TEXT NOT NULL,
     PRIMARY KEY (league, game_id)
 );
@@ -546,6 +547,21 @@ CREATE TABLE IF NOT EXISTS league_halftime (
     fetched_at TEXT NOT NULL,
     PRIMARY KEY (league, game_id)
 );
+
+-- soccer goals value flags: first time a fixture's estimate beat the no-vig total price (append-only)
+CREATE TABLE IF NOT EXISTS goals_flags (
+    league     TEXT NOT NULL,
+    game_id    TEXT NOT NULL,
+    flagged_at TEXT NOT NULL,
+    line       REAL NOT NULL,
+    side       TEXT NOT NULL,                    -- over | under (of line)
+    estimate   REAL NOT NULL,
+    novig      REAL NOT NULL,
+    price      REAL NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+CREATE TRIGGER IF NOT EXISTS trg_goals_flags_immutable BEFORE UPDATE ON goals_flags
+BEGIN SELECT RAISE(ABORT, 'goals flags are immutable'); END;
 
 -- phone notifications already sent (e.g. one line-move alert per prediction and direction)
 CREATE TABLE IF NOT EXISTS notification_log (
