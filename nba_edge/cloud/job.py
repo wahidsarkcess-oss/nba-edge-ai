@@ -141,11 +141,20 @@ def _leagues_cycle() -> None:
     """Other leagues (NBA_EDGE_LEAGUES; the workflow default is all): refresh, settle, predict. A failure here is reported as a
     warning and never fails the NBA pipeline."""
     from nba_edge.leagues import daily
+    failures = {}
     for league in daily.enabled_leagues():
         try:
             print(f"league {league}:", daily.cycle(league), flush=True)
         except Exception as exc:  # noqa: BLE001 - isolate other leagues from the NBA pipeline
             _annotate("warning", f"league {league}: {type(exc).__name__}: {exc}")
+            failures[league] = f"{type(exc).__name__}: {exc}"
+    try:   # data health: overdue games or failed refreshes -> one phone alert per league per day
+        from nba_edge.leagues import health
+        msg = health.alert_message(daily.enabled_leagues(), failures)
+        if msg and notify.send(msg[0], msg[1], priority="high", tags="warning"):
+            health.mark_sent(msg[2])
+    except Exception as exc:  # noqa: BLE001 - monitoring never breaks the pipeline
+        _annotate("warning", f"league health check: {type(exc).__name__}: {exc}")
 
 
 def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> None:
