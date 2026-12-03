@@ -71,3 +71,37 @@ if only_odds:
 v = v.sort_values(["tipoff_utc", "prediction_id"])
 st.caption(f"{len(v)} game(s) · model {MODEL_VERSION[LEAGUE]}")
 st.markdown(cards.cards_html(v, cards.league_card), unsafe_allow_html=True)
+
+# ---------------------------------------------------------------- over / under (separate section)
+from nba_edge.leagues.totals import add_over_under, summary as _ou_summary  # noqa: E402
+
+st.subheader(":material/swap_vert: Over / Under", divider="orange")
+st.caption("The model's projected total against the bookmaker's over/under line at prediction time (ESPN / "
+           "DraftKings). Probability from the league model's score distribution (normal for basketball, Poisson "
+           "goals for hockey). **Tracking only:** no over/under prices are stored, so no edge is claimed.")
+ou_all = _ou_summary(LEAGUE)
+with st.container(horizontal=True):
+    st.metric("O/U picks", f"{ou_all['picks']:,}", border=True)
+    st.metric("O/U record", f"{ou_all['wins']}-{ou_all['losses']}" + (f"-{ou_all['pushes']}" if ou_all["pushes"] else "")
+              if ou_all["graded"] else "-", border=True, help="Wins-losses(-pushes) of settled over/under leans.")
+    st.metric("O/U hit rate", f"{ou_all['hit_rate']:.1%}" if ou_all["hit_rate"] is not None else "-", border=True,
+              help="About 52.4% is needed to break even at typical -110 prices.")
+ou = add_over_under(v)
+ou = ou[ou["ou_side"].notna()]
+if ou.empty:
+    st.info("No over/under lines for the games on this date.", icon=":material/info:")
+else:
+    dec = LEAGUES[LEAGUE].get("decimals", 0)
+    tip = pd.to_datetime(ou["tipoff_utc"], utc=True).dt.tz_convert(ET).dt.strftime("%I:%M %p").str.lstrip("0")
+    table = pd.DataFrame({
+        "Game": ou["away_abbr"] + " @ " + ou["home_abbr"], "Tipoff (ET)": tip, "Line": ou["total_line"],
+        "Model total": ou["pred_total"].round(dec), "Lean": ou["ou_side"].str.title(), "Prob.": ou["ou_prob"],
+        "Model - line": ou["ou_edge"], "Final total": ou["ou_actual"], "Result": ou["ou_result"].str.title(),
+        "Correct": ou["ou_correct"].map({1.0: "✅", 0.0: "❌"}),
+    })
+    st.dataframe(table, hide_index=True, width="stretch", column_config={
+        "Line": st.column_config.NumberColumn(format="%g"),
+        "Model total": st.column_config.NumberColumn(format=f"%.{dec}f"),
+        "Prob.": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1),
+        "Model - line": st.column_config.NumberColumn(format="%+.1f"),
+        "Final total": st.column_config.NumberColumn(format="%.0f")})

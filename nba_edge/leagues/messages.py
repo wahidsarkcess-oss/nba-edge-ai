@@ -46,6 +46,15 @@ def picks_message(league: str, db_path=None, now: datetime | None = None, top: i
                      + f", margin {abs(r['pred_margin']):.{LEAGUES[league].get('decimals', 0)}f}")
     more = len(p) - min(top, len(p))
     body = "\n".join(lines) + (f"\n…and {more} more in the app." if more else "")
+    from nba_edge.leagues.totals import add_over_under
+    ou = add_over_under(p)
+    ou = ou[ou["ou_side"].notna()].sort_values("ou_prob", ascending=False)
+    if len(ou):
+        dec = LEAGUES[league].get("decimals", 0)
+        rows = [f"**{r['away_abbr']} @ {r['home_abbr']}** {r['ou_side'].title()} {r['total_line']:g} "
+                f"({r['ou_prob']:.0%}) · model {r['pred_total']:.{dec}f}" for r in ou.head(top).to_dict(orient="records")]
+        body += "\n\n**🎯 Over / Under**\n" + "\n".join(rows) + (
+            f"\n…and {len(ou) - top} more in the app." if len(ou) > top else "")
     body += ("\n\n_Tracking mode: the model's picks are recorded with the price at prediction time; no edge is "
              "claimed until the live record shows one. Informational only._")
     short = LEAGUES[league]["short"]
@@ -73,4 +82,8 @@ def results_line(league: str, db_path=None, day: date | None = None) -> str | No
         parts.append(f"flat {perf['profit']:+.1f}u (ROI {perf['roi_pct']:+.1f}%)")
     if perf["clv_bets"]:
         parts.append(f"beat close {round(perf['beat_close_rate'] * perf['clv_bets'])}/{perf['clv_bets']}")
+    from nba_edge.leagues.totals import summary as ou_summary
+    ou = ou_summary(league, db_path)
+    if ou["graded"]:
+        parts.append(f"O/U {ou['wins']}-{ou['losses']}")
     return f"_{short} picks {' · '.join(parts)} (tracking)._"

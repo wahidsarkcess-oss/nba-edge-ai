@@ -183,7 +183,9 @@ def test_picks_message_and_results_line(db_path):
     daily.predict("ncaab", db_path, NOW)
     title, body = messages.picks_message("ncaab", db_path, NOW, top=1)
     assert title == "NCAAB: 2 game(s) today, 2 with odds (tracking)"
-    assert body.count("**") == 2 and "…and 1 more in the app." in body and "Tracking mode" in body
+    games, ou = body.split("\n\n**🎯 Over / Under**\n")
+    assert games.count("**") == 2 and "…and 1 more in the app." in games and "Tracking mode" in body
+    assert ou.startswith("**T") and ("Over" in ou or "Under" in ou)                 # separate over/under section
     assert messages.picks_message("ncaab", db_path, datetime(2025, 12, 14, 12, 0, tzinfo=UTC)) is None  # tipped
     assert messages.results_line("ncaab", db_path, date(2025, 12, 13)) is None                          # unsettled
     store.upsert_games([_upcoming("U1", "T11", "T0", status="final", hs=80, as_=60),
@@ -192,7 +194,7 @@ def test_picks_message_and_results_line(db_path):
     line = messages.results_line("ncaab", db_path, date(2025, 12, 13))
     # picks: T11 at home @ 1.4 (won, +0.4u) and T10 away @ 3.1 (won, +2.1u); prices never moved, so no CLV
     assert line == ("_NCAAB picks yesterday 2-0 (100%) · to date 2-0 (100%) · flat +2.5u (ROI +125.0%) · "
-                    "beat close 0/2 (tracking)._")
+                    "beat close 0/2 · O/U 1-1 (tracking)._")
 
 
 def test_pipeline_runs_league_cycle_and_sends_picks(db_path, monkeypatch):
