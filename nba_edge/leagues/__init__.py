@@ -114,5 +114,6 @@ for _key, _label, _short, _code, _month, _kind, _min in _SOCCER:
 for _c in LEAGUES.values():
     if _c.get("three_way"):
         _c.setdefault("refresh_minutes", 360)   # soccer: full refresh every 6 h keeps Actions minutes in budget
+        _c.setdefault("lookahead_days", 3)      # fixtures up to 3 days ahead (goals screener "Next 3 days")
 
 SOCCER = [k for k, c in LEAGUES.items() if c.get("three_way")]

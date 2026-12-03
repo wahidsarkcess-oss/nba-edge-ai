@@ -100,3 +100,12 @@ def test_enabled_leagues_all(monkeypatch):
     from nba_edge.leagues import LEAGUES
     monkeypatch.setenv("NBA_EDGE_LEAGUES", "all")
     assert daily.enabled_leagues() == list(LEAGUES) and len(LEAGUES) >= 31
+
+
+def test_refresh_lookahead(db_path):
+    seen = []
+    fake = lambda lg, a, b: seen.append((lg, a, b)) or []   # noqa: E731
+    now = datetime(2026, 12, 3, 17, 0, tzinfo=UTC)
+    daily.refresh("europa", db_path, now, fetch=fake)
+    daily.refresh("nhl", db_path, now, fetch=fake)
+    assert [(b - a).days for _, a, b in seen] == [4, 2]   # soccer: yesterday..+3 days; others: yesterday..+1
