@@ -40,6 +40,7 @@ INDICATORS = [  # (column, label, threshold, kind)
     ("btts_freq", "BTTS frequency", 0.55, "pct"),
 ]
 FORM_N, MIN_FORM = 10, 6
+TOP_N, TOP_MIN_PASSES = 10, 5   # Top 10: ten fixtures passing at least 5 of 6 screens
 # probability adjustment by indicators passed (0-6), learned on seasons <= 2024-25 (see module docstring)
 LIFTS = {
     "o15": {0: -0.021, 1: -0.006, 2: -0.011, 3: -0.004, 4: 0.007, 5: 0.006, 6: 0.035},
@@ -260,32 +261,34 @@ def track_record(df: pd.DataFrame, since=None) -> pd.DataFrame:
     return out[["market", "selections", "hit_rate", "avg_estimate"]]
 
 
-def goals_message(df: pd.DataFrame | None = None, now=None, top: int = 10, db_path: Path | None = None):
-    """Daily phone message: today's (US Eastern) league fixtures passing 6/6 screens, strongest first."""
-    from datetime import UTC, datetime
+def goals_message(df: pd.DataFrame | None = None, now=None, top: int = TOP_N, db_path: Path | None = None):
+    """Daily phone message: exactly the Goals Screener's Top 10 for today (US Eastern), with that list's record."""
+    from datetime import UTC, datetime, timedelta
     from zoneinfo import ZoneInfo
     et = ZoneInfo("America/New_York")
     now = now or datetime.now(UTC)
     df = screen(db_path=db_path) if df is None else df
     if df.empty:
         return None
-    v = df[(df["status"] == "scheduled") & (df["t"] > now)]
-    v = v[v["t"].dt.tz_convert(et).dt.date == now.astimezone(et).date()]
-    if v.empty:
+    today = now.astimezone(et).date()
+    picks = top_picks(df, [today], n=top, now=now)
+    upcoming = df[(df["status"] == "scheduled") & (df["t"] > now) & (df["t"].dt.tz_convert(et).dt.date == today)]
+    if upcoming.empty:
         return None
-    strong = v[v["passes"] == 6].sort_values("best_prob", ascending=False)
     lines = []
-    for r in strong.head(top).to_dict(orient="records"):
+    for i, r in enumerate(picks.to_dict(orient="records"), 1):
         tip = r["t"].tz_convert(et).strftime("%I:%M %p").lstrip("0")
-        lines.append(f"**{r['home_abbr']} vs {r['away_abbr']}** ({LEAGUES[r['league']]['short']} {tip}) "
-                     f"{MARKETS[r['best']]} {r['best_prob']:.0%} · {r['risk']} risk"
+        lines.append(f"{i}. **{r['home_abbr']} vs {r['away_abbr']}** ({LEAGUES[r['league']]['short']} {tip}) "
+                     f"{MARKETS[r['best']]} {r['best_prob']:.0%} · {int(r['passes'])}/6 · {r['risk']}"
                      + (" · cup" if r["kind"] == "cup" else ""))
-    more = len(strong) - min(top, len(strong))
-    body = ("\n".join(lines) + (f"\n…and {more} more in the app." if more else "")) if lines else \
-        "No fixture passes all six screens today."
-    body += ("\n\n_Estimate = competition's recent rate + screen adjustment; 6/6 matches have gone over about 2-3 "
-             "points more often than their league. Filters, not guarantees. Informational only._")
-    return f"⚽ Goals screener: {len(strong)} of {len(v)} fixtures pass 6/6 today", body
+    body = "\n".join(lines) if lines else f"No fixture passes {TOP_MIN_PASSES} of 6 screens today."
+    rec = top_record(df, since=(now - timedelta(days=90)).date())
+    if len(rec):
+        k, h = int(rec["selections"].sum()), int(rec["hits"].sum())
+        est = float((rec["avg_estimate"] * rec["selections"]).sum() / k)
+        body += f"\n\nTop 10 last 90 days: {h}/{k} hit ({h / k:.0%}) vs {est:.0%} estimated."
+    body += "\n_Estimate = competition's recent rate + screen adjustment. Filters, not guarantees. Informational only._"
+    return f"⚽ Goals Top {len(picks)} for {today:%a %b} {today.day} ({len(upcoming)} fixtures screened)", body
 
 
 def results_line(df: pd.DataFrame | None = None, day=None, db_path: Path | None = None) -> str | None:
@@ -307,8 +310,6 @@ def results_line(df: pd.DataFrame | None = None, day=None, db_path: Path | None 
         line += f" · 6/6 fixtures {int(six['best_hit'].sum())}/{len(six)}"
     return line + "._"
 
-
-TOP_N, TOP_MIN_PASSES = 10, 5
 
 
 def top_picks(df: pd.DataFrame, days, n: int = TOP_N, min_passes: int = TOP_MIN_PASSES, now=None) -> pd.DataFrame:

@@ -67,8 +67,8 @@ def test_goals_message_lists_six_of_six_fixtures(league):
     df = goals.screen_league("epl", league)
     now = df.loc[df["status"] == "scheduled", "t"].min() - timedelta(hours=2)
     title, body = goals.goals_message(df, now=now)
-    assert title == "⚽ Goals screener: 1 of 2 fixtures pass 6/6 today"
-    assert "**A vs B** (EPL" in body and "Over 1.5" in body and "C vs D" not in body
+    assert title.startswith("⚽ Goals Top 1 for ") and title.endswith("(2 fixtures screened)")
+    assert "1. **A vs B** (EPL" in body and "Over 1.5" in body and "6/6" in body and "C vs D" not in body
 
 
 def test_soccer_refresh_gate_and_force(db_path, monkeypatch):
