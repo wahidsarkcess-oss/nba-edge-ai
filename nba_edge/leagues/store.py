@@ -11,8 +11,8 @@ from nba_edge.db import get_connection, init_db, read_sql
 
 COLS = ["league", "game_id", "season", "game_date", "tipoff_utc", "home_id", "home_name", "home_abbr", "away_id",
         "away_name", "away_abbr", "neutral", "status", "home_score", "away_score", "spread_home", "total_line",
-        "ml_home", "ml_away", "odds_provider"]
-ODDS = ("spread_home", "total_line", "ml_home", "ml_away", "odds_provider")
+        "ml_home", "ml_away", "odds_provider", "ml_draw"]
+ODDS = ("spread_home", "total_line", "ml_home", "ml_away", "odds_provider", "ml_draw")
 KEEP_IF_MISSING = ODDS + ("home_score", "away_score")
 
 

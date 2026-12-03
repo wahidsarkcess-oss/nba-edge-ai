@@ -18,10 +18,9 @@ ET = ZoneInfo("America/New_York")
 
 
 def _pick(r) -> tuple[str, float, float | None]:
-    home = r["home_win_prob"] >= 0.5
-    team = r["home_abbr"] if home else r["away_abbr"]
-    price = r["ml_home"] if home else r["ml_away"]
-    return team, float(r["home_win_prob"] if home else 1 - r["home_win_prob"]), (None if pd.isna(price) else price)
+    from nba_edge.leagues.picks import pick_of
+    _, prob, label, price = pick_of(r)   # home / away, or home / draw / away for soccer
+    return label, prob, price
 
 
 def picks_message(league: str, db_path=None, now: datetime | None = None, top: int = 12) -> tuple[str, str] | None:
@@ -35,7 +34,8 @@ def picks_message(league: str, db_path=None, now: datetime | None = None, top: i
     p = p[(tip > now) & (tip.dt.tz_convert(ET).dt.date == day)].copy()
     if p.empty:
         return None
-    p["conf"] = p["home_win_prob"].where(p["home_win_prob"] >= 0.5, 1 - p["home_win_prob"])
+    from nba_edge.leagues.picks import add_pick
+    p["conf"] = add_pick(p)["pick_prob"]
     with_odds = int(p["ml_home"].notna().sum())
     lines = []
     for r in p.sort_values("conf", ascending=False).head(top).to_dict(orient="records"):
@@ -43,7 +43,8 @@ def picks_message(league: str, db_path=None, now: datetime | None = None, top: i
         t = pd.Timestamp(r["tipoff_utc"]).tz_convert(ET).strftime("%I:%M %p").lstrip("0")
         lines.append(f"**{r['away_abbr']} @ {r['home_abbr']}** {t} - {team} {prob:.0%}"
                      + (f" @ {price:.2f}" if price else "")
-                     + f", margin {abs(r['pred_margin']):.{LEAGUES[league].get('decimals', 0)}f}")
+                     + (f", score {r['pred_away_pts']:.1f}-{r['pred_home_pts']:.1f}" if LEAGUES[league].get("three_way")
+                        else f", margin {abs(r['pred_margin']):.{LEAGUES[league].get('decimals', 0)}f}"))
     more = len(p) - min(top, len(p))
     body = "\n".join(lines) + (f"\n…and {more} more in the app." if more else "")
     from nba_edge.leagues.totals import add_over_under

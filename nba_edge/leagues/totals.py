@@ -24,7 +24,8 @@ from nba_edge.leagues.model import params_for
 
 
 def _p_over(league: str, proj: float, line: float) -> float:
-    if LEAGUES.get(league, {}).get("model") == "hockey":
+    cfg = LEAGUES.get(league, {})
+    if cfg.get("model") == "hockey" or cfg.get("three_way"):   # goals: Poisson
         return float(1 - poisson.cdf(math.floor(line), max(proj, 0.1)))
     return float(1 - norm.cdf((line - proj) / params_for(league).total_sigma))
 

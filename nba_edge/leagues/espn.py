@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time as _time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import requests
 
@@ -12,7 +12,13 @@ from nba_edge.leagues import LEAGUES
 BASE = "https://site.api.espn.com/apis/site/v2/sports/{path}/scoreboard"
 STATUS = {"STATUS_FINAL": "final", "STATUS_SCHEDULED": "scheduled", "STATUS_IN_PROGRESS": "live",
           "STATUS_HALFTIME": "live", "STATUS_END_PERIOD": "live", "STATUS_POSTPONED": "postponed",
-          "STATUS_CANCELED": "cancelled", "STATUS_SUSPENDED": "postponed", "STATUS_DELAYED": "scheduled"}
+          "STATUS_CANCELED": "cancelled", "STATUS_SUSPENDED": "postponed", "STATUS_DELAYED": "scheduled",
+          # soccer
+          "STATUS_FULL_TIME": "final", "STATUS_FIRST_HALF": "live", "STATUS_SECOND_HALF": "live",
+          "STATUS_EXTRA_TIME": "live", "STATUS_SHOOTOUT": "live", "STATUS_ABANDONED": "cancelled",
+          "STATUS_FORFEIT": "cancelled",
+          # decided after extra time / penalties: 1X2 markets settle on 90 minutes, so these are kept apart
+          "STATUS_FINAL_AET": "final_et", "STATUS_FINAL_PEN": "final_et"}
 
 
 def season_of(league: str, d: date) -> int:
@@ -58,7 +64,8 @@ def parse_event(league: str, ev: dict) -> dict | None:
         "neutral": int(bool(comp.get("neutralSite"))), "status": st,
         "home_score": _float(h.get("score")) if final else None,
         "away_score": _float(a.get("score")) if final else None,
-        "spread_home": None, "total_line": None, "ml_home": None, "ml_away": None, "odds_provider": None,
+        "spread_home": None, "total_line": None, "ml_home": None, "ml_away": None, "ml_draw": None,
+        "odds_provider": None,
     }
     odds = (comp.get("odds") or [None])[0]
     if odds:
@@ -72,7 +79,30 @@ def parse_event(league: str, ev: dict) -> dict | None:
             if price is None:   # older payload shape
                 price = (odds.get(f"{side}TeamOdds") or {}).get("moneyLine")
             row[f"ml_{side}"] = _american_to_decimal(price)
+        d = ml.get("draw") or {}
+        draw = ((d.get("close") or {}).get("odds") or (d.get("open") or {}).get("odds")
+                or (odds.get("drawOdds") or {}).get("moneyLine"))
+        row["ml_draw"] = _american_to_decimal(draw)   # soccer three-way moneyline
     return row
+
+
+def fetch_month(league: str, year: int, month: int, session: requests.Session | None = None,
+                timeout: int = 60) -> list[dict]:
+    """Every game in a calendar month in one request (leagues with ``month_queries``, e.g. soccer)."""
+    from zoneinfo import ZoneInfo
+    cfg = LEAGUES[league]
+    s = session or requests
+    r = s.get(BASE.format(path=cfg["espn_path"]), params={"dates": f"{year}{month:02d}", "limit": "500"},
+              timeout=timeout, headers={"User-Agent": "nba-edge-ai/0.4"})
+    r.raise_for_status()
+    out = []
+    for ev in r.json().get("events") or []:
+        row = parse_event(league, ev)
+        if row and row["tipoff_utc"]:
+            d = datetime.fromisoformat(str(row["tipoff_utc"]).replace("Z", "+00:00")).astimezone(
+                ZoneInfo("America/New_York")).date()
+            out.append(row | {"game_date": d.isoformat(), "season": season_of(league, d)})
+    return out
 
 
 def fetch_day(league: str, d: date, session: requests.Session | None = None, timeout: int = 30) -> list[dict]:
@@ -97,7 +127,24 @@ def fetch_day(league: str, d: date, session: requests.Session | None = None, tim
 
 
 def fetch_range(league: str, start: date, end: date, pause: float = 0.15, log=print) -> list[dict]:
-    """Every game from ``start`` to ``end`` (inclusive), one request per day."""
+    """Every game from ``start`` to ``end`` (inclusive): one request per day, or per month for leagues with
+    ``month_queries`` (only used for spans of 2 months or more, e.g. backfills)."""
+    if LEAGUES[league].get("month_queries") and (end - start).days > 60:
+        out, (y, m) = [], (start.year, start.month)
+        with requests.Session() as s:
+            while (y, m) <= (end.year, end.month):
+                for attempt in range(3):
+                    try:
+                        out += [r for r in fetch_month(league, y, m, s) if start.isoformat() <= r["game_date"]
+                                <= end.isoformat()]
+                        break
+                    except requests.RequestException as exc:
+                        if attempt == 2:
+                            log(f"{league} {y}-{m:02d}: failed ({type(exc).__name__})")
+                        _time.sleep(1 + attempt)
+                y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+                _time.sleep(pause)
+        return out
     out, d = [], start
     with requests.Session() as s:
         while d <= end:

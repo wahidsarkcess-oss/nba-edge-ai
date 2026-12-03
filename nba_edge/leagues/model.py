@@ -31,8 +31,9 @@ class Params:
     alpha: float = 0.25          # ridge penalty on O and D
     sigma: float = 12.0          # margin standard deviation for win probability ("normal")
     total_sigma: float = 17.5
-    dist: str = "normal"         # "normal" (basketball) or "poisson" (hockey: goals as Poisson counts)
+    dist: str = "normal"         # "normal" (basketball), "poisson" (hockey: ties go to OT) or "soccer"
     ot_home: float = 0.5         # "poisson": share of regulation ties (OT/shootout) won by the home team
+    draw_boost: float = 1.0      # "soccer": multiplier on the independent-Poisson draw probability (renormalised)
 
 
 LEAGUE_PARAMS: dict[str, Params] = {
@@ -41,6 +42,14 @@ LEAGUE_PARAMS: dict[str, Params] = {
     # 0.2-0.7, alpha 1-30, sigma 12-15), tested once on 2025-26 (63.2% winners, log loss 0.635, 285 games) and
     # 2026-27 to date (62.0%, 0.625, 179 games). total_sigma = out-of-sample total error SD on the tuning seasons.
     "nfl": Params(half_life=180.0, prior_weight=0.7, alpha=3.0, sigma=13.5, total_sigma=13.3),
+    # Soccer (three-way on 90 minutes, goals as Poisson): tuned on 2023-24 and 2024-25 (walk-forward 3-way log
+    # loss; half life 120-10000 d, prior weight 0.3-1, alpha 1-30, draw boost 1-1.3), tested once on 2025-26 and
+    # 2026-27 to date: EPL 47.1% / 49.6% right (log loss 1.026 / 1.020 vs 1.079 / 1.077 for season base rates),
+    # La Liga 53.4% / 54.6% (0.979 / 0.949 vs 1.046 / 1.078), Champions League 58.6% / 67.8% (0.920 / 0.855 vs
+    # 1.021 / 0.959).
+    "epl": Params(half_life=240.0, prior_weight=1.0, alpha=1.0, dist="soccer", draw_boost=1.1),
+    "laliga": Params(half_life=10000.0, prior_weight=0.3, alpha=1.0, dist="soccer", draw_boost=1.1),
+    "ucl": Params(half_life=365.0, prior_weight=1.0, alpha=3.0, dist="soccer", draw_boost=1.0),
 }
 
 
@@ -49,8 +58,20 @@ def params_for(league: str) -> Params:
     return LEAGUE_PARAMS.get(league, Params())
 
 
+def outcome_probs(hg: float, ag: float, p: Params) -> tuple[float, float, float]:
+    """Soccer: (home win, draw, away win) from expected goals, independent Poisson with a draw adjustment."""
+    lh, la = max(hg, 0.05), max(ag, 0.05)
+    home = 1 - skellam.cdf(0, lh, la)
+    draw = skellam.pmf(0, lh, la) * p.draw_boost
+    away = skellam.cdf(-1, lh, la)
+    s = home + draw + away
+    return float(home / s), float(draw / s), float(away / s)
+
+
 def win_prob(hp: float, ap: float, p: Params) -> float:
-    """Home win probability from predicted scores."""
+    """Home win probability from predicted scores (soccer: home win in 90 minutes, draws excluded)."""
+    if p.dist == "soccer":
+        return outcome_probs(hp, ap, p)[0]
     if p.dist == "poisson":
         lh, la = max(hp, 0.2), max(ap, 0.2)
         ahead = 1 - skellam.cdf(0, lh, la)          # more goals in regulation
@@ -75,9 +96,11 @@ class Fit:
         hp = self.mu + (0.0 if neutral else self.hca) + oh - da
         ap = self.mu + oa - dh
         margin = hp - ap
-        return {"pred_home_pts": hp, "pred_away_pts": ap, "pred_margin": margin, "pred_total": hp + ap,
-                "home_win_prob": win_prob(hp, ap, p),
-                "known": ih is not None and ia is not None}
+        out = {"pred_home_pts": hp, "pred_away_pts": ap, "pred_margin": margin, "pred_total": hp + ap,
+               "home_win_prob": win_prob(hp, ap, p), "known": ih is not None and ia is not None}
+        if p.dist == "soccer":
+            out["draw_prob"] = outcome_probs(hp, ap, p)[1]
+        return out
 
 
 def fit(games: pd.DataFrame, as_of: pd.Timestamp, season: int, p: Params,

@@ -169,7 +169,7 @@ def test_cycle_backfills_when_empty_and_enabled_leagues(db_path, monkeypatch):
     daily.cycle("ncaab", db_path, NOW, fetch=fake_fetch)
     assert len(calls) == 1                                        # history present: no backfill
     monkeypatch.delenv("NBA_EDGE_LEAGUES", raising=False)
-    assert daily.enabled_leagues() == ["ncaab", "nhl", "nfl"]
+    assert daily.enabled_leagues() == ["ncaab", "nhl", "nfl", "epl", "laliga", "ucl"]
     monkeypatch.setenv("NBA_EDGE_LEAGUES", "")
     assert daily.enabled_leagues() == []
     monkeypatch.setenv("NBA_EDGE_LEAGUES", "ncaab, nope")

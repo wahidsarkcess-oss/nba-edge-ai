@@ -50,8 +50,10 @@ with st.container(horizontal=True):
               help="Mean of price at prediction / closing price - 1.")
 
 if len(settled):
-    conf = settled["home_win_prob"].where(settled["home_win_prob"] >= 0.5, 1 - settled["home_win_prob"])
-    by = (settled.assign(conf=conf, bucket=pd.cut(conf, [0.5, 0.6, 0.7, 0.8, 0.9, 1.0]))
+    from nba_edge.leagues.picks import add_pick
+    conf = add_pick(settled)["pick_prob"]   # three-way (soccer) picks can be below 50%
+    bins = [0.33, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0] if LEAGUES[LEAGUE].get("three_way") else [0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    by = (settled.assign(conf=conf, bucket=pd.cut(conf, bins))
           .groupby("bucket", observed=True).agg(games=("correct", "size"), stated=("conf", "mean"),
                                                 actual=("correct", "mean")).reset_index())
     with st.expander("Record by confidence", icon=":material/insights:"):

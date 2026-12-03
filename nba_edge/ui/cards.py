@@ -130,10 +130,10 @@ def evidence_hero(s: dict, perf: dict | None = None) -> str:
 
 def league_card(r: dict) -> str:
     """One prediction of another league (``league_predictions`` row)."""
+    from nba_edge.leagues.picks import pick_of
     p_home = float(r["home_win_prob"])
-    home_pick = p_home >= 0.5
-    pick = r["home_abbr"] if home_pick else r["away_abbr"]
-    price = _num(r.get("ml_home") if home_pick else r.get("ml_away"))
+    _, _, pick, price = pick_of(r)   # home / away, or home / draw / away for soccer
+    p_draw = _num(r.get("draw_prob"))
     hs, as_ = _num(r.get("home_score")), _num(r.get("away_score"))
     if hs is not None and as_ is not None and _num(r.get("correct")) is not None:
         res = ('<span class="edge-chip green">Won</span>' if int(r["correct"]) else
@@ -148,7 +148,18 @@ def league_card(r: dict) -> str:
         line.append(f'{_e(r["home_abbr"])} {float(r["spread_home"]):+g}')
     if _num(r.get("total_line")) is not None:
         line.append(f'O/U {float(r["total_line"]):g}')
+    if p_draw is not None and _num(r.get("ml_home")) is not None:
+        line.insert(0, f'1X2 {float(r["ml_home"]):.2f} / {_num(r.get("ml_draw")) or 0:.2f} / {float(r["ml_away"]):.2f}')
     market = " · ".join(line) or "no odds yet"
+    if p_draw is None:
+        probs = _bar(r["away_abbr"], r["home_abbr"], p_home)
+    else:   # three-way: away / draw / home
+        p_away = 1 - p_home - p_draw
+        probs = (f'<div class="edge-bar-labels"><span>{_e(r["away_abbr"])} {p_away:.0%}</span>'
+                 f'<span>Draw {p_draw:.0%}</span><span>{_e(r["home_abbr"])} {p_home:.0%}</span></div>'
+                 f'<div class="edge-bar"><span class="a" style="width:{p_away * 100:.1f}%"></span>'
+                 f'<span class="a" style="width:{p_draw * 100:.1f}%;opacity:.45"></span>'
+                 f'<span class="h" style="width:{p_home * 100:.1f}%"></span></div>')
     neutral = " · neutral" if int(r.get("neutral") or 0) else ""
     from nba_edge.leagues import LEAGUES
     dec = LEAGUES.get(r.get("league"), {}).get("decimals", 0)
@@ -156,7 +167,7 @@ def league_card(r: dict) -> str:
             f'<div class="edge-teams">{_e(r["away_abbr"])}<span class="at">@</span>{_e(r["home_abbr"])}</div>'
             f'<div class="edge-meta">{_e(r.get("away_name"))} at {_e(r.get("home_name"))} · {tip} ET{neutral}</div>'
             f'</div>{res}</div>'
-            f'{_bar(r["away_abbr"], r["home_abbr"], p_home)}'
+            f'{probs}'
             f'<div class="edge-card-foot"><span>Pick <b>{_e(pick)}</b>'
             + (f' @ {price:.2f}' if price else "")
             + f' · Pred {float(r["pred_away_pts"]):.{dec}f}–{float(r["pred_home_pts"]):.{dec}f}{final}</span>'

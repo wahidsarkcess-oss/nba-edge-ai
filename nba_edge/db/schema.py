@@ -485,6 +485,7 @@ CREATE TABLE IF NOT EXISTS league_games (
     status        TEXT NOT NULL,
     home_score    REAL, away_score REAL,
     spread_home   REAL, total_line REAL, ml_home REAL, ml_away REAL, odds_provider TEXT,
+    ml_draw       REAL,                          -- soccer three-way moneyline
     updated_at    TEXT NOT NULL,
     PRIMARY KEY (league, game_id)
 );
@@ -523,12 +524,13 @@ CREATE TABLE IF NOT EXISTS league_predictions (
     pred_home_pts  REAL, pred_away_pts REAL, pred_margin REAL, pred_total REAL,
     home_games     INTEGER, away_games INTEGER,      -- games each team had played this season
     spread_home    REAL, total_line REAL, ml_home REAL, ml_away REAL, odds_provider TEXT,  -- at prediction time
-    home_score     REAL, away_score REAL, correct INTEGER, settled_at TEXT
+    home_score     REAL, away_score REAL, correct INTEGER, settled_at TEXT,
+    draw_prob      REAL, ml_draw REAL                -- soccer: P(draw) and draw price (NULL for two-way leagues)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_league_predictions ON league_predictions(league, game_id, model_version);
 CREATE TRIGGER IF NOT EXISTS trg_league_predictions_immutable
 BEFORE UPDATE OF league, game_id, created_at, model_version, home_id, away_id, home_win_prob, pred_margin,
-                 pred_total, spread_home, total_line, ml_home, ml_away ON league_predictions
+                 pred_total, spread_home, total_line, ml_home, ml_away, draw_prob, ml_draw ON league_predictions
 BEGIN SELECT RAISE(ABORT, 'league predictions are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS trg_league_predictions_settle_once
 BEFORE UPDATE OF home_score, away_score, correct, settled_at ON league_predictions WHEN OLD.settled_at IS NOT NULL

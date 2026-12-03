@@ -23,12 +23,13 @@ from nba_edge.db import get_connection, init_db, read_sql
 from nba_edge.leagues import LEAGUES, espn, model, store
 
 ET = ZoneInfo("America/New_York")
-MODEL_VERSION = {"ncaab": "ncaab-ratings-v1", "nhl": "nhl-ratings-v1", "nfl": "nfl-ratings-v1"}
+MODEL_VERSION = {"ncaab": "ncaab-ratings-v1", "nhl": "nhl-ratings-v1", "nfl": "nfl-ratings-v1",
+                 "epl": "epl-goals-v1", "laliga": "laliga-goals-v1", "ucl": "ucl-goals-v1"}
 MIN_HISTORY = 2000
 PRED_COLS = ["league", "game_id", "created_at", "model_version", "game_date", "tipoff_utc", "home_id", "home_name",
              "home_abbr", "away_id", "away_name", "away_abbr", "neutral", "home_win_prob", "pred_home_pts",
              "pred_away_pts", "pred_margin", "pred_total", "home_games", "away_games", "spread_home", "total_line",
-             "ml_home", "ml_away", "odds_provider"]
+             "ml_home", "ml_away", "odds_provider", "draw_prob", "ml_draw"]
 
 
 def enabled_leagues() -> list[str]:
@@ -138,6 +139,7 @@ def predict(league: str, db_path: Path | None = None, now: datetime | None = Non
                          "model_version": version, "home_win_prob": pr["home_win_prob"],
                          "pred_home_pts": pr["pred_home_pts"], "pred_away_pts": pr["pred_away_pts"],
                          "pred_margin": pr["pred_margin"], "pred_total": pr["pred_total"],
+                         "draw_prob": pr.get("draw_prob"),
                          "home_games": int(f_n.get(r["home_id"], 0)),
                          "away_games": int(f_n.get(r["away_id"], 0))})
     if not rows:
@@ -163,12 +165,18 @@ def settle(league: str, db_path: Path | None = None, now: datetime | None = None
     final = ("(SELECT g.{c} FROM league_games g WHERE g.league = p.league AND g.game_id = p.game_id "
              "AND g.status = 'final')")
     hs, as_ = final.format(c="home_score"), final.format(c="away_score")
+    # three-way leagues (draw_prob set): the pick is the most likely of home / draw / away; a draw is a result.
+    # Games decided after extra time / penalties are stored as 'final_et' and never settled here (90-minute markets).
+    pick = ("CASE WHEN p.draw_prob >= p.home_win_prob AND p.draw_prob >= 1 - p.home_win_prob - p.draw_prob "
+            "THEN 'D' WHEN p.home_win_prob >= 1 - p.home_win_prob - p.draw_prob THEN 'H' ELSE 'A' END")
+    outcome = f"CASE WHEN {hs} > {as_} THEN 'H' WHEN {hs} < {as_} THEN 'A' ELSE 'D' END"
     with get_connection(db_path) as conn:   # one statement: the settle-once trigger blocks a second update
         cur = conn.execute(
             f"""UPDATE league_predictions AS p SET home_score = {hs}, away_score = {as_}, settled_at = ?,
-                       correct = CASE WHEN (p.home_win_prob >= 0.5) = ({hs} > {as_}) THEN 1 ELSE 0 END
+                       correct = CASE WHEN p.draw_prob IS NOT NULL THEN CASE WHEN {pick} = {outcome} THEN 1 ELSE 0 END
+                                      WHEN (p.home_win_prob >= 0.5) = ({hs} > {as_}) THEN 1 ELSE 0 END
                 WHERE p.league = ? AND p.settled_at IS NULL AND {hs} IS NOT NULL AND {as_} IS NOT NULL
-                  AND {hs} <> {as_}""", (stamp, league))
+                  AND ({hs} <> {as_} OR p.draw_prob IS NOT NULL)""", (stamp, league))
         return cur.rowcount
 
 

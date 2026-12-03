@@ -16,15 +16,16 @@ from nba_edge.db import read_sql
 
 
 def bets(league: str, db_path: Path | None = None) -> pd.DataFrame:
-    p = read_sql("""SELECT p.*, g.ml_home AS close_home, g.ml_away AS close_away
+    p = read_sql("""SELECT p.*, g.ml_home AS close_ml_home, g.ml_away AS close_ml_away, g.ml_draw AS close_ml_draw
                     FROM league_predictions p LEFT JOIN league_games g ON g.league = p.league AND g.game_id = p.game_id
                     WHERE p.league = ? ORDER BY p.tipoff_utc, p.prediction_id""", (league,), path=db_path)
     if p.empty:
         return p
-    home = p["home_win_prob"] >= 0.5
-    p["pick"] = p["home_abbr"].where(home, p["away_abbr"])
-    p["price"] = p["ml_home"].where(home, p["ml_away"])
-    p["close"] = p["close_home"].where(home, p["close_away"])
+    from nba_edge.leagues.picks import add_pick, price_for
+    p = add_pick(p)   # home / away, or home / draw / away for soccer
+    p["pick"] = p["pick_label"]
+    p["price"] = price_for(p)
+    p["close"] = price_for(p, "close_")
     p["clv_pct"] = (p["price"] / p["close"] - 1) * 100
     settled = p["correct"].notna()
     p["profit"] = (p["price"] - 1).where(p["correct"] == 1, -1.0).where(settled & p["price"].notna())
