@@ -157,6 +157,9 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
         if "run" in jobs or "predict" in jobs:
             msg = notify.predictions_message(started)
             if msg:
+                if "run" in jobs:  # once a day: optional AI-written preview (no-op without NBA_EDGE_AI_* settings)
+                    from nba_edge.cloud import ai_preview
+                    msg = ai_preview.with_preview(*msg)
                 notify.send(*msg)
         if "monitor" in jobs:
             msg = notify.pregame_message(started)
