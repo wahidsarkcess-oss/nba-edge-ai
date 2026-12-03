@@ -134,10 +134,3 @@ change, who is newly out or back, and the new margin and total. Settings (reposi
 
 Markets → Totals & Spreads compares saved predictions with game totals (ESPN / DraftKings) and point spreads
 (both odds feeds): model probability from the stored score interval, no-vig, EV and settled grading.
-
-## Optional AI preview (daily NBA message)
-
-Any OpenAI-compatible chat API (e.g. FreeModel) can add a 3-4 sentence preview to the daily predictions message.
-Set the repository secret `NBA_EDGE_AI_API_KEY` and the repository variables `NBA_EDGE_AI_BASE_URL`
-(e.g. `https://<provider>/v1`) and `NBA_EDGE_AI_MODEL`. The model only sees the message's own numbers; one request
-per day; if the API fails the normal message is sent unchanged. Remove the secret to turn it off.
