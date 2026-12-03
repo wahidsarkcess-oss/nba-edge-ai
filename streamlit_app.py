@@ -32,6 +32,9 @@ def P(path, title, icon, help, **kw):
 page = st.navigation(
     {
         "Today": [
+            P("app_pages/accumulator.py", "Accumulator Builder", ":material/playlist_add_check:",
+              "Combine selections from any sport over the next 1-5 days: combined probability, fair price, combined "
+              "bookmaker price and a history check."),
             P("app_pages/today.py", "Today (all sports)", ":material/today:",
               "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
               "the soccer goals Top 10."),

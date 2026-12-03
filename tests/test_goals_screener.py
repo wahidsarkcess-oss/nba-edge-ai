@@ -108,7 +108,7 @@ def test_refresh_lookahead(db_path):
     now = datetime(2026, 12, 3, 17, 0, tzinfo=UTC)
     daily.refresh("europa", db_path, now, fetch=fake)
     daily.refresh("nhl", db_path, now, fetch=fake)
-    assert [(b - a).days for _, a, b in seen] == [4, 4]   # every league: yesterday..+3 days
+    assert [(b - a).days for _, a, b in seen] == [6, 6]   # every league: yesterday..+5 days
 
 
 def test_top_picks_rank_and_filter(league):
