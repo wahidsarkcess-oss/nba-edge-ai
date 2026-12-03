@@ -152,3 +152,15 @@ def test_market_check_novig_flags_and_grading(league):
     vr = goals.value_record(league).iloc[0]
     assert vr["won"] == 1 and vr["profit"] == pytest.approx(1.10)
     assert vr["clv_pct"] == pytest.approx((2.10 / 1.95 - 1) * 100)
+
+
+def test_goals_message_shows_predicted_goals(league):
+    df = goals.screen_league("epl", league)
+    up = df[(df["status"] == "scheduled") & (df["home_id"] == "A")].iloc[0]
+    with sqlite3.connect(league) as con:
+        con.execute("INSERT INTO league_predictions(league, game_id, created_at, model_version, game_date, home_id, "
+                    "away_id, home_abbr, away_abbr, home_win_prob, draw_prob, pred_home_pts, pred_away_pts) VALUES "
+                    "('epl', ?, '2026-10-01T00:00:00+00:00', 'epl-goals-v1', '2026-10-12', 'A', 'B', 'A', 'B', 0.5, "
+                    "0.25, 2.14, 1.38)", (up["game_id"],))
+    _, body = goals.goals_message(df, now=up["t"] - timedelta(hours=2), db_path=league)
+    assert "pred A 2.1-1.4 B" in body

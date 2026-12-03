@@ -261,6 +261,20 @@ def track_record(df: pd.DataFrame, since=None) -> pd.DataFrame:
     return out[["market", "selections", "hit_rate", "avg_estimate"]]
 
 
+def predicted_goals(fixtures: pd.DataFrame, db_path: Path | None = None) -> dict:
+    """{(league, game_id): (home goals, away goals)} from the soccer model's latest saved prediction."""
+    if fixtures.empty:
+        return {}
+    p = read_sql("SELECT league, game_id, pred_home_pts, pred_away_pts FROM league_predictions "
+                 "WHERE draw_prob IS NOT NULL ORDER BY prediction_id", path=db_path)
+    if p.empty:
+        return {}
+    p = p.drop_duplicates(["league", "game_id"], keep="last").dropna(subset=["pred_home_pts", "pred_away_pts"])
+    keys = set(zip(fixtures["league"], fixtures["game_id"]))
+    return {(lg, g): (max(h, 0.0), max(a, 0.0)) for lg, g, h, a in
+            zip(p["league"], p["game_id"], p["pred_home_pts"], p["pred_away_pts"]) if (lg, g) in keys}
+
+
 def goals_message(df: pd.DataFrame | None = None, now=None, top: int = TOP_N, db_path: Path | None = None):
     """Daily phone message: exactly the Goals Screener's Top 10 for today (US Eastern), with that list's record."""
     from datetime import UTC, datetime, timedelta
@@ -275,11 +289,14 @@ def goals_message(df: pd.DataFrame | None = None, now=None, top: int = TOP_N, db
     upcoming = df[(df["status"] == "scheduled") & (df["t"] > now) & (df["t"].dt.tz_convert(et).dt.date == today)]
     if upcoming.empty:
         return None
+    xg = predicted_goals(picks, db_path)
     lines = []
     for i, r in enumerate(picks.to_dict(orient="records"), 1):
         tip = r["t"].tz_convert(et).strftime("%I:%M %p").lstrip("0")
+        g = xg.get((r["league"], r["game_id"]))
+        pred = f" · pred {r['home_abbr']} {g[0]:.1f}-{g[1]:.1f} {r['away_abbr']}" if g else ""
         lines.append(f"{i}. **{r['home_abbr']} vs {r['away_abbr']}** ({LEAGUES[r['league']]['short']} {tip}) "
-                     f"{MARKETS[r['best']]} {r['best_prob']:.0%} · {int(r['passes'])}/6 · {r['risk']}"
+                     f"{MARKETS[r['best']]} {r['best_prob']:.0%} · {int(r['passes'])}/6 · {r['risk']}{pred}"
                      + (" · cup" if r["kind"] == "cup" else ""))
     body = "\n".join(lines) if lines else f"No fixture passes {TOP_MIN_PASSES} of 6 screens today."
     rec = top_record(df, since=(now - timedelta(days=90)).date())
