@@ -24,7 +24,8 @@ from nba_edge.leagues import LEAGUES, espn, model, store
 
 ET = ZoneInfo("America/New_York")
 MODEL_VERSION = {"ncaab": "ncaab-ratings-v1", "nhl": "nhl-ratings-v1", "nfl": "nfl-ratings-v1",
-                 "epl": "epl-goals-v1", "laliga": "laliga-goals-v1", "ucl": "ucl-goals-v1"}
+                 "epl": "epl-goals-v1", "laliga": "laliga-goals-v1", "ucl": "ucl-pooled-v2",
+                 "europa": "europa-pooled-v2", "conference": "conference-pooled-v2"}
 for _k, _c in LEAGUES.items():   # every other configured league
     MODEL_VERSION.setdefault(_k, f"{_k}-goals-v1" if _c.get("three_way") else f"{_k}-ratings-v1")
 MIN_HISTORY = 2000
@@ -118,6 +119,11 @@ def predict(league: str, db_path: Path | None = None, now: datetime | None = Non
         return 0
     stamp = now.isoformat(timespec="seconds")
     hockey_league = LEAGUES[league].get("model") == "hockey"
+    fit_games = games
+    if LEAGUES[league].get("pooled"):   # UEFA club cups: rate teams on their league games too
+        from nba_edge.leagues import EUROPE_POOL
+        fit_games = model.prepare(pd.concat([store.load_games(k, db_path) for k in EUROPE_POOL], ignore_index=True))
+        params = model.SOCCER_DEFAULT
     if hockey_league:
         from nba_edge.leagues import hockey
         hg = hockey.prepare(store.load_games(league, db_path), store.load_stats(league, db_path))
@@ -126,7 +132,7 @@ def predict(league: str, db_path: Path | None = None, now: datetime | None = Non
     rows = []
     for day, day_games in todo.groupby("date"):
         season = int(day_games["season"].iloc[0])
-        f = hockey.fit(hg, day, season, hockey.HockeyParams()) if hockey_league else model.fit(games, day, season,
+        f = hockey.fit(hg, day, season, hockey.HockeyParams()) if hockey_league else model.fit(fit_games, day, season,
                                                                                               params)
         if f is None:
             continue

@@ -116,3 +116,12 @@ for _c in LEAGUES.values():
         _c.setdefault("refresh_minutes", 360)   # soccer: full refresh every 6 h keeps Actions minutes in budget
 
 SOCCER = [k for k, c in LEAGUES.items() if c.get("three_way")]
+
+# UEFA club cups: ratings fitted on European league and cup games together (teams keep one ESPN id everywhere).
+# Backtest 2025-27 (pooled vs cup-only, same games): Champions League log loss 0.883 vs 0.898 (64.1% vs 61.6% right),
+# Europa League 0.969 vs 1.059 (57.3% vs 53.6%), Conference League 1.010 vs 1.076 (53.4% vs 46.6%).
+EUROPE_POOL = ["epl", "championship", "league_one", "laliga", "laliga2", "bundesliga", "bundesliga2", "serie_a",
+               "serie_b", "ligue1", "ligue2", "eredivisie", "primeira", "scot_prem", "belgium", "super_lig",
+               "ucl", "europa", "conference"]
+for _k in ("ucl", "europa", "conference"):
+    LEAGUES[_k]["pooled"] = True

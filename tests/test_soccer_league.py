@@ -86,3 +86,22 @@ def test_migration_adds_draw_columns_to_existing_database(tmp_path):
         assert "ml_draw" in [r[1] for r in con.execute("PRAGMA table_info(league_games)")]
         sql = con.execute("SELECT sql FROM sqlite_master WHERE name='trg_league_predictions_immutable'").fetchone()[0]
         assert "draw_prob" in sql
+
+
+def test_cup_predictions_use_pooled_league_games(db_path, monkeypatch):
+    """A cup game between two league teams is rated from their league results (cup-only history is empty)."""
+    from nba_edge.leagues import LEAGUES, daily, model
+    assert LEAGUES["ucl"]["pooled"] and daily.MODEL_VERSION["ucl"] == "ucl-pooled-v2"
+    rows = []
+    for i in range(60):   # 60 league games: team S always beats team W 3-0
+        d = (datetime(2026, 8, 1, tzinfo=UTC) + pd.Timedelta(days=i)).date().isoformat()
+        rows.append(_row(f"L{i}", 0, 0, 3, 0, "final") | {"game_id": f"L{i}", "game_date": d,
+                    "tipoff_utc": d + "T15:00Z", "home_id": "S", "away_id": "W", "home_abbr": "S", "away_abbr": "W"})
+    store.upsert_games(rows, db_path)
+    cup = _row("C1", 0, 0) | {"league": "ucl", "game_id": "C1", "game_date": "2026-12-09",
+                              "tipoff_utc": "2026-12-09T20:00Z", "home_id": "S", "away_id": "W",
+                              "home_abbr": "S", "away_abbr": "W"}
+    store.upsert_games([cup], db_path)
+    assert daily.predict("ucl", db_path, datetime(2026, 12, 9, 6, 0, tzinfo=UTC)) == 1
+    p = read_sql("SELECT home_win_prob, draw_prob, model_version FROM league_predictions WHERE league='ucl'", path=db_path)
+    assert p.loc[0, "model_version"] == "ucl-pooled-v2" and p.loc[0, "home_win_prob"] > 0.7
