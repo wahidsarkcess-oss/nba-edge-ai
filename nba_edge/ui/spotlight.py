@@ -97,7 +97,8 @@ def _ring(prob: float, size: int = 112) -> str:
 def html_for(d: dict) -> str:
     e = html.escape
     parts = ['<div class="edge-hero">']
-    day = d["day"].strftime("%a %b %-d") if d["day"] else datetime.now(ET).strftime("%a %b %-d")
+    when = d["day"] or datetime.now(ET)
+    day = f"{when:%a %b} {when.day}"   # portable (Windows has no %-d)
     rec = d["record"]
     head = f'<div class="edge-hero-top"><div><div class="edge-kicker">Tonight · {e(day)}</div>'
     head += '<div class="edge-hero-title">NBA Edge</div></div>'
