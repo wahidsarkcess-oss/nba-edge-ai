@@ -164,3 +164,21 @@ def test_goals_message_shows_predicted_goals(league):
                     "0.25, 2.14, 1.38)", (up["game_id"],))
     _, body = goals.goals_message(df, now=up["t"] - timedelta(hours=2), db_path=league)
     assert "· pred 2.1-1.4" in body
+
+
+def test_other_markets_estimates_hits_and_model_double_chance(league):
+    df = goals.screen_league("epl", league).set_index("game_id")
+    assert df.loc["g23", "hit_o05"] == 0 and df.loc["g23", "hit_u45"] == 1 and df.loc["g23", "hit_dc1x"] == 1  # 0-0
+    assert df.loc["g22", "hit_dc12"] == 1 and df.loc["g22", "hit_dcx2"] == 0                                    # 3-2
+    up = df[df["status"] == "scheduled"]
+    assert (up["dc_source"] == "league rate").all()       # no predictions yet -> pooled/league rates
+    assert up["p_o05"].iloc[0] == pytest.approx(goals.POOLED_EXTRA["o05"])
+    gid = up[up["home_id"] == "A"].index[0]
+    with sqlite3.connect(league) as con:
+        con.execute("INSERT INTO league_predictions(league, game_id, created_at, model_version, game_date, home_id, "
+                    "away_id, home_abbr, away_abbr, home_win_prob, draw_prob) VALUES ('epl', ?, '2026-10-01T00:00:00+00:00',"
+                    " 'epl-goals-v1', '2026-10-12', 'A', 'B', 'A', 'B', 0.6, 0.25)", (gid,))
+    r = goals.screen_league("epl", league).set_index("game_id").loc[gid]
+    assert r["dc_source"] == "model" and r["p_dc1x"] == pytest.approx(0.85) and r["p_dcx2"] == pytest.approx(0.40)
+    cal = goals.market_calibration(goals.screen_league("epl", league))
+    assert set(goals.EXTRA.values()) <= set(cal["market"])

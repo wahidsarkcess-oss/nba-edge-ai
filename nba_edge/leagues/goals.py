@@ -50,8 +50,22 @@ LIFTS = {
 }
 # fallback when a competition has too little history (averages of the 28 competitions, 2023-26)
 POOLED = {"o15": 0.745, "o25": 0.509, "u35": 0.735, "btts": 0.526, "goals": 2.62}
+
+# Other markets (shown on every report, tracked, but not used for the best selection or the Top 10: their very high
+# probabilities - Under 5.5 wins ~94% - would top almost every match while paying very little).
+#   goals markets: the competition's 365-day rate (no screen adjustment);
+#   double chance: the soccer model's home / draw / away probabilities (validated better than league rates),
+#   the competition's rate when a match has no prediction yet.
+EXTRA = {"o05": "Over 0.5", "u45": "Under 4.5", "u55": "Under 5.5", "dc1x": "Double chance 1X (home or draw)",
+         "dc12": "Double chance 12 (no draw)", "dcx2": "Double chance X2 (away or draw)"}
+POOLED_EXTRA = {"o05": 0.925, "u45": 0.860, "u55": 0.941, "dc1x": 0.705, "dc12": 0.744, "dcx2": 0.551}
 FIRST_HALF_SHARE = 0.41   # share of goals scored before half-time (1,117 stored half-time scores, 28 competitions)
 H1_PRIOR_GAMES = 100      # weight of the goals-based first-half estimate against observed half-time scores
+
+
+def _extra_hits(hs, as_) -> dict:
+    tot = hs + as_
+    return {"o05": tot >= 1, "u45": tot <= 4, "u55": tot <= 5, "dc1x": hs >= as_, "dc12": hs != as_, "dcx2": as_ >= hs}
 
 
 def _hits(hs, as_, h1=None) -> dict:
@@ -75,7 +89,7 @@ def screen_league(league: str, db_path: Path | None = None) -> pd.DataFrame:
     if fin.empty:
         return pd.DataFrame()
     fin["tot"] = fin["home_score"] + fin["away_score"]
-    for k, v in _hits(fin["home_score"], fin["away_score"]).items():
+    for k, v in (_hits(fin["home_score"], fin["away_score"]) | _extra_hits(fin["home_score"], fin["away_score"])).items():
         fin[k] = v.astype(float)
     fin["h1"] = fin["home_ht"] + fin["away_ht"]
 
@@ -130,10 +144,26 @@ def screen_league(league: str, db_path: Path | None = None) -> pd.DataFrame:
 
     _add_value(out)
 
+    # other markets
+    xr = fin.set_index("t")[list(EXTRA)].rolling("365D").mean().add_suffix("_lr").reset_index()
+    out = pd.merge_asof(out.sort_values("t"), xr.sort_values("t"), on="t", allow_exact_matches=False)
+    few = out["tot_count"].fillna(0) < 60
+    for m in EXTRA:
+        out[f"p_{m}"] = out[f"{m}_lr"].where(~few, POOLED_EXTRA[m])
+    pr = read_sql("SELECT game_id, home_win_prob, draw_prob FROM league_predictions WHERE league = ? AND draw_prob "
+                  "IS NOT NULL ORDER BY prediction_id", (league,), path=db_path).drop_duplicates("game_id", keep="last")
+    out = out.merge(pr.rename(columns={"home_win_prob": "m_home", "draw_prob": "m_draw"}), on="game_id", how="left")
+    m_away = 1 - out["m_home"] - out["m_draw"]
+    out["dc_source"] = np.where(out["m_home"].notna(), "model", "league rate")
+    out["p_dc1x"] = (out["m_home"] + out["m_draw"]).fillna(out["p_dc1x"])
+    out["p_dc12"] = (out["m_home"] + m_away).fillna(out["p_dc12"])
+    out["p_dcx2"] = (out["m_draw"] + m_away).fillna(out["p_dcx2"])
+
     # results
     final = out["status"] == "final"
-    res = _hits(out["home_score"], out["away_score"], out["home_ht"] + out["away_ht"])
-    for m in MARKETS:
+    res = (_hits(out["home_score"], out["away_score"], out["home_ht"] + out["away_ht"])
+           | _extra_hits(out["home_score"], out["away_score"]))
+    for m in [*MARKETS, *EXTRA]:
         hit = res.get(m)
         out[f"hit_{m}"] = hit.astype(float).where(final) if hit is not None else np.nan
     out.loc[out["home_ht"].isna(), "hit_h1o05"] = np.nan
@@ -246,6 +276,20 @@ def screen(leagues: list[str] | None = None, db_path: Path | None = None) -> pd.
     parts = [screen_league(lg, db_path) for lg in (leagues or SOCCER)]
     parts = [p for p in parts if not p.empty]
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+
+
+def market_calibration(df: pd.DataFrame, since=None) -> pd.DataFrame:
+    """Every settled fixture, every market: average estimate vs how often it happened."""
+    s = df[df["status"] == "final"]
+    if since is not None:
+        s = s[s["t"] >= pd.Timestamp(since, tz="UTC")]
+    rows = []
+    for m, label in {**MARKETS, **EXTRA}.items():
+        x = s.dropna(subset=[f"hit_{m}", f"p_{m}"])
+        if len(x):
+            rows.append({"market": label, "fixtures": len(x), "happened": x[f"hit_{m}"].mean(),
+                         "avg_estimate": x[f"p_{m}"].mean()})
+    return pd.DataFrame(rows, columns=["market", "fixtures", "happened", "avg_estimate"])
 
 
 def track_record(df: pd.DataFrame, since=None) -> pd.DataFrame:

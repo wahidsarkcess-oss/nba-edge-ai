@@ -7,8 +7,8 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge.leagues import LEAGUES, SOCCER
-from nba_edge.leagues.goals import (INDICATORS, MARKETS, TOP_MIN_PASSES, VALUE_MIN_EDGE_PP, reason, screen, top_picks,
-                                    top_record, track_record, value_label, value_record)
+from nba_edge.leagues.goals import (EXTRA, INDICATORS, MARKETS, TOP_MIN_PASSES, VALUE_MIN_EDGE_PP, market_calibration,
+                                    reason, screen, top_picks, top_record, track_record, value_label, value_record)
 
 ET = ZoneInfo("America/New_York")
 
@@ -91,6 +91,16 @@ def report_card(r: dict) -> None:
                 st.caption(f"Market (DraftKings, no-vig): Over {ln:g} **{r['mkt_over']:.0%}** · Under {ln:g} "
                            f"**{r['mkt_under']:.0%}** vs estimate {r['est_over']:.0%} / {r['est_under']:.0%}. The market "
                            f"also prices team strength, so it is the better estimate for this line.")
+        with st.expander("Other markets: Over 0.5, Under 4.5 / 5.5, double chance", expanded=True):
+            st.dataframe(pd.DataFrame({"Market": list(EXTRA.values()),
+                                       "Estimated probability": [r[f"p_{m}"] for m in EXTRA]}),
+                         hide_index=True, width="stretch", column_config={
+                             "Estimated probability": st.column_config.ProgressColumn(format="%.0f%%", min_value=0,
+                                                                                      max_value=1)})
+            src = ("the soccer model's home / draw / away probabilities" if r.get("dc_source") == "model"
+                   else "the competition's rate (no model prediction for this match yet)")
+            st.caption(f"Double chance from {src}; goals markets from the competition's rate over the last year. "
+                       "Very likely outcomes usually pay very little - a high probability is not value.")
         with st.expander("Screening indicators"):
             rows = []
             for col, label, thr, kind in INDICATORS:
@@ -195,6 +205,12 @@ with tab_record:
         s = df[df["best_hit"].notna() & (df["t"] >= pd.Timestamp(since, tz="UTC"))]
         by = s.groupby("passes").agg(fixtures=("best_hit", "size"), hit_rate=("best_hit", "mean"),
                                      avg_estimate=("best_prob", "mean")).reset_index()
+        cal = market_calibration(df, since)
+        st.caption("Every settled fixture, every market (including the other markets): how often it happened vs the "
+                   "average estimate.")
+        st.dataframe(cal, hide_index=True, column_config={
+            "happened": st.column_config.NumberColumn("Happened", format="percent"),
+            "avg_estimate": st.column_config.NumberColumn("Avg. estimate", format="percent")})
         st.caption("By screens passed:")
         st.dataframe(by, hide_index=True, column_config={
             "passes": "Screens passed", "hit_rate": st.column_config.NumberColumn("Hit rate", format="percent"),
