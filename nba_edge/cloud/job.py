@@ -176,6 +176,16 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
             if msg and notify.send(*msg[:2], tags="chart_with_upwards_trend"):
                 line_alerts.mark_sent(msg[2])
                 storage.push(("db",))  # keep the sent-alert record so the next cycle does not repeat it
+        try:   # saved accumulators that have settled since the last run -> one message each
+            from nba_edge import accumulator
+            from nba_edge.leagues import health
+            sent = [key for title, body, key in accumulator.settled_messages()
+                    if notify.send(title, body, tags="receipt")]
+            if sent:
+                health.mark_sent(sent)
+                storage.push(("db",))   # keep the sent record so the next run does not repeat it
+        except Exception as exc:  # noqa: BLE001 - never break the pipeline over a notification
+            print(f"accumulator results: {type(exc).__name__}: {exc}", flush=True)
         if "run" in jobs:   # once a day: other leagues' picks for today
             from nba_edge.leagues import LEAGUES, daily, goals, messages
             enabled = daily.enabled_leagues()

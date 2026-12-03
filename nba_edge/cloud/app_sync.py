@@ -17,7 +17,7 @@ import streamlit as st
 from nba_edge.cloud import storage
 
 SECRET_KEYS = ("NBA_EDGE_STORAGE_REPO", "NBA_EDGE_STORAGE_TOKEN", "NBA_EDGE_STORAGE_TAG",
-               "NBA_EDGE_CLOUD_REFRESH_MINUTES")
+               "NBA_EDGE_CLOUD_REFRESH_MINUTES", "NBA_EDGE_STORAGE_WRITE_TOKEN")
 
 
 def _load_secrets() -> None:

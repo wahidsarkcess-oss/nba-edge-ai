@@ -70,8 +70,12 @@ def _tag() -> str:
     return os.environ.get("NBA_EDGE_STORAGE_TAG", "data-store").strip() or "data-store"
 
 
+_TOKEN_OVERRIDE: list[str] = []
+
+
 def _headers(**extra) -> dict:
-    token = os.environ.get("NBA_EDGE_STORAGE_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    token = ((_TOKEN_OVERRIDE[-1] if _TOKEN_OVERRIDE else None) or os.environ.get("NBA_EDGE_STORAGE_TOKEN")
+             or os.environ.get("GITHUB_TOKEN"))
     if not token:
         raise StorageError("No GitHub token: set NBA_EDGE_STORAGE_TOKEN (or GITHUB_TOKEN)")
     return {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
@@ -389,6 +393,45 @@ def _status_impl() -> dict:
     return {"repo": _repo(), "tag": _tag(), "release": release["html_url"],
             "assets": {a["name"]: {"MB": round(a["size"] / 1e6, 1), "updated_at": a["updated_at"]}
                        for a in _assets(release)}}
+
+
+def _read_json_impl(name: str):
+    release = get_release()
+    if release is None:
+        return None
+    asset = _find(_assets(release), name)
+    if asset is None:
+        return None
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / name
+        _download(asset, tmp)
+        return json.loads(tmp.read_text(encoding="utf-8"))
+
+
+def _write_json_impl(name: str, obj, token: str | None) -> None:
+    if token:
+        _TOKEN_OVERRIDE.append(token)
+    try:
+        release = get_release()
+        if release is None:
+            raise StorageError(f"release '{_tag()}' not found in {_repo()}")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td) / name
+            tmp.write_text(json.dumps(obj, indent=1, default=str), encoding="utf-8")
+            _upload(release, name, tmp)
+    finally:
+        if token:
+            _TOKEN_OVERRIDE.pop()
+
+
+def read_json(name: str):
+    """A small JSON file kept as a release asset (None when it does not exist yet)."""
+    return _wrap(_read_json_impl, name)
+
+
+def write_json(name: str, obj, token: str | None = None) -> None:
+    """Replace a small JSON release asset. ``token`` (e.g. the app's write token) overrides the default token."""
+    _wrap(_write_json_impl, name, obj, token)
 
 
 def _wrap(fn, *a, **k):
