@@ -4,11 +4,13 @@ Active only when ``NBA_EDGE_APP_PASSWORD`` is set (Streamlit secret or environme
 without it are unchanged. The password is compared in constant time, failed attempts are slowed down, and
 nothing else (no data, no navigation) renders until the session has passed the gate. A successful login
 lasts for the browser session (closing the tab or the app restarting asks again).
+
+Two experiences (``nba_edge.access``): this password opens the personal workspace; an optional second secret,
+``NBA_EDGE_PRO_PASSWORD``, opens NBA EDGE Pro. The gate records which role the session signed in with.
 """
 
 from __future__ import annotations
 
-import hmac
 import os
 import time
 
@@ -27,11 +29,14 @@ def configured_password() -> str | None:
     return str(value) if value else None
 
 
-def _check(expected: str) -> None:
+def _check() -> None:
+    from nba_edge import access
     entered = st.session_state.get("_gate_input", "")
-    if hmac.compare_digest(entered.encode("utf-8"), expected.encode("utf-8")):
+    role = access.ADAPTER.role_for_secret(entered)    # constant-time comparison against each password
+    if role is not None:
         st.session_state[_OK] = True
         st.session_state[_FAILS] = 0
+        access.set_role(role)
     else:
         st.session_state[_FAILS] = st.session_state.get(_FAILS, 0) + 1
         time.sleep(min(2 ** st.session_state[_FAILS], 30))  # slow down guessing
@@ -40,16 +45,18 @@ def _check(expected: str) -> None:
 
 def require_password() -> None:
     """Stop the script unless no password is configured or this session already entered it."""
-    expected = configured_password()
-    if expected is None or st.session_state.get(_OK):
+    from nba_edge import access
+    if not access.ADAPTER.gate_active():
         return
+    if st.session_state.get(_OK) and st.session_state.get(access.ROLE_KEY) in access.ROLES:
+        return
+    st.session_state[_OK] = False      # signed in before roles existed: sign in again to get a role
     _, mid, _ = st.columns([1, 2, 1])
     with mid:
         st.title(":material/sports_basketball: NBA EDGE AI")
         with st.form("password_gate", border=True):
             st.text_input("Password", type="password", key="_gate_input")
-            st.form_submit_button("Enter", type="primary", on_click=_check, args=(expected,),
-                                  width="stretch")
+            st.form_submit_button("Enter", type="primary", on_click=_check, width="stretch")
         if st.session_state.get(_FAILS):
             st.error("Incorrect password.", icon=":material/lock:")
     st.stop()

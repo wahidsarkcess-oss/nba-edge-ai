@@ -9,18 +9,18 @@ gatherUsageStats = false
 toolbarMode = "minimal"
 
 [theme]
-base = "dark"
-primaryColor = "#FF7A1A"
-linkColor = "#FF9A4D"
-backgroundColor = "#0A0E14"
-secondaryBackgroundColor = "#131A24"
-textColor = "#E6EAF0"
-borderColor = "#222C3A"
+base = "light"
+primaryColor = "#C2410C"
+linkColor = "#9A3412"
+backgroundColor = "#F8F9FB"
+secondaryBackgroundColor = "#EEF1F5"
+textColor = "#111827"
+borderColor = "#E3E7ED"
 showWidgetBorder = true
 baseRadius = "0.6rem"
 font = "sans-serif"
 showSidebarBorder = true
-chartCategoricalColors = ["#FF7A1A", "#3BA3FF", "#2ED3A0", "#F4C542", "#B07CFF", "#FF5C7A", "#7FD1E8", "#C8CED8"]
+chartCategoricalColors = ["#C2410C", "#2563EB", "#059669", "#D97706", "#7C3AED", "#DB2777", "#0891B2", "#6B7280"]
 
 [theme.sidebar]
-backgroundColor = "#0E141C"
+backgroundColor = "#FFFFFF"

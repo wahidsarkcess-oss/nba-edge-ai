@@ -21,7 +21,7 @@ STATE_STYLE = {E.VERIFIED: ("Verified", GREEN), E.PENDING: ("Pending", BLUE), E.
 st.html("""<style>
 [data-testid="stMetric"] {padding: 0.55rem 0.8rem;}
 [data-testid="stMetricValue"] {font-size: 1.55rem; font-variant-numeric: tabular-nums;}
-[data-testid="stMetricLabel"] p {font-size: 0.78rem; letter-spacing: .02em; color: #9AA6B8;}
+[data-testid="stMetricLabel"] p {font-size: 0.78rem; letter-spacing: .02em; color: #6B7280;}
 </style>""")
 
 
@@ -284,7 +284,7 @@ with tab_life:
                 stt = r[f"stage_{k}"]
                 c1, c2 = st.columns([2, 5], vertical_alignment="center")
                 c1.badge(f"{i}. {label}", icon=icon[stt], color=color[stt])
-                c2.markdown(f"<span style='color:#9AA6B8'>{STATE_STYLE[stt][0]}</span> - {r[f'stage_{k}_detail']}",
+                c2.markdown(f"<span style='color:#6B7280'>{STATE_STYLE[stt][0]}</span> - {r[f'stage_{k}_detail']}",
                             unsafe_allow_html=True)
 
 # ---------------------------------------------------------------- performance
@@ -402,7 +402,7 @@ with tab_cov:
             if be.empty:
                 st.caption("No bookmaker has prices for any predicted game yet.")
             else:
-                st.altair_chart(alt.Chart(be).mark_bar(cornerRadiusEnd=4, size=18, stroke="#131A24",
+                st.altair_chart(alt.Chart(be).mark_bar(cornerRadiusEnd=4, size=18, stroke="#FFFFFF",
                                                        strokeWidth=2).encode(
                     y=alt.Y("bookmaker:N", title=None, sort="-x"), x=alt.X("rows:Q", title="Rows"),
                     color=alt.Color("evidence_status:N", title="Evidence", scale=STATUS_SCALE,

@@ -59,6 +59,20 @@ GitHub Actions (scheduled)          GitHub release "data-store" (private)       
 
    Keep the app private (Settings → Sharing) so only you can open it.
 
+   Optional app secrets (same *Secrets* box; never commit real values):
+
+   ```toml
+   NBA_EDGE_APP_PASSWORD = "<owner password>"        # opens the personal workspace (every page)
+   NBA_EDGE_PRO_PASSWORD = "<different password>"    # opens NBA EDGE Pro: Match Centre, Performance Record, Team Insights
+   NBA_EDGE_STORAGE_WRITE_TOKEN = "<write token>"    # saving accumulators and research notes
+   ```
+
+   With no password set the app has no gate (use only while the app is private). An empty or blank value counts as
+   not set. If both passwords are the same, that password only opens Pro. The Pro password is shared by every Pro
+   viewer: it is not an individual account. Changing it applies to new sessions only - a tab that is already signed
+   in keeps access until it is closed or the app restarts (reboot the app to revoke everyone at once). See
+   `nba_edge/access.py`.
+
 ## Day to day
 
 * Status of the stored files: `python -m nba_edge.cloud.storage status`

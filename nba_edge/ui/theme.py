@@ -16,18 +16,24 @@ MOBILE_TABS = (
     ("app_pages/roi_clv.py", "ROI", ":material/savings:"),
     ("app_pages/market_evidence.py", "Markets", ":material/verified:"),
 )
+PRO_TABS = (
+    ("app_pages/match_centre.py", "Games", ":material/stadium:"),
+    ("app_pages/performance_record.py", "Record", ":material/workspace_premium:"),
+    ("app_pages/team_intelligence.py", "Teams", ":material/groups_2:"),
+)
 
 CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
 :root {
-  --edge-accent: #FF7A1A;
-  --edge-accent-2: #FFB066;
-  --edge-surface: #121923;
-  --edge-surface-2: #0F151E;
-  --edge-line: #1F2937;
-  --edge-muted: #8B97A8;
+  --edge-accent: #C2410C;
+  --edge-accent-2: #9A3412;
+  --edge-surface: #FFFFFF;
+  --edge-surface-2: #FFFFFF;
+  --edge-line: #E3E7ED;
+  --edge-muted: #6B7280;
+  --edge-text: #111827;
 }
 
 html, body, [class*="st-"]:not([translate="no"]), .stMarkdown, button, input, textarea, select {
@@ -35,7 +41,7 @@ html, body, [class*="st-"]:not([translate="no"]), .stMarkdown, button, input, te
 }
 
 /* page title: tighter, heavier, accent icon */
-h1 { font-weight: 800 !important; letter-spacing: -0.025em; }
+h1 { font-weight: 700 !important; letter-spacing: -0.02em; }
 h1 [data-testid="stIconMaterial"] { color: var(--edge-accent); }
 h2, h3 { font-weight: 700 !important; letter-spacing: -0.015em; }
 
@@ -43,7 +49,7 @@ h2, h3 { font-weight: 700 !important; letter-spacing: -0.015em; }
 [data-testid="stMetric"] {
   background: linear-gradient(160deg, var(--edge-surface) 0%, var(--edge-surface-2) 100%);
   border-color: var(--edge-line) !important;
-  box-shadow: 0 1px 0 rgba(255,255,255,0.03) inset, 0 6px 18px rgba(0,0,0,0.25);
+  box-shadow: 0 1px 2px rgba(16,24,40,0.05);
 }
 [data-testid="stMetricValue"] { font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
 [data-testid="stMetricLabel"] p { color: var(--edge-muted) !important; font-weight: 500; }
@@ -55,9 +61,9 @@ h2, h3 { font-weight: 700 !important; letter-spacing: -0.015em; }
 
 /* primary buttons: subtle accent gradient */
 button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(:disabled) {
-  background: linear-gradient(135deg, var(--edge-accent) 0%, #FF9440 100%) !important;
+  background: var(--edge-accent) !important;
   border: none !important; font-weight: 600 !important;
-  box-shadow: 0 6px 16px rgba(255,122,26,0.25);
+  box-shadow: 0 1px 2px rgba(16,24,40,0.08);
 }
 
 /* tables: tabular digits */
@@ -71,21 +77,21 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
 .edge-meta { color: var(--edge-muted); font-size: 0.8rem; }
 .edge-chip { display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px; font-size: 0.7rem;
   font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; white-space: nowrap; }
-.edge-chip.blue { background: rgba(59,163,255,0.14); color: #7CC0FF; }
-.edge-chip.red { background: rgba(255,92,122,0.16); color: #FF8DA2; }
-.edge-chip.gray { background: rgba(200,206,216,0.10); color: #C8CED8; }
-.edge-chip.orange { background: rgba(255,122,26,0.15); color: var(--edge-accent-2); }
-.edge-chip.green { background: rgba(46,211,160,0.14); color: #6FE3BF; }
+.edge-chip.blue { background: rgba(37,99,235,0.08); color: #1D4ED8; }
+.edge-chip.red { background: rgba(220,38,38,0.08); color: #B91C1C; }
+.edge-chip.gray { background: rgba(107,114,128,0.10); color: #374151; }
+.edge-chip.orange { background: rgba(217,88,13,0.09); color: var(--edge-accent-2); }
+.edge-chip.green { background: rgba(5,150,105,0.09); color: #047857; }
 .edge-bar-labels { display: flex; justify-content: space-between; font-size: 0.82rem; font-weight: 600;
   font-variant-numeric: tabular-nums; margin-bottom: 0.3rem; }
 .edge-bar-labels .fav { color: var(--edge-accent-2); }
-.edge-bar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: #1A2330; }
+.edge-bar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: #EEF1F5; }
 .edge-bar span { display: block; height: 100%; }
-.edge-bar .a { background: #3A4658; }
-.edge-bar .h { background: #3A4658; }
+.edge-bar .a { background: #CBD2DC; }
+.edge-bar .h { background: #CBD2DC; }
 .edge-bar .fav { background: linear-gradient(90deg, var(--edge-accent) 0%, var(--edge-accent-2) 100%); }
 .edge-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; }
-.edge-stat { background: rgba(255,255,255,0.025); border: 1px solid var(--edge-line); border-radius: 10px;
+.edge-stat { background: #F8F9FB; border: 1px solid var(--edge-line); border-radius: 10px;
   padding: 0.45rem 0.6rem; }
 .edge-stat .k { color: var(--edge-muted); font-size: 0.68rem; font-weight: 600; text-transform: uppercase;
   letter-spacing: 0.05em; }
@@ -95,9 +101,9 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
 .edge-foot { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; color: var(--edge-muted);
   font-size: 0.75rem; }
 .edge-pregame { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.6rem 0.7rem; border-radius: 12px;
-  border: 1px solid rgba(59,163,255,0.28); background: rgba(59,163,255,0.07); font-size: 0.82rem;
+  border: 1px solid rgba(37,99,235,0.22); background: rgba(37,99,235,0.04); font-size: 0.82rem;
   font-variant-numeric: tabular-nums; }
-.edge-pregame-k { color: #7CC0FF; font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
+.edge-pregame-k { color: #1D4ED8; font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
 .edge-score { font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 /* Home "Tonight" spotlight */
@@ -105,20 +111,17 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
 @keyframes edge-fill { from { --edge-fill: 0; } to { --edge-fill: var(--p); } }
 @keyframes edge-glow { 0%, 100% { opacity: .55; } 50% { opacity: .9; } }
 .edge-hero { position: relative; overflow: hidden; border-radius: 22px; padding: 1.1rem 1.1rem 1rem;
-  border: 1px solid #2A3444; margin-bottom: 0.4rem;
-  background: radial-gradient(120% 90% at 100% 0%, rgba(255,122,26,0.22) 0%, rgba(255,122,26,0) 55%),
-              radial-gradient(90% 80% at 0% 100%, rgba(59,163,255,0.14) 0%, rgba(59,163,255,0) 60%),
-              linear-gradient(160deg, #141C28 0%, #0C1118 100%);
-  box-shadow: 0 20px 50px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.05); }
+  border: 1px solid var(--edge-line); margin-bottom: 0.4rem;
+  background: radial-gradient(120% 90% at 100% 0%, rgba(217,88,13,0.06) 0%, rgba(217,88,13,0) 55%), #FFFFFF;
+  box-shadow: 0 1px 3px rgba(16,24,40,0.06); }
 .edge-hero::after { content: ""; position: absolute; inset: auto -40% -60% auto; width: 70%; height: 90%;
-  background: radial-gradient(closest-side, rgba(255,122,26,0.18), transparent); animation: edge-glow 6s ease-in-out infinite;
+  background: none; animation: none;
   pointer-events: none; }
 .edge-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; }
 .edge-kicker { color: var(--edge-accent-2); font-size: 0.72rem; font-weight: 700; letter-spacing: 0.12em;
   text-transform: uppercase; }
 .edge-hero-title { font-size: 1.55rem; font-weight: 800; letter-spacing: -0.03em; line-height: 1.15;
-  background: linear-gradient(90deg, #FFFFFF 0%, #FFD2AE 100%); -webkit-background-clip: text; background-clip: text;
-  color: transparent; }
+  color: var(--edge-text); }
 .edge-rec { text-align: right; }
 .edge-rec-v { font-size: 1.35rem; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
 .edge-rec-k { color: var(--edge-muted); font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
@@ -126,22 +129,22 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
   font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
 .edge-form span { margin-right: 0.3rem; }
 .edge-form i { width: 0.62rem; height: 0.62rem; border-radius: 50%; display: inline-block; }
-.edge-form i.w { background: #2ED3A0; box-shadow: 0 0 8px rgba(46,211,160,0.55); }
-.edge-form i.l { background: #3A4658; }
-.edge-spot { position: relative; z-index: 1; border-radius: 18px; padding: 0.9rem; border: 1px solid rgba(255,122,26,0.28);
-  background: linear-gradient(160deg, rgba(255,122,26,0.10) 0%, rgba(18,25,35,0.6) 60%); }
+.edge-form i.w { background: #059669; }
+.edge-form i.l { background: #CBD2DC; }
+.edge-spot { position: relative; z-index: 1; border-radius: 18px; padding: 0.9rem; border: 1px solid rgba(217,88,13,0.22);
+  background: linear-gradient(160deg, rgba(217,88,13,0.05) 0%, #FFFFFF 60%); }
 .edge-spot-tag { display: inline-block; font-size: 0.66rem; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase;
-  color: #0A0E14; background: linear-gradient(90deg, var(--edge-accent), var(--edge-accent-2)); border-radius: 999px;
+  color: #FFFFFF; background: var(--edge-accent); border-radius: 999px;
   padding: 0.18rem 0.6rem; margin-bottom: 0.7rem; }
 .edge-spot-body { display: flex; align-items: center; gap: 1rem; }
 .edge-spot-text { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
 .edge-spot-pick { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.03em; line-height: 1; }
 .edge-spot-vs { color: var(--edge-muted); font-weight: 600; font-size: 0.9rem; }
 .edge-ring { --s: 112px; width: var(--s); height: var(--s); flex: 0 0 var(--s); border-radius: 50%; position: relative;
-  background: conic-gradient(var(--edge-accent) 0%, var(--edge-accent-2) calc(var(--edge-fill) * 1%), #222C3A 0);
+  background: conic-gradient(var(--edge-accent) 0%, var(--edge-accent-2) calc(var(--edge-fill) * 1%), #E5E8EE 0);
   animation: edge-fill 1.4s cubic-bezier(.2,.8,.2,1) forwards; --edge-fill: var(--p);
-  box-shadow: 0 0 24px rgba(255,122,26,0.25); }
-.edge-ring-in { position: absolute; inset: 9%; border-radius: 50%; background: #0E141C; display: flex;
+  box-shadow: none; }
+.edge-ring-in { position: absolute; inset: 9%; border-radius: 50%; background: #FFFFFF; display: flex;
   flex-direction: column; align-items: center; justify-content: center; }
 .edge-ring-in b { font-size: calc(var(--s) * 0.24); font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -0.03em;
   line-height: 1; }
@@ -154,7 +157,7 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
 .edge-rail::-webkit-scrollbar { display: none; }
 .edge-mini { flex: 0 0 auto; min-width: 11.5rem; scroll-snap-align: start; display: flex; align-items: center; gap: 0.6rem;
   border-radius: 14px; padding: 0.55rem 0.7rem 0.55rem 0.55rem; border: 1px solid var(--edge-line);
-  background: rgba(255,255,255,0.03); }
+  background: #FFFFFF; }
 .edge-mini .edge-ring-in span { display: none; }
 .edge-mini-pick { font-weight: 800; font-size: 1.05rem; letter-spacing: -0.02em; }
 .edge-mini .edge-chip { margin-top: 0.25rem; }
@@ -166,7 +169,7 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
 @media (min-width: 900px) { .edge-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); } }
 .edge-card { display: flex; flex-direction: column; gap: 0.6rem; padding: 0.85rem 0.9rem; border-radius: 16px;
   border: 1px solid var(--edge-line); background: linear-gradient(160deg, var(--edge-surface) 0%, var(--edge-surface-2) 100%);
-  box-shadow: 0 6px 18px rgba(0,0,0,0.25); }
+  box-shadow: 0 1px 2px rgba(16,24,40,0.05); }
 .edge-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem; }
 .edge-card-foot { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;
   font-size: 0.82rem; font-variant-numeric: tabular-nums; }
@@ -178,7 +181,7 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
   font-weight: 700; font-size: 0.92rem; }
 .edge-vs .k { color: var(--edge-muted); font-weight: 600; font-size: 0.78rem; }
 .edge-vs-h span { color: var(--edge-muted); font-size: 0.7rem; text-transform: uppercase; letter-spacing: .06em; }
-.edge-vs .win { color: #6FE3BF; }
+.edge-vs .win { color: #047857; }
 
 /* bottom tab bar: hidden on wide screens */
 .st-key-edge_mobile_nav { display: none !important; }
@@ -225,8 +228,8 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
     bottom: calc(4.4rem + env(safe-area-inset-bottom)); z-index: 999990;
     flex-direction: row !important; justify-content: space-around; align-items: stretch; gap: 0 !important;
     padding: 0.3rem 0.25rem !important; border-radius: 20px;
-    background: rgba(14,20,28,0.97); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-    border: 1px solid var(--edge-line); box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+    background: rgba(255,255,255,0.97); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--edge-line); box-shadow: 0 8px 24px rgba(16,24,40,0.12);
   }
   .st-key-edge_mobile_nav > div { flex: 1 1 0 !important; width: auto !important; min-width: 0 !important; }
   .st-key-edge_mobile_nav [class*="st-key-edge_tab_"] { flex: 1 1 0 !important; width: auto !important;
@@ -242,19 +245,19 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
   .st-key-edge_mobile_nav a [data-testid="stIconMaterial"] { font-size: 1.35rem !important; color: var(--edge-muted); }
   .st-key-edge_tab_active a p,
   .st-key-edge_tab_active a [data-testid="stIconMaterial"] { color: var(--edge-accent) !important; }
-  .st-key-edge_tab_active a { background: rgba(255,122,26,0.12) !important; }
+  .st-key-edge_tab_active a { background: rgba(217,88,13,0.09) !important; }
 }
 </style>
 """
 
 
-def apply(current_page=None) -> None:
+def apply(current_page=None, tabs=MOBILE_TABS) -> None:
     """Inject the app styles and the phone tab bar (call once per run, before ``page.run()``).
-    ``current_page`` (the ``st.navigation`` result) highlights its tab."""
+    ``current_page`` (the ``st.navigation`` result) highlights its tab; ``tabs`` are the role's tab pages."""
     st.html(CSS)
     current = getattr(current_page, "url_path", None)
     with st.container(key="edge_mobile_nav", horizontal=True):
-        for i, (path, label, icon) in enumerate(MOBILE_TABS):
+        for i, (path, label, icon) in enumerate(tabs):
             slug = path.rsplit("/", 1)[-1].removesuffix(".py")
             active = current == slug or (current == "" and i == 0)
             with st.container(key="edge_tab_active" if active else f"edge_tab_{i}"):

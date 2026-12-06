@@ -334,6 +334,26 @@ with sample sizes), margin/total MAE, RMSE and bias, and betting results.
 python -m nba_edge.ml.cli markets predict --date YYYY-MM-DD     # three-market predictions (needs a champion)
 ```
 
+### Personal workspace and NBA EDGE Pro (Phase 3A)
+
+One application and one database serve two experiences (`nba_edge/access.py`):
+
+| | Personal workspace | NBA EDGE Pro |
+|---|---|---|
+| Sign-in | `NBA_EDGE_APP_PASSWORD` (existing secret) | `NBA_EDGE_PRO_PASSWORD` (optional, shared) |
+| Pages | every page, plus Performance Intelligence, Team Intelligence, Match Centre, Performance Record, Workspace (system health, private research notes) | Match Centre, Performance Record, Team Insights |
+
+* Enforcement is server side: a role's navigation registers only the pages it may open (Streamlit serves nothing
+  else), the entry point re-checks the page before running it, and personal-only pages check their feature.
+  With no password configured (local run) the session is personal. The owner can switch on *Preview as Pro*.
+* **Not production user isolation:** Pro is one shared password - no individual accounts, subscriptions,
+  per-viewer revocation or audit trail, and no payments. A subscription product needs an identity provider behind a
+  new `AuthAdapter`; the page and feature rules stay the same.
+* All analytics are read-only (`nba_edge/intelligence.py`, `nba_edge/match_centre.py`): settled records from
+  `market_settlements`, pre-game context from `predictions` and the schedule, prices only from captured quotes.
+  Every statistic shows its sample size; missing data is shown as "–", never 0. Research notes are stored outside
+  the database (`research_notes.json` on the private data store, or `data/` locally).
+
 | Area | File | What it does |
 |---|---|---|
 | Input gate | `daily.input_readiness` | Refuses to predict (manual and scheduled paths) when a finished game is not imported or either team still has an earlier unplayed game. |
