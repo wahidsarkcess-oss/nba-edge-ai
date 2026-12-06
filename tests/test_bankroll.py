@@ -143,3 +143,56 @@ def test_results_message_includes_running_record(edb):
     _eligible_game(edb, p=0.6, home_won=True)
     _, body = results_message(edb, today=date(2026, 1, 10))
     assert "ROI +80.0%" in body and "beat the closing price 1 of 1 times" in body
+
+
+# ------------------------------------------------------------------ morning briefing (one message each morning)
+
+def test_morning_briefing_yesterday_and_today(edb, monkeypatch):
+    from datetime import UTC, datetime
+
+    from nba_edge.cloud import notify
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "none")
+    _eligible_game(edb, p=0.6, home_won=True)                                   # LAL @ BOS, Fri Jan 9, BOS won
+    later = TIP + timedelta(days=1, minutes=30)                                 # Sat Jan 10, 7:30 PM ET
+    _fixture(edb, "0022500701", NYK, MIA, tip=later)
+    _predict(edb, "0022500701", NYK, MIA, TIP, 0.70, tip=later)
+    _predict(edb, "0022500701", NYK, MIA, TIP + timedelta(hours=1), 0.40, "v_newer", tip=later)  # later: not the record
+    tomorrow = TIP + timedelta(days=2)
+    _fixture(edb, "0022500702", BOS, LAL, tip=tomorrow)
+    _predict(edb, "0022500702", BOS, LAL, TIP, 0.90, tip=tomorrow)               # Sunday: not today
+    now = datetime(2026, 1, 10, 13, 7, tzinfo=UTC)                              # 8:07 AM ET report
+    title, body = notify.morning_message(edb, now=now)
+    assert title == "Morning briefing · Sat Jan 10: NBA 1 of 1 right yesterday"
+    assert "**Yesterday (Fri Jan 9)**" in body and "🏀 **NBA: 1 of 1 picks right**  \n✅ LAL" in body
+    assert "picked BOS" in body and "📈 **Moneyline so far**" in body and "ROI +80.0%" in body
+    assert "**Today's most likely pick**" in body
+    assert "1. 🏀 **New York Knicks to win** · 70% likely  \nMIA @ NYK · 7:30 PM ET" in body   # earliest = record
+    assert "90%" not in body and "Boston Celtics to win" not in body          # tomorrow's game is not today's
+    assert body.index("**Yesterday") < body.index("**Today's") and "not betting advice" in body
+    # nothing settled and nothing upcoming: no message
+    assert notify.morning_message(edb, now=datetime(2026, 3, 1, 13, 0, tzinfo=UTC)) is None
+
+
+def test_morning_briefing_switch_and_report_job(edb, monkeypatch):
+    from nba_edge import scheduler_job
+    from nba_edge.cloud import job as cloud_job
+    from nba_edge.cloud import notify, storage
+    for v, on in (("", True), ("off", False), ("OFF", False), ("0", False), ("on", True)):
+        monkeypatch.setenv("NBA_EDGE_NTFY_BRIEFING", v)
+        assert notify.briefing_enabled() is on
+    sent = []
+    monkeypatch.setenv("NBA_EDGE_NTFY_TOPIC", "t")
+    monkeypatch.setattr(notify, "send", lambda title, msg, **k: sent.append((title, k.get("page"))) or True)
+    monkeypatch.setattr(notify, "morning_message", lambda *a, **k: ("briefing", "b"))
+    monkeypatch.setattr(notify, "results_message", lambda *a, **k: ("results", "r"))
+    monkeypatch.setattr(notify, "weekly_message", lambda *a, **k: None)
+    monkeypatch.setattr(storage, "pull", lambda *a, **k: {})
+    monkeypatch.setattr(storage, "push", lambda *a, **k: {})
+    monkeypatch.setattr(scheduler_job, "main", lambda argv: 0)
+    monkeypatch.setenv("NBA_EDGE_NTFY_BRIEFING", "")
+    cloud_job.main(["report"])
+    assert ("briefing", "performance_record") in sent and not any(t == "results" for t, _ in sent)
+    sent.clear()
+    monkeypatch.setenv("NBA_EDGE_NTFY_BRIEFING", "off")
+    cloud_job.main(["report"])
+    assert ("results", "performance_record") in sent and not any(t == "briefing" for t, _ in sent)

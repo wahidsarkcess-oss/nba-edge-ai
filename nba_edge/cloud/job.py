@@ -200,8 +200,8 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
                 msg = goals.goals_message()
                 if msg:
                     notify.send(*msg, tags="soccer", page="goals_screener")
-        if "report" in jobs:
-            msg = notify.results_message()
+        if "report" in jobs:   # one morning briefing (yesterday + today's best); NBA_EDGE_NTFY_BRIEFING=off: results
+            msg = notify.morning_message() if notify.briefing_enabled() else notify.results_message()
             if msg:
                 notify.send(*msg, tags="bar_chart", page="performance_record")
             if datetime.now(notify.ET).weekday() == 0:  # Monday: last week's summary

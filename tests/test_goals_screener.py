@@ -187,3 +187,20 @@ def test_other_markets_estimates_hits_and_model_double_chance(league):
     assert r["dc_source"] == "model" and r["p_dc1x"] == pytest.approx(0.85) and r["p_dcx2"] == pytest.approx(0.40)
     cal = goals.market_calibration(goals.screen_league("epl", league))
     assert set(goals.EXTRA.values()) <= set(cal["market"])
+
+
+def test_morning_briefing_soccer(league, monkeypatch):
+    from nba_edge.cloud import notify
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "epl")
+    df = goals.screen_league("epl", league)
+    monkeypatch.setattr(goals, "screen", lambda *a, **k: df)
+    # the morning after A v B (3-2, passes 6/6): yesterday's top pick came in
+    morning = START + timedelta(days=67, hours=-2)                              # 9 AM ET, day after game g22
+    title, body = notify.morning_message(league, now=morning)
+    assert title.startswith("Morning briefing · ") and "NBA" not in title       # no NBA games: no NBA count
+    assert "⚽ **Goals top picks: 1 of 1 came in** (we expected " in body
+    # match day: A v B is today's most likely pick, C v D (0/6 checks) is not listed
+    up = df[(df["status"] == "scheduled") & (df["home_id"] == "A")].iloc[0]
+    _, body = notify.morning_message(league, now=up["t"] - timedelta(hours=2))
+    assert "**Today's most likely pick**" in body and "1. ⚽ **2 or more goals** · " in body
+    assert "A v B · 11:00 AM ET" in body and "C v D" not in body

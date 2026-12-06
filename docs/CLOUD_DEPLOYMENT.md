@@ -154,6 +154,13 @@ When the win probability of the original pick moves at least 3 points, or the pi
 change, who is newly out or back, and the new margin and total. Settings (repository variable or secret):
 `NBA_EDGE_NTFY_PREGAME_PP` (alert threshold, `0` = no alerts) and `NBA_EDGE_PREGAME_MINUTES` (window, default 90).
 
+**Morning briefing.** The daily report (about 8 AM ET) is one message: how yesterday's picks did (NBA game by
+game, the Goals top picks, other leagues), the running moneyline record, and today's 3 most likely picks across
+NBA (the scored prediction per game, with 🔥 when the moneyline edge is 3+ points) and the Goals top list. Ranked
+by stated likelihood; NBA winner and soccer goals probabilities are different markets, so the list is a summary,
+not a value ranking. The detailed NBA picks and Goals messages are unchanged. Set the repository variable
+`NBA_EDGE_NTFY_BRIEFING` to `off` to get the NBA results message instead.
+
 **Tap to open the app.** Set the repository variable `NBA_EDGE_APP_URL` to the Streamlit app's address (e.g.
 `https://your-app.streamlit.app`, Settings → Secrets and variables → Actions → Variables). Each phone message
 then opens its page when tapped and shows an "Open in app" button: picks and pre-game updates → Match Centre,

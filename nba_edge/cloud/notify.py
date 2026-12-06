@@ -255,6 +255,130 @@ def results_message(db_path=None, today=None) -> tuple[str, str] | None:
     return f"NBA results · {day:%a %b} {day.day}: {hits} of {len(p)} picks right", body
 
 
+def briefing_enabled() -> bool:
+    """NBA_EDGE_NTFY_BRIEFING: the daily report is one morning briefing (default) or, with 'off', the
+    NBA results message as before."""
+    return os.environ.get("NBA_EDGE_NTFY_BRIEFING", "").strip().lower() not in ("off", "0", "false", "no")
+
+
+def _ts_utc(x):
+    t = pd.Timestamp(str(x).replace("Z", "+00:00"))
+    return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+
+
+def _nba_today(db_path, now, today) -> list[dict]:
+    """Today's upcoming NBA picks (US Eastern date): the earliest prediction per game - the scored record, the
+    same rule as the app's spotlight - with the moneyline edge when it is on the pick."""
+    p = read_sql("SELECT p.prediction_id, p.game_id, p.created_at, p.home_team, p.away_team, p.home_win_prob, "
+                 "COALESCE(f.tipoff_utc, p.tipoff_utc) AS tip, f.status FROM predictions p "
+                 "LEFT JOIN fixtures f ON f.game_id = p.game_id WHERE p.game_id IS NOT NULL "
+                 "ORDER BY p.created_at, p.prediction_id", path=db_path)
+    if p.empty:
+        return []
+    p = p.drop_duplicates("game_id").dropna(subset=["tip", "home_win_prob"])
+    p["t"] = p["tip"].map(_ts_utc)
+    p = p[(p["t"] > pd.Timestamp(now)) & (p["status"].fillna("scheduled") == "scheduled")
+          & (p["t"].map(lambda t: t.tz_convert(ET).date()) == today)]
+    if p.empty:
+        return []
+    try:
+        edges = moneyline_edges(p, db_path)
+    except Exception:  # noqa: BLE001 - odds are optional context
+        edges = {}
+    out = []
+    for r in p.itertuples():
+        home = r.home_win_prob >= 0.5
+        pick = r.home_team if home else r.away_team
+        e = edges.get(r.prediction_id)
+        out.append({"sport": "🏀", "pick": f"{full_name(pick)} to win",
+                    "prob": float(r.home_win_prob if home else 1 - r.home_win_prob),
+                    "game": f"{r.away_team} @ {r.home_team}",
+                    "tip": r.t.tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET",
+                    "edge": e["edge_pp"] if e and e["team"] == pick else None})
+    return out
+
+
+def morning_message(db_path=None, now=None, best: int = 3) -> tuple[str, str] | None:
+    """One morning message: how yesterday's picks did (NBA, the Goals top 10, other leagues), the running
+    record, and today's most likely picks across NBA and soccer. None when there is nothing to say."""
+    from datetime import UTC
+    now = now or datetime.now(UTC)
+    today = now.astimezone(ET).date()
+    yday = today - timedelta(days=1)
+    soccer = pd.DataFrame()
+    try:
+        from nba_edge.leagues import LEAGUES, daily, goals
+        enabled = daily.enabled_leagues()
+        if any(LEAGUES[lg].get("three_way") for lg in enabled):
+            soccer = goals.screen(db_path=db_path)
+    except Exception:  # noqa: BLE001 - soccer is optional context
+        enabled = []
+
+    # ---- yesterday
+    past, nba_head = [], None
+    p = read_sql("SELECT home_team, away_team, home_win_prob, actual_home_pts, actual_away_pts, correct "
+                 "FROM predictions WHERE game_date = ? AND settled_at IS NOT NULL", (f"{yday:%Y-%m-%d}",),
+                 path=db_path).dropna(subset=["correct"])
+    if len(p):
+        hits = int(p["correct"].sum())
+        nba_head = f"{hits} of {len(p)}"
+        rows = [f"{'✅' if c else '❌'} {a} {ap:.0f} @ {h} {hp:.0f} · picked {h if hw >= 0.5 else a}"
+                for a, h, ap, hp, hw, c in zip(p["away_team"], p["home_team"], p["actual_away_pts"],
+                                               p["actual_home_pts"], p["home_win_prob"], p["correct"])]
+        past.append(f"🏀 **NBA: {hits} of {len(p)} picks right**  \n" + "  \n".join(rows))
+    if not soccer.empty:
+        try:
+            rec = goals.top_record(soccer, since=yday)
+            rec = rec[rec["day"] == yday]
+            if len(rec):
+                k, h = int(rec["selections"].iloc[0]), int(rec["hits"].iloc[0])
+                past.append(f"⚽ **Goals top picks: {h} of {k} came in** (we expected "
+                            f"{float(rec['avg_estimate'].iloc[0]):.0%})")
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        from nba_edge.leagues import messages
+        past += [x for lg in enabled if not LEAGUES[lg].get("three_way")
+                 and (x := messages.results_line(lg, db_path, yday))]
+    except Exception:  # noqa: BLE001
+        pass
+
+    # ---- today: the most likely picks across NBA and soccer
+    cands = _nba_today(db_path, now, today)
+    if not soccer.empty:
+        try:
+            for r in goals.top_picks(soccer, [today], now=now).to_dict(orient="records"):
+                cands.append({"sport": "⚽", "pick": goals.PLAIN[r["best"]], "prob": float(r["best_prob"]),
+                              "game": f"{r['home_name']} v {r['away_name']}",
+                              "tip": r["t"].tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET", "edge": None})
+        except Exception:  # noqa: BLE001
+            pass
+    top = sorted(cands, key=lambda c: -c["prob"])[:best]
+
+    if not past and not top:
+        return None
+    blocks = []
+    if past:
+        blocks.append(f"**Yesterday ({yday:%a %b} {yday.day})**")
+        blocks += past
+        blocks += [x for x in (spread_total_record_line(db_path, f"{yday:%Y-%m-%d}") if len(p) else None,
+                               running_record_line(db_path)) if x]
+    if top:
+        blocks.append("**Today's most likely pick**" if len(top) == 1 else f"**Today's {len(top)} most likely picks**")
+        lines = []
+        for i, c in enumerate(top, 1):
+            fire = f" · 🔥 edge {c['edge']:+.1f}%" if c["edge"] is not None and c["edge"] >= 3 else ""
+            lines.append(f"{i}. {c['sport']} **{c['pick']}** · {c['prob']:.0%} likely{fire}  \n"
+                         f"{c['game']} · {c['tip']}")
+        blocks.append("\n\n".join(lines))
+        blocks.append("_Full lists: the NBA picks and Goals messages, or the app._")
+    blocks.append("_Likelihoods are estimates, not guarantees. Informational only - not betting advice._")
+    title = f"Morning briefing · {today:%a %b} {today.day}"
+    if nba_head:
+        title += f": NBA {nba_head} right yesterday"
+    return title, "\n\n".join(blocks)
+
+
 def _league_result_lines(db_path=None, day=None) -> str:
     try:
         from nba_edge.leagues import LEAGUES, daily, goals, messages
