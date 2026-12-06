@@ -9,8 +9,9 @@ st.warning("**Informational only - not a betting recommendation.** Probabilities
 st.caption("Saved predictions (never recalculated) against game totals and point spreads. Decision-time = line "
            "available when the prediction was made; After prediction = captured later (the model did not see it). "
            "Spread lines are from the team's side (home -6.5 = home favoured by 6.5). EV = p x odds - 1 per unit.")
-st.caption(f"Active model per market: **{champion_banner()}**. Rows here are the saved legacy predictions; the "
-           "*Model* column names the version behind each projection.")
+st.caption(f"Active model per market: **{champion_banner()}**. Totals come from the active TOTALS model's own "
+           "prediction (games predicted before it took over keep the model that predicted them); spreads from the "
+           "legacy prediction. The *Model* column names the version behind each projection.")
 
 
 @st.cache_data(ttl=600, show_spinner=False)

@@ -45,11 +45,24 @@ def champion_banner(champions: dict | None = None, short: bool = True) -> str:
     return " · ".join(f"{MARKET_LABELS[m]}: {fmt(ch[m]['version'])}" for m in ("total", "moneyline", "spread"))
 
 
+def totals_champion_since(reg: dict | None = None) -> str | None:
+    """When the current totals champion took over (ISO time of the registry entry that made it champion), or
+    None when totals are served by the legacy model."""
+    from nba_edge.ml.promotion import load_registry, market_champion
+    reg = reg if reg is not None else load_registry()
+    champ = market_champion("total", reg)
+    if not champ:
+        return None
+    hits = [h for h in reg.get("history", []) if h.get("to") == champ and h.get("market") in ("total", None)]
+    return hits[-1]["at"] if hits else None
+
+
 def _market_totals(champ: str, db_path=None, game_id: str | None = None) -> pd.DataFrame:
     """The champion's recorded totals (read-only). A database without the table simply has none."""
     if read_sql("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_predictions'", path=db_path).empty:
-        return pd.DataFrame(columns=["game_id", "pred_value", "sigma"])
-    sql = "SELECT game_id, pred_value, sigma FROM market_predictions WHERE market='total' AND model_version=?"
+        return pd.DataFrame(columns=["game_id", "pred_value", "sigma", "created_at"])
+    sql = ("SELECT game_id, pred_value, sigma, created_at FROM market_predictions "
+           "WHERE market='total' AND model_version=?")
     params: tuple = (champ,)
     if game_id is not None:
         sql, params = sql + " AND game_id=?", (champ, str(game_id))
@@ -60,8 +73,9 @@ def _from_market_row(r: dict, version: str) -> dict:
     sig = r.get("sigma")
     val = float(r["pred_value"])
     lo, hi = (val - _Z * sig, val + _Z * sig) if sig else (None, None)
-    return {"value": val, "lo": lo, "hi": hi, "version": version, "label": short_version(version),
-            "source": "market_predictions", "is_champion": True, "note": None}
+    return {"value": val, "lo": lo, "hi": hi, "sigma": float(sig) if sig else None, "version": version,
+            "label": short_version(version), "source": "market_predictions", "is_champion": True, "note": None,
+            "created_at": r.get("created_at")}
 
 
 def _from_legacy(leg: dict, champion: str | None) -> dict:
@@ -69,8 +83,9 @@ def _from_legacy(leg: dict, champion: str | None) -> dict:
     note = (f"totals champion {short_version(champion)} has no prediction for this game; "
             f"showing the {short_version(v)} record") if champion else None
     return {"value": float(leg["pred_total"]) if pd.notna(leg.get("pred_total")) else None,
-            "lo": leg.get("total_lo"), "hi": leg.get("total_hi"), "version": v, "label": short_version(v),
-            "source": "predictions", "is_champion": champion is None, "note": note}
+            "lo": leg.get("total_lo"), "hi": leg.get("total_hi"), "sigma": None, "version": v,
+            "label": short_version(v), "source": "predictions", "is_champion": champion is None, "note": note,
+            "created_at": leg.get("created_at")}
 
 
 def active_total(game_id: str, db_path=None, legacy: dict | None = None, reg: dict | None = None) -> dict:
@@ -108,8 +123,12 @@ def active_totals(rows: pd.DataFrame, db_path=None, reg: dict | None = None) -> 
         a = (_from_market_row(mp.loc[gid].to_dict(), champ) if len(mp) and gid in mp.index
              else _from_legacy(r, champ))
         out.append({"active_total": a["value"], "active_total_lo": a["lo"], "active_total_hi": a["hi"],
-                    "active_total_model": a["version"], "active_total_note": a["note"]})
-    return pd.DataFrame(out, index=rows.index)
+                    "active_total_model": a["version"], "active_total_note": a["note"],
+                    "active_total_sigma": a["sigma"], "active_total_source": a["source"],
+                    "active_total_created_at": a["created_at"]})
+    cols = ["active_total", "active_total_lo", "active_total_hi", "active_total_model", "active_total_note",
+            "active_total_sigma", "active_total_source", "active_total_created_at"]
+    return pd.DataFrame(out, index=rows.index, columns=cols)
 
 
 def active_total_for_matchup(home_id: int, away_id: int, game_date: str, legacy_result: dict, tg: pd.DataFrame,

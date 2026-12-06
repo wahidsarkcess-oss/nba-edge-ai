@@ -170,7 +170,8 @@ def _market_row(pid, ver=None) -> str:
         if not m:
             continue
         # tracked, not rated: spread/total probabilities were overconfident in the first live weeks
-        items.append(f'<div class="edge-stat"><div class="k">{label} · tracking · {html.escape(short_version(ver))}'
+        items.append(f'<div class="edge-stat"><div class="k">{label} · tracking · '
+                     f'{html.escape(short_version(m.get("model_version") or ver))}'
                      f'</div><div class="v">'
                      f'{html.escape(m["label"])}</div><div class="r">@ {m["odds"]:.2f}</div></div>')
     return f'<div class="edge-stats edge-stats-2">{"".join(items)}</div>' if items else ""

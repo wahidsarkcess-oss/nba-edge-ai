@@ -178,8 +178,10 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
             if market == "spread":
                 line += f"\n  {prefix}spread {text}"
             else:  # over/under picks get their own section below the games
-                model = (f" · {short_version(r.model_version)} model {r.pred_total:.0f}"
-                         if r.pred_total == r.pred_total and r.pred_total else f" · {short_version(r.model_version)}")
+                # the pick's own model and projection (the active TOTALS model, like the total above)
+                mv = short_version(m.get("model_version") or r.model_version)
+                proj = m.get("projection")
+                model = f" · {mv} model {proj:.0f}" if proj is not None and proj == proj else f" · {mv}"
                 ou_lines.append(f"{prefix}**{matchup(r.away_team, r.home_team)}** {text}{model}")
         lines.append(line)
     if threshold > 0:
