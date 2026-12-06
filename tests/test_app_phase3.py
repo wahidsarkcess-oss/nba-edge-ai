@@ -150,6 +150,10 @@ def test_tracker_and_settle(trained):
     from nba_edge.tracker import record_prediction
     record_prediction(predict_matchup(1700000001, 1700000002, "2030-01-01"), source="manual")
     at = _page("prediction_tracker")
+    cards = [m.value for m in at.markdown if 'class="edge-card"' in str(m.value)]
+    assert len(cards) == 1 and cards[0].count('class="edge-card"') == 1 and "Pending" in cards[0]  # default view
+    at.session_state["tr_layout"] = "Table"
+    at.run()
     assert len(at.dataframe) == 1
     at.button(key="btn_settle").click().run()
     assert "No newly finished games" in _alerts(at)
@@ -224,6 +228,6 @@ def test_daily_games_shows_saved_predictions_after_reload(trained):
     at = _page("daily_games")
     at.button(key="btn_predict_day").click().run()
     fresh = _page("daily_games")  # new AppTest = new session
-    cards = [m.value for m in fresh.markdown if "Predicted winner" in str(m.value)]
-    assert len(cards) == 1 and "80% intervals" in cards[0] and "lineup incomplete" in cards[0]
+    cards = [m.value for m in fresh.markdown if "edge-bar" in str(m.value)]  # game card with a saved prediction
+    assert len(cards) == 1 and "80% ranges" in cards[0] and "Lineup incomplete" in cards[0]
     assert fresh.button(key="btn_predict_day").disabled  # already predicted by this version

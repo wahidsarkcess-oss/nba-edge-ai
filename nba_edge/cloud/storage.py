@@ -5,6 +5,10 @@ Bundles (release assets):
   models.tar.gz       artifacts/models: registry.json, every version's metadata/test predictions, and the
                       models.joblib of the ACTIVE research and production versions only
   logs.tar.gz         logs/scheduler (last 7 days) and logs/reports (last 30 days)
+  market_models.tar.gz  artifacts/market_models: the market registry (per-market champion pointers, history),
+                      every version's metadata, and the bundle.joblib of the versions the registry serves.
+                      Optional: without it every market is served by the legacy deployment above. Pushed by hand
+                      after a promotion or rollback (``push market_models``); scheduled jobs only pull it.
 
 Uploads are replace-safe: the new file is uploaded under a temporary name, the old asset is deleted and the
 new one renamed. Readers fall back to the newest "<name>*" asset if they hit the moment between the two.
@@ -44,8 +48,10 @@ from nba_edge.config import PROJECT_ROOT, get_db_path
 
 API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
-ASSETS = {"db": "nba_edge.db.gz", "models": "models.tar.gz", "logs": "logs.tar.gz"}
+ASSETS = {"db": "nba_edge.db.gz", "models": "models.tar.gz", "logs": "logs.tar.gz",
+          "market_models": "market_models.tar.gz"}
 LOG_KEEP_DAYS = {"scheduler": 7, "reports": 30}
+BACKUP_PREFIX = "backup-"   # daily database copies: backup-YYYY-MM-DD.db.gz
 ATTEMPTS = 3          # network operations are retried (GitHub sometimes drops the connection on large uploads)
 RETRY_DELAY = 5.0
 
@@ -69,8 +75,12 @@ def _tag() -> str:
     return os.environ.get("NBA_EDGE_STORAGE_TAG", "data-store").strip() or "data-store"
 
 
+_TOKEN_OVERRIDE: list[str] = []
+
+
 def _headers(**extra) -> dict:
-    token = os.environ.get("NBA_EDGE_STORAGE_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    token = ((_TOKEN_OVERRIDE[-1] if _TOKEN_OVERRIDE else None) or os.environ.get("NBA_EDGE_STORAGE_TOKEN")
+             or os.environ.get("GITHUB_TOKEN"))
     if not token:
         raise StorageError("No GitHub token: set NBA_EDGE_STORAGE_TOKEN (or GITHUB_TOKEN)")
     return {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
@@ -86,6 +96,11 @@ def _check(r: requests.Response, what: str) -> requests.Response:
 def models_dir() -> Path:
     from nba_edge.ml.registry import models_dir as md
     return md()
+
+
+def market_models_dir() -> Path:
+    from nba_edge.ml.promotion import market_models_dir as mmd
+    return mmd()
 
 
 def logs_dir() -> Path:
@@ -239,6 +254,31 @@ def _models_tar(out: Path) -> list[str]:
     return sorted(active)
 
 
+def _market_models_tar(out: Path) -> list[str]:
+    """Bundle the market registry. Refuses a registry whose served versions are missing their model file, so the
+    cloud can never point a market at a model it cannot load. Returns the served versions."""
+    from nba_edge.ml.promotion import MARKETS, market_champion
+    d = market_models_dir()
+    reg_path = d / "registry.json"
+    if not reg_path.exists():
+        raise StorageError(f"no market registry at {reg_path}")
+    reg = json.loads(reg_path.read_text(encoding="utf-8"))
+    served = {market_champion(m, reg) for m in MARKETS} - {None}
+    missing = [v for v in served if not (d / v / "bundle.joblib").is_file()]
+    if missing:
+        raise StorageError(f"market registry serves {missing} but their bundle.joblib is missing")
+    with tarfile.open(out, "w:gz") as tar:
+        tar.add(reg_path, arcname="registry.json")
+        for v in reg.get("versions", []):
+            vdir = d / v
+            if not vdir.is_dir():
+                continue
+            for f in vdir.iterdir():
+                if f.is_file() and (f.name != "bundle.joblib" or v in served):
+                    tar.add(f, arcname=f"{v}/{f.name}")
+    return sorted(served)
+
+
 def _logs_tar(out: Path) -> None:
     now = datetime.now(UTC)
     with tarfile.open(out, "w:gz") as tar:
@@ -287,7 +327,7 @@ def _pull_impl(what=("db", "models", "logs"), required=("db",), only_if_changed:
                 continue
             stamp = f"{asset['id']}:{asset['updated_at']}"
             present = {"db": get_db_path().exists(), "models": (models_dir() / "registry.json").exists(),
-                       "logs": True}[key]
+                       "market_models": (market_models_dir() / "registry.json").exists(), "logs": True}[key]
             if only_if_changed and present and state.get(key) == stamp:
                 out[key] = "unchanged"
                 continue
@@ -298,6 +338,8 @@ def _pull_impl(what=("db", "models", "logs"), required=("db",), only_if_changed:
                 _restore_db(tmp, get_db_path())
             elif key == "models":
                 _safe_extract(tmp, models_dir())
+            elif key == "market_models":
+                _safe_extract(tmp, market_models_dir())
             else:
                 _safe_extract(tmp, logs_dir())
             out[key] = f"{asset['size'] / 1e6:.1f} MB in {time.monotonic() - t0:.1f}s ({asset['updated_at']})"
@@ -324,12 +366,63 @@ def _push_impl(what=("db", "logs"), create_release: bool = False) -> dict:
                 note = ""
             elif key == "models":
                 note = f" active: {', '.join(_models_tar(tmp))}"
+            elif key == "market_models":
+                note = f" served: {', '.join(_market_models_tar(tmp)) or 'none (legacy serves every market)'}"
             else:
                 _logs_tar(tmp)
                 note = ""
             _upload(release, ASSETS[key], tmp)
             out[key] = f"{tmp.stat().st_size / 1e6:.1f} MB in {time.monotonic() - t0:.1f}s{note}"
+            if key == "db" and backup_keep_days() > 0:
+                out["backup"] = _daily_backup(release, tmp)
     return out
+
+
+def backup_keep_days() -> int:
+    return int(os.environ.get("NBA_EDGE_BACKUP_KEEP_DAYS", "14"))
+
+
+def _daily_backup(release: dict, db_gz: Path) -> str:
+    """Keep one dated copy of the database per UTC day; delete copies older than the retention window."""
+    today = datetime.now(UTC).date()
+    name = f"{BACKUP_PREFIX}{today:%Y-%m-%d}.db.gz"
+    assets = _assets(release)
+    note = "exists"
+    if not any(a["name"] == name and a.get("state", "uploaded") == "uploaded" for a in assets):
+        _upload(release, name, db_gz)
+        note = "created"
+    cutoff = today - timedelta(days=backup_keep_days())
+    pruned = 0
+    for a in assets:
+        stem = a["name"][len(BACKUP_PREFIX):len(BACKUP_PREFIX) + 10]
+        if not a["name"].startswith(BACKUP_PREFIX):
+            continue
+        try:
+            day = datetime.strptime(stem, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if day < cutoff:
+            _check(requests.delete(f"{API}/repos/{_repo()}/releases/assets/{a['id']}", headers=_headers(),
+                                   timeout=30), f"delete old backup {a['name']}")
+            pruned += 1
+    return f"{name} {note}" + (f", {pruned} old backup(s) removed" if pruned else "")
+
+
+def _restore_backup_impl(day: str) -> dict:
+    """Make backup-<day> the current database (the replaced copy remains in that day's backup, if any)."""
+    release = get_release()
+    if release is None:
+        raise StorageError(f"release '{_tag()}' not found in {_repo()}")
+    name = f"{BACKUP_PREFIX}{day}.db.gz"
+    asset = next((a for a in _assets(release) if a["name"] == name), None)
+    if asset is None:
+        raise StorageError(f"no backup named {name}")
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / name
+        _download(asset, tmp)
+        _restore_db(tmp, Path(td) / "check.db")  # integrity check before it becomes current
+        _upload(release, ASSETS["db"], tmp)
+    return {"restored": name}
 
 
 def _status_impl() -> dict:
@@ -339,6 +432,45 @@ def _status_impl() -> dict:
     return {"repo": _repo(), "tag": _tag(), "release": release["html_url"],
             "assets": {a["name"]: {"MB": round(a["size"] / 1e6, 1), "updated_at": a["updated_at"]}
                        for a in _assets(release)}}
+
+
+def _read_json_impl(name: str):
+    release = get_release()
+    if release is None:
+        return None
+    asset = _find(_assets(release), name)
+    if asset is None:
+        return None
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / name
+        _download(asset, tmp)
+        return json.loads(tmp.read_text(encoding="utf-8"))
+
+
+def _write_json_impl(name: str, obj, token: str | None) -> None:
+    if token:
+        _TOKEN_OVERRIDE.append(token)
+    try:
+        release = get_release()
+        if release is None:
+            raise StorageError(f"release '{_tag()}' not found in {_repo()}")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td) / name
+            tmp.write_text(json.dumps(obj, indent=1, default=str), encoding="utf-8")
+            _upload(release, name, tmp)
+    finally:
+        if token:
+            _TOKEN_OVERRIDE.pop()
+
+
+def read_json(name: str):
+    """A small JSON file kept as a release asset (None when it does not exist yet)."""
+    return _wrap(_read_json_impl, name)
+
+
+def write_json(name: str, obj, token: str | None = None) -> None:
+    """Replace a small JSON release asset. ``token`` (e.g. the app's write token) overrides the default token."""
+    _wrap(_write_json_impl, name, obj, token)
 
 
 def _wrap(fn, *a, **k):
@@ -363,18 +495,24 @@ def status() -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m nba_edge.cloud.storage")
-    ap.add_argument("action", choices=("status", "pull", "push"))
-    ap.add_argument("bundles", nargs="*", help=f"any of: {' '.join(ASSETS)}")
+    ap.add_argument("action", choices=("status", "pull", "push", "restore-backup"))
+    ap.add_argument("bundles", nargs="*", help=f"any of: {' '.join(ASSETS)}; restore-backup: YYYY-MM-DD")
     ap.add_argument("--create-release", action="store_true", help="push: create the release if missing")
     a = ap.parse_args(argv)
     unknown = [b for b in a.bundles if b not in ASSETS]
+    if a.action == "restore-backup":
+        if len(a.bundles) != 1:
+            ap.error("restore-backup takes one date, e.g. restore-backup 2026-11-19")
+        unknown = []
     if unknown:
         ap.error(f"unknown bundle(s) {unknown}; choose from {list(ASSETS)}")
     try:
         if a.action == "status":
             res = status()
+        elif a.action == "restore-backup":
+            res = _wrap(_restore_backup_impl, a.bundles[0])
         elif a.action == "pull":
-            res = pull(tuple(a.bundles) or ("db", "models", "logs"))
+            res = pull(tuple(a.bundles) or ("db", "models", "market_models", "logs"))
         else:
             res = push(tuple(a.bundles) or ("db", "logs"), create_release=a.create_release)
     except StorageError as exc:

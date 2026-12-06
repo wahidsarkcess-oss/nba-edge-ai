@@ -10,6 +10,11 @@ from nba_edge.db import init_db
 
 st.set_page_config(page_title="NBA EDGE AI", page_icon=":material/sports_basketball:", layout="wide")
 
+# Public deployment: nothing below runs until the password (secret NBA_EDGE_APP_PASSWORD) is entered
+from nba_edge.ui.password_gate import require_password
+
+require_password()
+
 # Streamlit Community Cloud: load the database/models the scheduled pipeline stores on the data-store release
 from nba_edge.cloud import app_sync
 
@@ -27,6 +32,12 @@ def P(path, title, icon, help, **kw):
 page = st.navigation(
     {
         "Today": [
+            P("app_pages/accumulator.py", "Accumulator Builder", ":material/playlist_add_check:",
+              "Combine selections from any sport over the next 1-5 days: combined probability, fair price, combined "
+              "bookmaker price and a history check."),
+            P("app_pages/today.py", "Today (all sports)", ":material/today:",
+              "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
+              "the soccer goals Top 10."),
             P("app_pages/dashboard.py", "Overview", ":material/space_dashboard:",
               "League standings, team form and season trends from your imported games, plus model status.",
               default=True),
@@ -38,11 +49,20 @@ page = st.navigation(
             P("app_pages/performance_ledger.py", "Performance Ledger", ":material/receipt_long:",
               "Records, units, ROI and closing-line value per market, daily / weekly / monthly / all-time, from "
               "one ledger of settled selections at decision-time prices."),
+            P("app_pages/leagues.py", "More Leagues", ":material/sports:",
+              "College basketball, NHL, NFL and soccer: daily predictions from the team-rating models, saved with "
+              "the market price (tracking mode)."),
+            P("app_pages/goals_screener.py", "Goals Screener", ":material/sports_soccer:",
+              "Soccer goals markets (Over 1.5 / 2.5, Under 3.5, BTTS, first-half Over 0.5) for every fixture in "
+              "28 competitions: screening indicators, estimates and track record."),
             P("app_pages/ensemble_predictions.py", "Predictions", ":material/online_prediction:",
               "Win probabilities, projected scores with intervals and lineup information for any matchup, plus the "
               "out-of-sample record."),
         ],
         "Analytics": [
+            P("app_pages/track_record.py", "Track Record (all)", ":material/fact_check:",
+              "One record for everything: NBA, every other league, the soccer goals screener and the market check, "
+              "with calibration and a weekly trend."),
             P("app_pages/statistical_intelligence.py", "Statistical Intelligence", ":material/query_stats:",
               "Data-quality audit, league history, Elo ratings and pre-game feature relationships."),
             P("app_pages/players.py", "Player Intelligence", ":material/person_search:",
@@ -56,6 +76,9 @@ page = st.navigation(
             P("app_pages/market_evidence.py", "Market Evidence", ":material/verified:",
               "Evidence lifecycle, eligibility, progress to 200 comparisons and model-vs-bookmaker scoring on "
               "identical games. Read-only; not betting advice."),
+            P("app_pages/roi_clv.py", "ROI & CLV", ":material/savings:",
+              "Closing-line value of saved predictions and a simulated moneyline record (flat or fractional Kelly "
+              "stakes): profit, ROI, drawdown and bankroll curve. Simulation only."),
             P("app_pages/markets_dashboard.py", "Market Dashboard", ":material/storefront:",
               "Read-only odds: provider status, freshness, refresh / CSV import and today's fixtures with odds."),
             P("app_pages/odds_explorer.py", "Odds Explorer", ":material/table_chart:",
@@ -66,6 +89,9 @@ page = st.navigation(
               "Time-aligned odds availability, model-market disagreements and today's games with prices."),
             P("app_pages/ev_explorer.py", "Expected Value Explorer", ":material/calculate:",
               "Expected value arithmetic for one saved prediction, bookmaker and timestamp. Illustrative only."),
+            P("app_pages/totals_spreads.py", "Totals & Spreads", ":material/stacked_line_chart:",
+              "Saved predictions against game totals (over/under) and point spreads: model projection, probability, "
+              "no-vig and EV per bookmaker. Informational only."),
             P("app_pages/market_movement.py", "Market Movement", ":material/show_chart:",
               "Per-bookmaker price movement: earliest captured, decision-time, latest pregame and closing prices."),
             P("app_pages/market_backtesting.py", "Market Backtesting", ":material/history_edu:",
@@ -99,5 +125,13 @@ with st.sidebar:
     st.caption("All statistics come from data you import. Model probabilities are estimates evaluated on held-out "
                "seasons, not guarantees.")
 
+from nba_edge.ui import cards, fresh, spotlight, theme
+
+# Streamlit Cloud pulls new commits without restarting the Python process, so modules that were already
+# imported keep their old code. Reload the presentation modules whenever their file changed on disk.
+theme = fresh.reloaded(theme)
+fresh.reloaded(spotlight)
+fresh.reloaded(cards)
+theme.apply(page)
 st.title(page.title, icon=page.icon)
 page.run()

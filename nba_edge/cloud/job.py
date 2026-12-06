@@ -3,6 +3,11 @@
     python -m nba_edge.cloud.job run       daily pipeline (prepare -> predict -> assess -> results/settle)
     python -m nba_edge.cloud.job cycle     monitor + postgame + status (all self-gating; run every 30-120 min)
     python -m nba_edge.cloud.job report    daily report
+    python -m nba_edge.cloud.job auto      what is due now: the daily run and the daily report once per US Eastern
+                                           day (after NBA_EDGE_DAILY_RUN_AFTER_ET, default 10:00, and
+                                           NBA_EDGE_REPORT_AFTER_ET, default 08:00), then the cycle jobs.
+                                           Scheduled runs use it, so a dropped or delayed GitHub schedule never
+                                           skips the daily run: the first run that does start catches up.
 
 The jobs themselves are unchanged (``nba_edge.scheduler_job``, same logs and exit codes). The workflow's
 concurrency group guarantees one job at a time, and the database lock still refuses overlaps.
@@ -15,19 +20,70 @@ Exit code: 0 when every job ended 0 (success/skipped), 4 (partial) or 6 (refused
 
 from __future__ import annotations
 
+import os
 import sys
+from datetime import UTC, datetime, time
+from zoneinfo import ZoneInfo
 
-from nba_edge.cloud import storage
+from nba_edge.cloud import notify, storage
 
-GROUPS = {"run": ("run",), "cycle": ("monitor", "postgame", "status"), "report": ("report",),
+ET = ZoneInfo("America/New_York")
+GROUPS = {"auto": (), "run": ("run",), "cycle": ("monitor", "postgame", "status"), "report": ("report",),
           "prepare": ("prepare",), "predict": ("predict",), "monitor": ("monitor",), "postgame": ("postgame",),
           "status": ("status",)}
-NEEDS_MODELS = {"run", "predict"}
+NEEDS_MODELS = {"run", "predict", "auto"}
 OK_CODES = {0, 4, 6}
 
 
 def _annotate(level: str, msg: str) -> None:
     print(f"::{level}::{msg}", flush=True)  # GitHub Actions annotation; plain text elsewhere
+
+
+def _clock(name: str, default: str) -> time:
+    raw = os.environ.get(name, "").strip() or default
+    try:
+        hh, mm = (int(x) for x in raw.split(":"))
+        return time(hh, mm)
+    except ValueError:
+        hh, mm = (int(x) for x in default.split(":"))
+        return time(hh, mm)
+
+
+def report_key(day) -> str:
+    return f"job:report:{day:%Y-%m-%d}"
+
+
+def due_jobs(db_path=None, now=None) -> tuple[str, ...]:
+    """Jobs for an ``auto`` run: the once-a-day jobs that have not happened yet today (US Eastern), then the
+    self-gating cycle jobs. A daily run counts as done only when it succeeded (fully or partly)."""
+    from nba_edge.db import init_db, read_sql
+    init_db(db_path)
+    now = now or datetime.now(UTC)
+    now_et = now.astimezone(ET)
+    today = now_et.date()
+    jobs: list[str] = []
+    if now_et.time() >= _clock("NBA_EDGE_DAILY_RUN_AFTER_ET", "10:00"):
+        runs = read_sql("SELECT started_at_utc FROM pipeline_runs WHERE job='run' AND status IN ('success','partial')",
+                        path=db_path)
+        done = any(datetime.fromisoformat(str(t).replace("Z", "+00:00")).astimezone(ET).date() == today
+                   for t in runs["started_at_utc"])
+        if not done:
+            jobs.append("run")
+    if now_et.time() >= _clock("NBA_EDGE_REPORT_AFTER_ET", "08:00"):
+        sent = read_sql("SELECT 1 FROM notification_log WHERE key = ?", (report_key(today),), path=db_path)
+        if sent.empty:
+            jobs.append("report")
+    # the daily run already includes the postgame stage
+    jobs += ["monitor"] + ([] if "run" in jobs else ["postgame"]) + ["status"]
+    return tuple(jobs)
+
+
+def _mark_report(db_path=None, now=None) -> None:
+    from nba_edge.db import get_connection
+    day = (now or datetime.now(UTC)).astimezone(ET).date()
+    with get_connection(db_path) as conn:
+        conn.execute("INSERT OR IGNORE INTO notification_log(key, sent_at_utc) VALUES (?, ?)",
+                     (report_key(day), datetime.now(UTC).isoformat(timespec="seconds")))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -38,10 +94,16 @@ def main(argv: list[str] | None = None) -> int:
     jobs = GROUPS[argv[0]]
     required = ("db", "models") if NEEDS_MODELS & set(jobs) else ("db",)
     try:
-        print("pull:", storage.pull(("db", "models", "logs"), required=required), flush=True)
+        print("pull:", storage.pull(("db", "models", "market_models", "logs"), required=required), flush=True)
     except storage.StorageError as exc:
         _annotate("error", f"state download failed - nothing was run: {exc}")
+        notify.send(*notify.failure_message(argv[0], {}, f"State download failed - nothing was run: {exc}"),
+                    priority="high", tags="warning")
         return 1
+    started = datetime.now(UTC).isoformat(timespec="seconds")
+    if argv[0] == "auto":
+        jobs = due_jobs()
+        print("auto: due jobs ->", ", ".join(jobs), flush=True)
 
     from nba_edge import scheduler_job
     codes = {}
@@ -57,13 +119,96 @@ def main(argv: list[str] | None = None) -> int:
             _annotate("notice", f"{job}: refused - another job held the database lock")
         elif codes[job] not in OK_CODES:
             _annotate("error", f"{job}: failed with exit code {codes[job]}")
+        if job == "report" and codes[job] == 0:
+            _mark_report()
+
+    if argv[0] in ("auto", "cycle", "run"):
+        _leagues_cycle()
 
     try:
         print("push:", storage.push(("db", "logs")), flush=True)
     except storage.StorageError as exc:
         _annotate("error", f"state upload failed - this run's data is lost: {exc}")
+        notify.send(*notify.failure_message(argv[0], codes, f"State upload failed - this run's data is lost: {exc}"),
+                    priority="high", tags="warning")
         return 1
-    return 0 if all(c in OK_CODES for c in codes.values()) else 1
+    ok = all(c in OK_CODES for c in codes.values())
+    _notify(argv[0], jobs, codes, ok, started)
+    return 0 if ok else 1
+
+
+def _leagues_cycle() -> None:
+    """Other leagues (NBA_EDGE_LEAGUES; the workflow default is all): refresh, settle, predict. A failure here is reported as a
+    warning and never fails the NBA pipeline."""
+    from nba_edge.leagues import daily
+    failures = {}
+    for league in daily.enabled_leagues():
+        try:
+            print(f"league {league}:", daily.cycle(league), flush=True)
+        except Exception as exc:  # noqa: BLE001 - isolate other leagues from the NBA pipeline
+            _annotate("warning", f"league {league}: {type(exc).__name__}: {exc}")
+            failures[league] = f"{type(exc).__name__}: {exc}"
+    try:   # data health: overdue games or failed refreshes -> one phone alert per league per day
+        from nba_edge.leagues import health
+        msg = health.alert_message(daily.enabled_leagues(), failures)
+        if msg and notify.send(msg[0], msg[1], priority="high", tags="warning"):
+            health.mark_sent(msg[2])
+    except Exception as exc:  # noqa: BLE001 - monitoring never breaks the pipeline
+        _annotate("warning", f"league health check: {type(exc).__name__}: {exc}")
+
+
+def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> None:
+    if not notify.configured():
+        return
+    try:
+        if not ok:
+            notify.send(*notify.failure_message(group, codes), priority="high", tags="warning")
+        if "run" in jobs or "predict" in jobs:
+            msg = notify.predictions_message(started)
+            if msg:
+                notify.send(*msg)
+        if "monitor" in jobs:
+            msg = notify.pregame_message(started)
+            if msg:
+                notify.send(*msg, tags="hourglass")
+            from nba_edge.cloud import line_alerts
+            msg = line_alerts.line_move_message()
+            if msg and notify.send(*msg[:2], tags="chart_with_upwards_trend"):
+                line_alerts.mark_sent(msg[2])
+                storage.push(("db",))  # keep the sent-alert record so the next cycle does not repeat it
+        try:   # saved accumulators that have settled since the last run -> one message each
+            from nba_edge import accumulator
+            from nba_edge.leagues import health
+            sent = [key for title, body, key in accumulator.settled_messages()
+                    if notify.send(title, body, tags="receipt")]
+            if sent:
+                health.mark_sent(sent)
+                storage.push(("db",))   # keep the sent record so the next run does not repeat it
+        except Exception as exc:  # noqa: BLE001 - never break the pipeline over a notification
+            print(f"accumulator results: {type(exc).__name__}: {exc}", flush=True)
+        if "run" in jobs:   # once a day: other leagues' picks for today
+            from nba_edge.leagues import LEAGUES, daily, goals, messages
+            enabled = daily.enabled_leagues()
+            for league in enabled:
+                if LEAGUES[league].get("three_way"):
+                    continue   # soccer: one goals-screener message below instead of one per competition
+                msg = messages.picks_message(league)
+                if msg:
+                    notify.send(*msg, tags="mortar_board")
+            if any(LEAGUES[lg].get("three_way") for lg in enabled):
+                msg = goals.goals_message()
+                if msg:
+                    notify.send(*msg, tags="soccer")
+        if "report" in jobs:
+            msg = notify.results_message()
+            if msg:
+                notify.send(*msg, tags="bar_chart")
+            if datetime.now(notify.ET).weekday() == 0:  # Monday: last week's summary
+                msg = notify.weekly_message()
+                if msg:
+                    notify.send(*msg, tags="calendar")
+    except Exception as exc:  # notifications never fail the job
+        print(f"notification failed: {type(exc).__name__}: {exc}", flush=True)
 
 
 if __name__ == "__main__":

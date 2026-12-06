@@ -8,9 +8,13 @@ GitHub Actions (scheduled)          GitHub release "data-store" (private)       
 ```
 
 * **Collection** - `.github/workflows/pipeline.yml` runs the existing scheduler jobs (`nba_edge.scheduler_job`)
-  on a timetable: daily run 16:40 UTC, report 13:05 UTC, and a self-gating *cycle* (pregame/closing odds,
-  postgame results/settlement, health check) every 30 min during game hours and every 2 h otherwise.
-  Schedules fire only from the default branch. About 38 jobs/day; check usage under
+  every 30 min from 15:07 UTC through game hours and every 2 h otherwise. Each scheduled run is `auto`: it
+  does whatever is due - the daily run once per US Eastern day (first run after 10:00 ET,
+  `NBA_EDGE_DAILY_RUN_AFTER_ET`), the daily report once per day (after 08:00 ET, `NBA_EDGE_REPORT_AFTER_ET`),
+  and the self-gating *cycle* (pregame re-check, pregame/closing odds, postgame results/settlement, health
+  check) every time. GitHub delays or drops scheduled runs under load (in Nov 2026 it started roughly a quarter
+  of them, often hours late), so nothing depends on one particular slot firing: the first run that starts
+  catches up. For dependable timing, add the free external clock in `docs/EXTERNAL_SCHEDULER.md`. Schedules fire only from the default branch. About 37 slots/day; check usage under
   *Settings → Billing → Usage* in the first week (private repositories get 2,000 free minutes/month).
 * **Data source** - stats.nba.com does not answer GitHub-hosted runners (verified: every request times out),
   so the cloud sets `NBA_EDGE_DATA_SOURCE=cdn`: schedule, results and player box scores come from cdn.nba.com
@@ -59,6 +63,92 @@ GitHub Actions (scheduled)          GitHub release "data-store" (private)       
 
 * Status of the stored files: `python -m nba_edge.cloud.storage status`
 * New model trained on the PC: pull first, train, then `python -m nba_edge.cloud.storage push models`
+* Market champions (engine v2, e.g. the totals-only champion): after `markets promote --market ...` or
+  `markets rollback --market ...` on the PC, publish the market registry with
+  `python -m nba_edge.cloud.storage push market_models` (asset `market_models.tar.gz`). Scheduled jobs and the
+  app pull it but never push it. It holds only the per-market pointers and the served market models; the
+  moneyline/spread legacy champion stays in `models.tar.gz` and is not touched. The push refuses a registry
+  whose served version has no model file. Without the asset every market falls back to the legacy model.
+* **Totals rollback (cloud):** on the PC, `python -m nba_edge.cloud.storage pull market_models`, then
+  `python -m nba_edge.ml.cli markets rollback --market total`, then `python -m nba_edge.cloud.storage push
+  market_models`. The next job and the app serve totals from the legacy model again; recorded m001 rows stay
+  (immutable) and remain labelled with their version.
 * Run a job now: *Actions → Data pipeline → Run workflow* (choose the job).
 * Failed or partial runs are marked in the Actions list; details are in the run log and in
   *Data Collection Monitor* / *Market Evidence → Evidence health* in the app.
+
+## Backups
+
+Every database upload also keeps one dated copy per UTC day on the release (`backup-YYYY-MM-DD.db.gz`,
+last 14 days; `NBA_EDGE_BACKUP_KEEP_DAYS`). To roll back:
+`python -m nba_edge.cloud.storage restore-backup 2026-11-19` (needs a token with write access).
+
+## Phone notifications (ntfy)
+
+Uses the ntfy protocol; the workflow sends to the NTF-AI app server (`NBA_EDGE_NTFY_SERVER: https://ntf-ai.app`,
+change it to `https://ntfy.sh` for the plain ntfy app). Store the topic name as the repository secret
+`NBA_EDGE_NTFY_TOPIC` (Settings → Secrets and variables → Actions). Messages carry the `agent` tag. The pipeline then sends
+tonight's predictions after the daily run, yesterday's record after the daily report, and an urgent alert when a
+job fails. Anyone who knows the topic name can read the messages - keep it random.
+
+Each prediction shows its moneyline edge when odds exist: model probability minus the median no-vig market
+probability (latest pre-tipoff price per bookmaker), with the best price and EV. To receive only value picks, add
+the repository **variable** `NBA_EDGE_NTFY_MIN_EDGE_PP` (Settings → Secrets and variables → Actions → Variables; a secret with that name also works),
+e.g. `3` for picks at least 3 percentage points above the market. Unset sends every prediction. The results message
+also carries the running flat-stake moneyline record and closing-line value (see Markets → ROI & CLV).
+
+On Mondays the report also sends a weekly summary of the previous Monday-Sunday: straight-up record, simulated
+moneyline record and ROI (flat stakes), closing-line value, totals lean record, best call and worst miss.
+
+**College basketball (and other leagues).** `nba_edge/leagues/` runs a separate, league-agnostic engine on
+ESPN's public scoreboard: every pipeline run refreshes yesterday-to-tomorrow (results, fixtures, DraftKings odds),
+settles finished games and predicts each game tipping off within 36 hours once (`league_predictions`, saved with
+the price at that moment). The model is a ridge-fitted offense/defense team rating with home court; tuned on
+2025-26 and tested on 2026-27 games (79% of winners, 67% when both teams have 5+ games; 60-80% confidence ran
+6-8 points high). The first run backfills the previous and current season (~300 ESPN requests, a few minutes).
+After the daily run a phone message lists today's games (the 12 most confident with prices), and the results
+message adds the college record. Picks are in **tracking mode**: no edge is claimed until the live record against
+DraftKings shows one. Leagues: repository variable `NBA_EDGE_LEAGUES` (default `ncaab`; `none` turns it off).
+Backtests: `python -m nba_edge.leagues.cli backtest ncaab --seasons 2026`.
+
+**NHL.** Same daily cycle with a hockey model (`nba_edge/leagues/hockey.py`): shots-on-goal team ratings, goalie
+save percentage shrunk toward the league (2,000 prior shots), the probable starting goalie from ESPN's scoreboard
+(else the team's usual starter), expected goals scaled to league scoring (adds empty-net goals back) and a Poisson
+win model with regulation ties split for overtime. A goals-only rating was near a coin flip (log loss 0.686); v2
+was tuned on 2025-26 (0.683) and tested on 2026-27: log loss 0.668, 60.4% of winners (419 games). Game
+summaries (shots, goalies) for finished games are fetched up to 400 per run, so the first-time backfill of ~3,200
+games spreads over the first few runs. `NBA_EDGE_LEAGUES` defaults to `ncaab,nhl`.
+
+**Spread and total picks.** Each game in the predictions message also lists the model's spread and total
+side (from the stored score interval vs the bookmaker line with the largest edge), and the results message adds
+their record ("Spread 3-8 · Totals 6-5"). In the first live weeks these picks were overconfident (spreads 47-55,
+totals 29-34 at about 57% stated confidence), so by default they are *tracked*: listed without 🔥 and never
+counted by `NBA_EDGE_NTFY_MIN_EDGE_PP`. Set `NBA_EDGE_NTFY_SPREAD_TOTAL` to `value` to rate them like moneyline
+picks or `off` to hide them.
+
+**Line-move alerts.** After each cycle job, games starting within 12 hours are checked: when the median no-vig
+moneyline probability of the model's pick has moved at least 4 percentage points since the prediction (same
+bookmakers, like for like), an alert says which way (📈 toward the pick, 📉 against it), the price change and the
+edge left. One alert per game and direction. Change the threshold with the repository variable or secret
+`NBA_EDGE_NTFY_LINE_MOVE_PP` (`0` turns the alerts off). Odds refresh on the monitor cadence, so a move shows up
+at the next cycle after the odds are captured.
+
+**Pregame re-check.** Predictions are saved up to days ahead and never change. Within 90 minutes of tipoff, the
+cycle job refreshes the ESPN injury report and predicts each game again with the same model version (stored in
+`pregame_updates`; the original prediction stays the scored record for the record, ROI, CLV and market evidence).
+When the win probability of the original pick moves at least 3 points, or the pick flips, a ⚠️/🔄 alert lists the
+change, who is newly out or back, and the new margin and total. Settings (repository variable or secret):
+`NBA_EDGE_NTFY_PREGAME_PP` (alert threshold, `0` = no alerts) and `NBA_EDGE_PREGAME_MINUTES` (window, default 90).
+
+## Totals & Spreads page
+
+Markets → Totals & Spreads compares saved predictions with game totals (ESPN / DraftKings) and point spreads
+(both odds feeds): model probability from the stored score interval, no-vig, EV and settled grading.
+
+## Soccer goals screener
+
+`NBA_EDGE_LEAGUES` defaults to `all`: college basketball, NHL, NFL and 28 soccer competitions (domestic leagues and,
+screened separately, UEFA cups and the Nations League). Soccer competitions refresh every 6 hours; the first run
+loads two seasons each (one ESPN request per month) and half-time scores are collected for first-half markets.
+The **Goals Screener** page and one daily phone message cover Over 1.5 / 2.5, Under 3.5, BTTS and first-half
+Over 0.5 (see `nba_edge/leagues/goals.py` for the method and its validation).

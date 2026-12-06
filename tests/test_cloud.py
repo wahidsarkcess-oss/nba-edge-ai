@@ -231,6 +231,7 @@ def fake_github(monkeypatch, tmp_path):
     monkeypatch.setenv("NBA_EDGE_STORAGE_TOKEN", "test-token")
     monkeypatch.setenv("NBA_EDGE_MODELS_DIR", str(tmp_path / "models"))
     monkeypatch.setenv("NBA_EDGE_LOGS_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("NBA_EDGE_BACKUP_KEEP_DAYS", "0")  # daily backups tested separately
     return gh
 
 
@@ -253,13 +254,14 @@ def test_storage_round_trip_and_replace(db_path, fake_github, tmp_path, monkeypa
     with pytest.raises(storage.StorageError, match="create-release"):
         storage.push(("db",))
     storage.push(("db", "models", "logs"), create_release=True)
-    assert sorted(a["name"] for a in fake_github.assets.values()) == sorted(storage.ASSETS.values())
+    pushed = sorted(storage.ASSETS[k] for k in ("db", "models", "logs"))
+    assert sorted(a["name"] for a in fake_github.assets.values()) == pushed
 
     # a second push replaces the asset (no leftovers, still one file per bundle)
     with sqlite3.connect(db_path) as con:
         con.execute("UPDATE schema_meta SET value='second' WHERE key='marker'")
     storage.push(("db",))
-    assert sorted(a["name"] for a in fake_github.assets.values()) == sorted(storage.ASSETS.values())
+    assert sorted(a["name"] for a in fake_github.assets.values()) == pushed
 
     # pull into a fresh machine
     new_db = tmp_path / "fresh" / "nba_edge.db"
@@ -275,6 +277,86 @@ def test_storage_round_trip_and_replace(db_path, fake_github, tmp_path, monkeypa
     assert (tmp_path / "fresh_logs" / "scheduler" / "2026-11-19.log").exists()
     # unchanged assets are not downloaded again
     assert set(storage.pull(only_if_changed=True).values()) == {"unchanged"}
+
+
+def _make_market_models(root, champions=None, served_bundle=True):
+    v_old, v_new = "m000_old", "m001_new"
+    for v in (v_old, v_new):
+        (root / v).mkdir(parents=True)
+        (root / v / "metadata.json").write_text(json.dumps({"version": v}))
+        (root / v / "validation_predictions.csv").write_text("game_id,pred\n1,2\n")
+        if v != v_new or served_bundle:
+            (root / v / "bundle.joblib").write_bytes(b"m" * 100)
+    reg = {"champion": None, "versions": [v_old, v_new], "history": [],
+           "market_champions": {"total": v_new} if champions is None else champions}
+    (root / "registry.json").write_text(json.dumps(reg))
+    return reg
+
+
+def test_market_models_round_trip_preserves_registry_and_legacy_models(db_path, fake_github, tmp_path, monkeypatch):
+    """The market registry travels as its own bundle: per-market pointers arrive intact, only served versions
+    carry their model file, and the legacy models bundle (moneyline/spread champion) is never touched."""
+    mm = tmp_path / "market_models"
+    monkeypatch.setenv("NBA_EDGE_MARKET_MODELS_DIR", str(mm))
+    _make_models(tmp_path / "models")
+    reg = _make_market_models(mm)
+    res = storage.push(("db", "models"), create_release=True)
+    legacy_before = next(a for a in fake_github.assets.values() if a["name"] == storage.ASSETS["models"])
+    legacy_bytes = bytes(legacy_before["data"]) if "data" in legacy_before else None
+    res = storage.push(("market_models",))
+    assert "served: m001_new" in res["market_models"]
+    names = sorted(a["name"] for a in fake_github.assets.values())
+    assert storage.ASSETS["market_models"] in names and storage.ASSETS["models"] in names
+    legacy_after = next(a for a in fake_github.assets.values() if a["name"] == storage.ASSETS["models"])
+    assert legacy_after["id"] == legacy_before["id"]          # legacy bundle not re-uploaded
+    if legacy_bytes is not None:
+        assert bytes(legacy_after["data"]) == legacy_bytes
+
+    # a fresh machine (scheduled job / app) pulls it
+    monkeypatch.setenv("NBA_EDGE_DB_PATH", str(tmp_path / "fresh" / "nba_edge.db"))
+    monkeypatch.setenv("NBA_EDGE_MODELS_DIR", str(tmp_path / "fresh_models"))
+    monkeypatch.setenv("NBA_EDGE_MARKET_MODELS_DIR", str(tmp_path / "fresh_mm"))
+    storage.pull(("db", "models", "market_models"))
+    f = tmp_path / "fresh_mm"
+    assert json.loads((f / "registry.json").read_text()) == reg
+    assert (f / "m001_new" / "bundle.joblib").exists() and (f / "m001_new" / "metadata.json").exists()
+    assert not (f / "m000_old" / "bundle.joblib").exists() and (f / "m000_old" / "metadata.json").exists()
+    from nba_edge.ml import promotion
+    assert {m: promotion.market_champion(m) for m in promotion.MARKETS} == \
+        {"moneyline": None, "spread": None, "total": "m001_new"}
+    # the legacy deployment still comes from the legacy bundle
+    assert json.loads((tmp_path / "fresh_models" / "registry.json").read_text())["active_production"] == "v003_c"
+
+
+def test_market_models_push_refuses_registry_without_served_model(db_path, fake_github, tmp_path, monkeypatch):
+    mm = tmp_path / "market_models"
+    monkeypatch.setenv("NBA_EDGE_MARKET_MODELS_DIR", str(mm))
+    _make_market_models(mm, served_bundle=False)
+    fake_github.release = {"id": 99, "html_url": "x"}
+    with pytest.raises(storage.StorageError, match="bundle.joblib is missing"):
+        storage.push(("market_models",))
+    assert not any(a["name"].startswith("market_models") for a in fake_github.assets.values())
+
+
+def test_missing_market_models_bundle_is_optional(db_path, fake_github, tmp_path, monkeypatch):
+    """Before the first market push (or if it is removed) jobs still run: every market falls back to legacy."""
+    storage.push(("db",), create_release=True)
+    monkeypatch.setenv("NBA_EDGE_MARKET_MODELS_DIR", str(tmp_path / "none"))
+    res = storage.pull(("db", "market_models"), required=("db",))
+    assert res["market_models"] == "missing"
+    from nba_edge.ml import promotion
+    assert all(promotion.market_champion(m) is None for m in promotion.MARKETS)
+
+
+def test_jobs_pull_market_models_but_never_push_them(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(storage, "pull", lambda what, required: seen.update(pull=what, required=required) or {})
+    monkeypatch.setattr(storage, "push", lambda what: seen.setdefault("push", []).append(what) or {})
+    from nba_edge import scheduler_job
+    monkeypatch.setattr(scheduler_job, "main", lambda argv: 0)
+    assert cloud_job.main(["run"]) == 0
+    assert "market_models" in seen["pull"] and "market_models" not in seen["required"]
+    assert all("market_models" not in w and "models" not in w for w in seen["push"])
 
 
 def test_pull_refuses_without_database(db_path, fake_github):
@@ -343,3 +425,66 @@ def test_token_without_repo_access_is_reported(db_path, fake_github):
     fake_github.token_can_see_repo = False
     with pytest.raises(storage.StorageError, match="token cannot see owner/repo"):
         storage.pull()
+
+
+def test_daily_backup_created_once_and_pruned(db_path, fake_github, monkeypatch):
+    monkeypatch.setenv("NBA_EDGE_BACKUP_KEEP_DAYS", "14")
+    storage.push(("db",), create_release=True)
+    storage.push(("db",))
+    names = sorted(a["name"] for a in fake_github.assets.values())
+    today = datetime.now(UTC).date()
+    assert names == [f"backup-{today:%Y-%m-%d}.db.gz", "nba_edge.db.gz"]
+    # an expired backup is removed on the next push
+    old = next(fake_github.ids)
+    fake_github.assets[old] = {"id": old, "name": "backup-2020-01-01.db.gz", "data": b"x", "size": 1,
+                               "updated_at": "2020-01-01T00:00:00Z"}
+    storage.push(("db",))
+    assert "backup-2020-01-01.db.gz" not in {a["name"] for a in fake_github.assets.values()}
+    # restore makes the backup the current database
+    assert storage._restore_backup_impl(f"{today:%Y-%m-%d}")["restored"].startswith("backup-")
+
+
+def test_notifications_after_run_and_on_failure(db_path, monkeypatch):
+    from nba_edge import scheduler_job
+    from nba_edge.cloud import notify
+    sent = []
+    monkeypatch.setenv("NBA_EDGE_NTFY_TOPIC", "test-topic")
+    monkeypatch.setattr(notify, "send", lambda title, msg, **k: sent.append((title, k.get("priority"))) or True)
+    monkeypatch.setattr(notify, "predictions_message", lambda since, db_path=None: ("2 prediction(s)", "x"))
+    monkeypatch.setattr(storage, "pull", lambda *a, **k: {})
+    monkeypatch.setattr(storage, "push", lambda *a, **k: {})
+    monkeypatch.setattr(scheduler_job, "main", lambda argv: 0)
+    assert cloud_job.main(["run"]) == 0 and sent == [("2 prediction(s)", None)]
+    sent.clear()
+    monkeypatch.setattr(scheduler_job, "main", lambda argv: 3)
+    assert cloud_job.main(["cycle"]) == 1 and sent == [("NBA EDGE: cycle job failed", "high")]
+    sent.clear()
+    monkeypatch.delenv("NBA_EDGE_NTFY_TOPIC")
+    assert cloud_job.main(["cycle"]) == 1 and sent == []
+
+
+def test_notification_messages_from_database(db_path):
+    import sqlite3
+    from nba_edge.cloud import notify
+    with sqlite3.connect(db_path) as con:
+        con.execute("INSERT INTO predictions(game_id, created_at, model_version, model_kind, game_date, tipoff_utc, "
+                    "home_team_id, away_team_id, home_team, away_team, home_win_prob, away_win_prob, pred_total) "
+                    "VALUES ('0022600001', '2026-11-19T16:41:00+00:00', 'v1', 'production', '2026-11-19', "
+                    "'2026-11-20T01:00:00Z', 1, 2, 'MEM', 'GSW', 0.62, 0.38, 231.0)")
+    title, body = notify.predictions_message("2026-11-19T16:40:00+00:00")
+    assert title == "NBA EDGE: 1 prediction(s) for 2026-11-19"
+    assert "Golden State Warriors @ Memphis Grizzlies" in body and "MEM 62%" in body and "8:00 PM ET" in body and "total 231" in body
+    assert notify.predictions_message("2026-11-19T17:00:00+00:00") is None
+
+
+def test_predictions_message_includes_predicted_score(db_path):
+    import sqlite3
+    from nba_edge.cloud import notify
+    with sqlite3.connect(db_path) as con:
+        con.execute("INSERT INTO predictions(game_id, created_at, model_version, model_kind, game_date, tipoff_utc, "
+                    "home_team_id, away_team_id, home_team, away_team, home_win_prob, away_win_prob, pred_total, "
+                    "pred_home_pts, pred_away_pts) VALUES ('0022600002', '2026-11-19T16:41:00+00:00', 'v1', "
+                    "'production', '2026-11-19', '2026-11-20T01:00:00Z', 1, 2, 'MEM', 'GSW', 0.62, 0.38, 231.0, "
+                    "118.4, 112.6)")
+    _, body = notify.predictions_message("2026-11-19T16:40:00+00:00")
+    assert "pred GSW 113-118 MEM" in body and "total 231" in body

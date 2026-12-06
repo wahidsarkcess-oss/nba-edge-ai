@@ -186,14 +186,24 @@ def _lineup_block(cfg, home_id, away_id, game_date, db_path, tg, statuses) -> di
         if cfg.lineup_features:
             raise ValueError("This model needs player data; import player game logs first.")
         return block
+    from nba_edge.players.availability import injury_freshness, unmatched_listed
     st = current_statuses(db_path, as_of=game_date) if statuses is None else statuses
+    fresh = injury_freshness(db_path)
+    # a fresh ESPN pull lists every injured player, so a player missing from it is not on the injury report
+    unlisted_ok = statuses is None and not fresh["stale"]
+    unmatched = unmatched_listed(db_path) if unlisted_ok else {}
     headline, sit, none = {}, {}, {}
     complete = True
     for side, tid in (("home", home_id), ("away", away_id)):
         lu = expected_lineup(int(tid), game_date, db_path, tg=tg, pg=pg)
-        v = lineup_values_from_statuses(lu, st, ("out",))
-        v_sit = lineup_values_from_statuses(lu, st, ("out", "doubtful", "questionable"))
-        v_none = lineup_values_from_statuses(lu, st, ())
+        v = lineup_values_from_statuses(lu, st, ("out",), unlisted_available=unlisted_ok)
+        v_sit = lineup_values_from_statuses(lu, st, ("out", "doubtful", "questionable"), unlisted_available=unlisted_ok)
+        v_none = lineup_values_from_statuses(lu, st, (), unlisted_available=unlisted_ok)
+        if unmatched.get(int(tid)):
+            # an unmatched name has no stored box score (e.g. a rookie or two-way player who has not played), so
+            # it carries no expected minutes; reported, but it does not make the lineup incomplete
+            block["notes"].append(f"ESPN lists player(s) with no stored games for team {tid} (no effect on the "
+                                  "lineup values): " + ", ".join(unmatched[int(tid)]) + ".")
         headline[side] = {k: v[k] for k in TEAM_COLS}
         sit[side] = {k: v_sit[k] for k in TEAM_COLS}
         none[side] = {k: v_none[k] for k in TEAM_COLS}
@@ -203,9 +213,8 @@ def _lineup_block(cfg, home_id, away_id, game_date, db_path, tg, statuses) -> di
                                 "uncertain_rotation_players": v["uncertain_rotation_players"],
                                 "out": players.loc[players["status"] == "out", "player_name"].tolist(),
                                 "season_of_data": lu["season_of_data"].iloc[0] if len(lu) else None}
-    from nba_edge.players.availability import injury_freshness
-    fresh = injury_freshness(db_path)
     block["injury_freshness"] = fresh
+    block["unlisted_treated_as_available"] = unlisted_ok
     if statuses is None and fresh["stale"]:
         complete = False
         block["notes"].append(fresh["message"])
@@ -213,9 +222,9 @@ def _lineup_block(cfg, home_id, away_id, game_date, db_path, tg, statuses) -> di
     if not cfg.lineup_features:
         block["notes"].append("The active model does not use lineup features; absences are not reflected.")
     if not complete:
-        block["notes"].append("Lineup information incomplete: some rotation players have no confirmed status "
-                              "(unknown / questionable / doubtful). The headline assumes only confirmed 'out' "
-                              "players miss the game.")
+        block["notes"].append("Lineup information incomplete: some rotation players are questionable / doubtful"
+                              + ("" if unlisted_ok else " or have no confirmed status (no fresh injury report)")
+                              + ". The headline assumes only confirmed 'out' players miss the game.")
     block["headline"] = headline
     block["scenarios"] = {"questionable_and_doubtful_sit": sit, "no_absences": none}
     return block

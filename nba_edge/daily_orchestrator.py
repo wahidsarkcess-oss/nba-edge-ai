@@ -250,18 +250,46 @@ def op_injuries(db_path=None) -> dict:
             "details": {"unmatched": r["unmatched"], "delisted": r["delisted"]}}
 
 
+def op_pregame(db_path=None, now=None) -> dict:
+    """Re-check saved predictions shortly before tipoff with a fresh injury report (see nba_edge.pregame)."""
+    from nba_edge.pregame import run_updates, window_minutes
+    r = run_updates(db_path, now)
+    if r["due"] == 0:
+        raise Skip(f"no saved prediction within {window_minutes()} min of tipoff awaiting a re-check")
+    return {"received": r["due"], "processed": r["updated"], "rejected": len(r["errors"]), "details": r}
+
+
 def op_odds(db_path=None, enforce_rate_limit: bool = True) -> dict:
+    """Refresh every automatic odds provider (NBA CDN: moneyline/spread; ESPN: also game totals).
+
+    Fails only when every provider failed; a single failing provider is reported in the details."""
     from nba_edge.markets.ingest import RateLimited, refresh_provider
-    try:
-        r = refresh_provider("nba_cdn", db_path, enforce_rate_limit=enforce_rate_limit)
-    except RateLimited as exc:
-        raise Skip(str(exc)) from exc
-    if r["status"] != "success":
-        raise RuntimeError(r["error"] or "odds refresh failed")
-    return {"received": r["events_received"], "processed": r["snapshots_inserted"],
-            "rejected": r["quotes_rejected"] + r["events_unmapped"],
-            "details": {k: r[k] for k in ("refresh_id", "events_mapped", "events_unmapped", "duplicates_skipped",
-                                          "quotes_inserted")}}
+    from nba_edge.markets.providers import AUTO_PROVIDERS
+    out = {"received": 0, "processed": 0, "rejected": 0, "details": {}}
+    errors, limited = {}, {}
+    for name in AUTO_PROVIDERS:
+        try:
+            r = refresh_provider(name, db_path, enforce_rate_limit=enforce_rate_limit)
+        except RateLimited as exc:
+            limited[name] = str(exc)
+            continue
+        if r["status"] != "success":
+            errors[name] = r["error"] or "odds refresh failed"
+            continue
+        out["received"] += r["events_received"]
+        out["processed"] += r["snapshots_inserted"]
+        out["rejected"] += r["quotes_rejected"] + r["events_unmapped"]
+        out["details"][name] = {k: r[k] for k in ("refresh_id", "events_mapped", "events_unmapped",
+                                                  "duplicates_skipped", "quotes_inserted")}
+    if limited and not out["details"] and not errors:
+        raise Skip("; ".join(limited.values()))
+    if errors and not out["details"]:
+        raise RuntimeError("; ".join(f"{k}: {v}" for k, v in errors.items()))
+    if errors:
+        out["details"]["failed"] = errors
+    if limited:
+        out["details"]["rate_limited"] = limited
+    return out
 
 
 def op_database(db_path=None) -> dict:
@@ -543,6 +571,7 @@ def run_daily(trigger="cli", db_path=None, now=None) -> dict:
 
 def monitor(trigger="cli", db_path=None, now=None, force: bool = False) -> dict:
     def steps(r):
+        r.op("pregame_update", "prediction", lambda: op_pregame(db_path, now))
         due, why = (True, "manual refresh") if force else monitor_due(db_path, now)
         if not due:
             r.op("odds", "odds", lambda: (_ for _ in ()).throw(Skip(why)))

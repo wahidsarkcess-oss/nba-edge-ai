@@ -1,0 +1,104 @@
+"""Phone messages for other leagues (sent through nba_edge.cloud.notify.send).
+
+Picks are in tracking mode: listed with model probability and the bookmaker price at prediction time, never
+flagged as value, until a live record against the market exists.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+
+from nba_edge.leagues import LEAGUES
+from nba_edge.leagues.daily import load_predictions
+
+ET = ZoneInfo("America/New_York")
+
+
+def _pick(r) -> tuple[str, float, float | None]:
+    from nba_edge.leagues.picks import pick_of
+    side, prob, label, price = pick_of(r)   # home / away, or home / draw / away for soccer
+    full = {"home": r.get("home_name"), "away": r.get("away_name")}.get(side) or label
+    return full, prob, price
+
+
+def _game(r) -> str:
+    """'Buffalo Bills @ Kansas City Chiefs' (full names; codes when a name is missing)."""
+    return f"{r.get('away_name') or r['away_abbr']} @ {r.get('home_name') or r['home_abbr']}"
+
+
+def _score(r, league: str) -> str:
+    """', pred BUF 24-27 KC' - predicted score, away first (soccer and hockey to one decimal)."""
+    a, h = r.get("pred_away_pts"), r.get("pred_home_pts")
+    if a is None or h is None or pd.isna(a) or pd.isna(h):
+        return ""
+    dec = 1 if LEAGUES[league].get("three_way") else LEAGUES[league].get("decimals", 0)
+    return f", pred {a:.{dec}f}-{h:.{dec}f}"
+
+
+def picks_message(league: str, db_path=None, now: datetime | None = None, top: int = 12) -> tuple[str, str] | None:
+    """Today's (US Eastern) upcoming predictions: count, then the most confident ``top`` with prices."""
+    now = now or datetime.now(UTC)
+    day = now.astimezone(ET).date()
+    p = load_predictions(league, db_path)
+    if p.empty:
+        return None
+    tip = pd.to_datetime(p["tipoff_utc"], utc=True, errors="coerce")
+    p = p[(tip > now) & (tip.dt.tz_convert(ET).dt.date == day)].copy()
+    if p.empty:
+        return None
+    from nba_edge.leagues.picks import add_pick
+    p["conf"] = add_pick(p)["pick_prob"]
+    with_odds = int(p["ml_home"].notna().sum())
+    lines = []
+    for r in p.sort_values("conf", ascending=False).head(top).to_dict(orient="records"):
+        team, prob, price = _pick(r)
+        t = pd.Timestamp(r["tipoff_utc"]).tz_convert(ET).strftime("%I:%M %p").lstrip("0")
+        lines.append(f"**{_game(r)}** {t} - {team} {prob:.0%}"
+                     + (f" @ {price:.2f}" if price else "")
+                     + _score(r, league))
+    more = len(p) - min(top, len(p))
+    body = "\n".join(lines) + (f"\n…and {more} more in the app." if more else "")
+    from nba_edge.leagues.totals import add_over_under
+    ou = add_over_under(p)
+    ou = ou[ou["ou_side"].notna()].sort_values("ou_prob", ascending=False)
+    if len(ou):
+        dec = LEAGUES[league].get("decimals", 0)
+        rows = [f"**{_game(r)}** {r['ou_side'].title()} {r['total_line']:g} "
+                f"({r['ou_prob']:.0%}) · model {r['pred_total']:.{dec}f}" for r in ou.head(top).to_dict(orient="records")]
+        body += "\n\n**🎯 Over / Under**\n" + "\n".join(rows) + (
+            f"\n…and {len(ou) - top} more in the app." if len(ou) > top else "")
+    body += ("\n\n_Tracking mode: the model's picks are recorded with the price at prediction time; no edge is "
+             "claimed until the live record shows one. Informational only._")
+    short = LEAGUES[league]["short"]
+    return f"{short}: {len(p)} game(s) today, {with_odds} with odds (tracking)", body
+
+
+def results_line(league: str, db_path=None, day: date | None = None) -> str | None:
+    """'NCAAB yesterday: 41-22 (65%) · season 410-190 (68%)' from settled predictions."""
+    day = day or (datetime.now(ET).date() - timedelta(days=1))
+    p = load_predictions(league, db_path)
+    p = p[p["settled_at"].notna() & p["correct"].notna()]
+    if p.empty:
+        return None
+    y = p[p["game_date"] == day.isoformat()]
+    short = LEAGUES[league]["short"]
+    parts = []
+    if len(y):
+        w = int(y["correct"].sum())
+        parts.append(f"yesterday {w}-{len(y) - w} ({w / len(y):.0%})")
+    w = int(p["correct"].sum())
+    parts.append(f"to date {w}-{len(p) - w} ({w / len(p):.0%})")
+    from nba_edge.leagues.performance import summary
+    perf = summary(league, db_path)
+    if perf["bets"]:
+        parts.append(f"flat {perf['profit']:+.1f}u (ROI {perf['roi_pct']:+.1f}%)")
+    if perf["clv_bets"]:
+        parts.append(f"beat close {round(perf['beat_close_rate'] * perf['clv_bets'])}/{perf['clv_bets']}")
+    from nba_edge.leagues.totals import summary as ou_summary
+    ou = ou_summary(league, db_path)
+    if ou["graded"]:
+        parts.append(f"O/U {ou['wins']}-{ou['losses']}")
+    return f"_{short} picks {' · '.join(parts)} (tracking)._"

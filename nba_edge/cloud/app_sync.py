@@ -17,7 +17,7 @@ import streamlit as st
 from nba_edge.cloud import storage
 
 SECRET_KEYS = ("NBA_EDGE_STORAGE_REPO", "NBA_EDGE_STORAGE_TOKEN", "NBA_EDGE_STORAGE_TAG",
-               "NBA_EDGE_CLOUD_REFRESH_MINUTES")
+               "NBA_EDGE_CLOUD_REFRESH_MINUTES", "NBA_EDGE_STORAGE_WRITE_TOKEN")
 
 
 def _load_secrets() -> None:
@@ -53,7 +53,8 @@ def sync() -> dict:
         try:
             with st.spinner("Loading the latest data..."):
                 try:
-                    res = storage.pull(("db", "models", "logs"), required=("db",), only_if_changed=True)
+                    res = storage.pull(("db", "models", "market_models", "logs"), required=("db",),
+                                       only_if_changed=True)
                     if any(v not in ("unchanged", "missing") for v in res.values()):
                         st.cache_data.clear()  # pages cache query results; drop them when the data changed
                     state["result"] = {**(state["result"] or {}), **{k: v for k, v in res.items() if v != "unchanged"}}

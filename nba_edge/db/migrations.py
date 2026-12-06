@@ -53,7 +53,28 @@ def _odds_observations_backfill(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('migration_odds_observations_v1', 'done')")
 
 
+def _league_three_way(conn: sqlite3.Connection) -> None:
+    """Soccer: draw price on league_games, draw probability and price on league_predictions (immutable)."""
+    games = [r[1] for r in conn.execute("PRAGMA table_info(league_games)")]
+    if games and "ml_draw" not in games:
+        conn.execute("ALTER TABLE league_games ADD COLUMN ml_draw REAL")
+    for col in ("total_over", "total_under"):   # soccer goals prices
+        if games and col not in games:
+            conn.execute(f"ALTER TABLE league_games ADD COLUMN {col} REAL")
+    preds = [r[1] for r in conn.execute("PRAGMA table_info(league_predictions)")]
+    if not preds or "draw_prob" in preds:
+        return
+    conn.execute("ALTER TABLE league_predictions ADD COLUMN draw_prob REAL")
+    conn.execute("ALTER TABLE league_predictions ADD COLUMN ml_draw REAL")
+    conn.execute("DROP TRIGGER IF EXISTS trg_league_predictions_immutable")
+    conn.execute("""CREATE TRIGGER trg_league_predictions_immutable
+        BEFORE UPDATE OF league, game_id, created_at, model_version, home_id, away_id, home_win_prob, pred_margin,
+                         pred_total, spread_home, total_line, ml_home, ml_away, draw_prob, ml_draw ON league_predictions
+        BEGIN SELECT RAISE(ABORT, 'league predictions are immutable'); END""")
+
+
 def run_migrations(conn: sqlite3.Connection) -> int:
+    _league_three_way(conn)
     _fixtures_allow_cancelled(conn)
     _odds_observations_backfill(conn)
     _predictions_settlement_source(conn)

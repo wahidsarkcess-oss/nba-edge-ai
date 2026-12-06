@@ -262,6 +262,22 @@ Collection Monitor, the daily report and the orchestrator's monitoring step use 
 Note: the Market Backtesting page still counts "valid comparisons" as settled + decision-time odds (closing not
 required), so its count can be higher than the evidence count.
 
+## ROI & CLV (Markets -> ROI & CLV)
+
+`nba_edge/markets/bankroll.py` replays saved predictions as moneyline bets at the **decision-time** price (the
+same time-aligned selection as Market Evidence; closing prices are never used in place of missing decision prices).
+One simulated bet per game (earliest prediction), postponed / cancelled games and result warnings excluded.
+
+* **Selection:** *Model pick* (the side the model favours) or *Positive EV only* (EV = p x odds - 1 >= minimum).
+* **Price:** best decision-time price across bookmakers, or one bookmaker.
+* **Closing-line value:** `decision_odds / closing_odds - 1` and the change in the market's no-vig probability for
+  the selected side (positive = the market moved toward the model). Known once the game has started.
+* **Staking:** flat 1 unit, or fractional Kelly `bankroll x fraction x (p x o - 1) / (o - 1)` capped at a % of the
+  bankroll; bets on the same date are sized from that date's opening bankroll. Kelly stakes 0 without a model edge.
+* **Output:** record, profit, ROI, max drawdown, bankroll curve and a per-game table (CSV download).
+
+The daily results notification adds the all-time flat-stake record and CLV. Simulation only - not betting advice.
+
 ## Evidence quality control (Phase 5)
 
 `python -m nba_edge.ml.cli daily quality` runs one local quality-control pass (no API calls). It also runs

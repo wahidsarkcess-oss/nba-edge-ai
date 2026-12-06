@@ -39,6 +39,7 @@ with st.container(horizontal=True):
     st.metric("Accuracy (settled)", f"{settled['correct'].mean():.1%}" if len(settled) else "—", border=True)
 
 with st.container(horizontal=True, vertical_alignment="bottom"):
+    layout = st.segmented_control("View", ["Cards", "Table"], default="Cards", key="tr_layout")
     status = st.segmented_control("Show", ["All", "Pending", "Settled"], default="All", key="tr_filter")
     versions = st.multiselect("Model versions", sorted(p["model_version"].unique()), key="tr_versions")
 view = p
@@ -48,6 +49,19 @@ elif status == "Settled":
     view = view[view["settled_at"].notna()]
 if versions:
     view = view[view["model_version"].isin(versions)]
+
+if layout != "Table":
+    from nba_edge.ui import cards
+
+    n = st.session_state.setdefault("tr_cards", 24)
+    recent = view.sort_values("prediction_id", ascending=False)
+    st.markdown(cards.cards_html(recent.head(n), cards.prediction_card), unsafe_allow_html=True)
+    if len(recent) > n:
+        st.button(f"Show more ({len(recent) - n} left)", icon=":material/expand_more:", key="tr_more", width="stretch",
+                  on_click=lambda: st.session_state.update(tr_cards=n + 24))
+    st.download_button("Download prediction history (CSV)", view.to_csv(index=False), "prediction_history.csv",
+                       "text/csv", icon=":material/download:", key="dl_tracker_cards")
+    st.stop()
 
 cols = ["prediction_id", "created_at", "game_id", "game_date", "away_team", "home_team", "home_win_prob",
         "away_win_prob", "pred_away_pts", "pred_home_pts", "pred_total", "total_lo", "total_hi", "active_total",

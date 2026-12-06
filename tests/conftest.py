@@ -18,6 +18,19 @@ from nba_edge.db import init_db
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def _no_other_leagues(monkeypatch):
+    """Other leagues fetch live ESPN data in the pipeline; tests opt in explicitly (NBA_EDGE_LEAGUES)."""
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_market_registry(tmp_path, monkeypatch):
+    """Tests never see the machine's real market registry (artifacts/market_models): an empty folder means no
+    market champion, i.e. every market is served by the legacy deployment. Tests that need one set it up."""
+    monkeypatch.setenv("NBA_EDGE_MARKET_MODELS_DIR", str(tmp_path / "market_models"))
+
+
 @pytest.fixture
 def db_path(tmp_path, monkeypatch) -> Path:
     path = tmp_path / "test.db"

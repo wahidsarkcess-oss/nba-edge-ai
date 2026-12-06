@@ -488,6 +488,126 @@ BEGIN SELECT RAISE(ABORT, 'market predictions are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS trg_market_predictions_no_delete BEFORE DELETE ON market_predictions
 BEGIN SELECT RAISE(ABORT, 'market predictions cannot be deleted'); END;
 
+-- pregame re-checks: each saved fixture prediction is re-run once shortly before tipoff with fresh injury
+-- reports. Kept apart from predictions so the original (scored) prediction is never replaced. Append-only.
+CREATE TABLE IF NOT EXISTS pregame_updates (
+    update_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    prediction_id    INTEGER NOT NULL UNIQUE REFERENCES predictions(prediction_id),
+    game_id          TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    model_version    TEXT NOT NULL,
+    tipoff_utc       TEXT,
+    home_win_prob    REAL NOT NULL,
+    pred_home_pts    REAL,
+    pred_away_pts    REAL,
+    pred_total       REAL,
+    pred_margin      REAL,
+    lineup_complete  INTEGER,
+    out_json         TEXT,
+    details_json     TEXT
+);
+CREATE TRIGGER IF NOT EXISTS trg_pregame_updates_immutable BEFORE UPDATE ON pregame_updates
+BEGIN SELECT RAISE(ABORT, 'pregame updates are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_pregame_updates_no_delete BEFORE DELETE ON pregame_updates
+BEGIN SELECT RAISE(ABORT, 'pregame updates cannot be deleted'); END;
+
+-- other leagues (nba_edge/leagues): ESPN scoreboard games; odds are the latest captured before tipoff
+CREATE TABLE IF NOT EXISTS league_games (
+    league        TEXT NOT NULL,
+    game_id       TEXT NOT NULL,
+    season        INTEGER NOT NULL,
+    game_date     TEXT NOT NULL,                 -- ESPN scoreboard date (US Eastern)
+    tipoff_utc    TEXT,
+    home_id       TEXT NOT NULL, home_name TEXT, home_abbr TEXT,
+    away_id       TEXT NOT NULL, away_name TEXT, away_abbr TEXT,
+    neutral       INTEGER NOT NULL DEFAULT 0,
+    status        TEXT NOT NULL,
+    home_score    REAL, away_score REAL,
+    spread_home   REAL, total_line REAL, ml_home REAL, ml_away REAL, odds_provider TEXT,
+    ml_draw       REAL,                          -- soccer three-way moneyline
+    total_over    REAL, total_under REAL,        -- prices at total_line (last pregame = closing)
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+CREATE INDEX IF NOT EXISTS ix_league_games_date ON league_games(league, game_date);
+
+-- other leagues: per-game detail from ESPN game summaries (hockey: shots, shootout goals, main goalie)
+-- and pregame probable starters from the scoreboard
+CREATE TABLE IF NOT EXISTS league_game_stats (
+    league TEXT NOT NULL, game_id TEXT NOT NULL,
+    home_shots INTEGER, away_shots INTEGER, home_so INTEGER, away_so INTEGER,
+    home_goalie_id TEXT, home_goalie TEXT, home_goalie_sa INTEGER, home_goalie_ga INTEGER,
+    away_goalie_id TEXT, away_goalie TEXT, away_goalie_sa INTEGER, away_goalie_ga INTEGER,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+CREATE TABLE IF NOT EXISTS league_probables (
+    league TEXT NOT NULL, game_id TEXT NOT NULL,
+    home_goalie_id TEXT, home_goalie TEXT, away_goalie_id TEXT, away_goalie TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+
+-- other leagues' predictions: one per game and model version, immutable except the outcome columns
+CREATE TABLE IF NOT EXISTS league_predictions (
+    prediction_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+    league         TEXT NOT NULL,
+    game_id        TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    model_version  TEXT NOT NULL,
+    game_date      TEXT NOT NULL,
+    tipoff_utc     TEXT,
+    home_id TEXT NOT NULL, home_name TEXT, home_abbr TEXT,
+    away_id TEXT NOT NULL, away_name TEXT, away_abbr TEXT,
+    neutral        INTEGER NOT NULL DEFAULT 0,
+    home_win_prob  REAL NOT NULL,
+    pred_home_pts  REAL, pred_away_pts REAL, pred_margin REAL, pred_total REAL,
+    home_games     INTEGER, away_games INTEGER,      -- games each team had played this season
+    spread_home    REAL, total_line REAL, ml_home REAL, ml_away REAL, odds_provider TEXT,  -- at prediction time
+    home_score     REAL, away_score REAL, correct INTEGER, settled_at TEXT,
+    draw_prob      REAL, ml_draw REAL                -- soccer: P(draw) and draw price (NULL for two-way leagues)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_league_predictions ON league_predictions(league, game_id, model_version);
+CREATE TRIGGER IF NOT EXISTS trg_league_predictions_immutable
+BEFORE UPDATE OF league, game_id, created_at, model_version, home_id, away_id, home_win_prob, pred_margin,
+                 pred_total, spread_home, total_line, ml_home, ml_away, draw_prob, ml_draw ON league_predictions
+BEGIN SELECT RAISE(ABORT, 'league predictions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_league_predictions_settle_once
+BEFORE UPDATE OF home_score, away_score, correct, settled_at ON league_predictions WHEN OLD.settled_at IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'league prediction already settled'); END;
+CREATE TRIGGER IF NOT EXISTS trg_league_predictions_no_delete BEFORE DELETE ON league_predictions
+BEGIN SELECT RAISE(ABORT, 'league predictions cannot be deleted'); END;
+
+-- soccer half-time scores (from ESPN game summaries) for first-half goal markets
+CREATE TABLE IF NOT EXISTS league_halftime (
+    league     TEXT NOT NULL,
+    game_id    TEXT NOT NULL,
+    home_ht    REAL, away_ht REAL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+
+-- soccer goals value flags: first time a fixture's estimate beat the no-vig total price (append-only)
+CREATE TABLE IF NOT EXISTS goals_flags (
+    league     TEXT NOT NULL,
+    game_id    TEXT NOT NULL,
+    flagged_at TEXT NOT NULL,
+    line       REAL NOT NULL,
+    side       TEXT NOT NULL,                    -- over | under (of line)
+    estimate   REAL NOT NULL,
+    novig      REAL NOT NULL,
+    price      REAL NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+CREATE TRIGGER IF NOT EXISTS trg_goals_flags_immutable BEFORE UPDATE ON goals_flags
+BEGIN SELECT RAISE(ABORT, 'goals flags are immutable'); END;
+
+-- phone notifications already sent (e.g. one line-move alert per prediction and direction)
+CREATE TABLE IF NOT EXISTS notification_log (
+    key         TEXT PRIMARY KEY,
+    sent_at_utc TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS team_game_features (
     game_id     TEXT    NOT NULL,
     team_id     INTEGER NOT NULL,

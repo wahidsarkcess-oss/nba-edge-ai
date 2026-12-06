@@ -1,14 +1,21 @@
+import html
 from datetime import date
 
 import pandas as pd
 import streamlit as st
 
 from nba_edge.daily import predict_fixture, results_staleness
-from nba_edge.fixtures import current_season_label, is_predictable, refresh_live, refresh_schedule
+from nba_edge.fixtures import (
+    current_season_label,
+    is_predictable,
+    refresh_live,
+    refresh_schedule,
+)
 from nba_edge.active_models import active_champions, active_total, champion_banner, short_version
 from nba_edge.ml import registry
 from nba_edge.players.availability import fetch_espn_injuries, injury_freshness
 from nba_edge.tracker import load_predictions
+from nba_edge.teams import matchup
 from nba_edge.ui import data as D
 
 DB = D.db_key()
@@ -144,48 +151,125 @@ if done_ids:
 
 latest = (tracked.sort_values("prediction_id").groupby("game_id").tail(1).set_index("game_id")
           if not tracked.empty else pd.DataFrame())
+from nba_edge.markets.lines import lines_vs_model, market_picks  # noqa: E402
+from nba_edge.pregame import lineup_changes, load_updates  # noqa: E402
+
+try:
+    _lv = lines_vs_model()
+    PICKS = market_picks(_lv) if not _lv.empty else {}
+except Exception:  # noqa: BLE001 - lines are optional context
+    PICKS = {}
+
+
+def _market_row(pid, ver=None) -> str:
+    """Spread and total picks of a saved prediction (the side the model favours vs the market), shown as tracked."""
+    picks = PICKS.get(int(pid)) or {}
+    items = []
+    for market, label in (("spread", "Spread"), ("total", "Total")):
+        m = picks.get(market)
+        if not m:
+            continue
+        # tracked, not rated: spread/total probabilities were overconfident in the first live weeks
+        items.append(f'<div class="edge-stat"><div class="k">{label} · tracking · {html.escape(short_version(ver))}'
+                     f'</div><div class="v">'
+                     f'{html.escape(m["label"])}</div><div class="r">@ {m["odds"]:.2f}</div></div>')
+    return f'<div class="edge-stats edge-stats-2">{"".join(items)}</div>' if items else ""
+
+_pg = load_updates()
+pregame = _pg.drop_duplicates("game_id", keep="last").set_index("game_id") if len(_pg) else pd.DataFrame()
+
+
+def _pregame_line(gid: str) -> str:
+    """The re-check made shortly before tipoff with fresh injuries (the saved pick above stays the record)."""
+    if gid not in pregame.index:
+        return ""
+    e = html.escape
+    u = pregame.loc[gid]
+    home_pick = u["orig_home_win_prob"] >= 0.5
+    team = u["home_team"] if home_pick else u["away_team"]
+    before = u["orig_home_win_prob"] if home_pick else 1 - u["orig_home_win_prob"]
+    after = u["home_win_prob"] if home_pick else 1 - u["home_win_prob"]
+    when = pd.to_datetime(u["created_at"], utc=True).tz_convert("America/New_York").strftime("%I:%M %p").lstrip("0")
+    lineup = ('<span class="edge-chip green">Lineup complete</span>' if u["lineup_complete"]
+              else '<span class="edge-chip orange">Lineup incomplete</span>')
+    ch = lineup_changes(u)
+    names = [f"{e(n)} ({e(u['home_team'] if s == 'home' else u['away_team'])})" for s in ("home", "away")
+             for n in ch["out"][s]]
+    back = [f"{e(n)} ({e(u['home_team'] if s == 'home' else u['away_team'])})" for s in ("home", "away")
+            for n in ch["back"][s]]
+    extra = (f" · now out: {', '.join(names)}" if names else "") + (f" · back: {', '.join(back)}" if back else "")
+    flip = f' <span class="edge-chip red">Pick flips</span>' if after < 0.5 else ""
+    return (f'<div class="edge-pregame"><span class="edge-pregame-k">Pregame check · {when} ET</span>'
+            f'<span>{e(team)} {before:.0%} → <b>{after:.0%}</b> ({(after - before) * 100:+.0f} pp){extra}</span>'
+            f'<span class="edge-foot">{lineup}{flip}</span></div>')
+STATUS_COLOR = {"scheduled": "blue", "live": "red", "final": "gray", "postponed": "orange", "cancelled": "orange"}
+CONF_COLOR = {"strong": "green", "moderate": "blue", "lean": "gray", "toss-up": "orange"}
+
+
+def _card(r: dict) -> str:
+    e = html.escape
+    status = r["status"]
+    tip = pd.to_datetime(r["tipoff_utc"], utc=True, errors="coerce")
+    tip_passed = status == "scheduled" and pd.notna(tip) and tip <= pd.Timestamp.now(tz="UTC")
+    chip = ('<span class="edge-chip orange">Tipoff passed</span>' if tip_passed else
+            f'<span class="edge-chip {STATUS_COLOR.get(status, "gray")}">{e(status)}</span>')
+    out = [(f'<div class="edge-game"><div class="edge-game-head"><div>'
+            f'<div class="edge-teams">{e(r["away_team"])}<span class="at">@</span>{e(r["home_team"])}</div>'
+            f'<div class="edge-meta">{e(matchup(r["away_team"], r["home_team"], " at "))}</div>'
+            f'<div class="edge-meta">{e(r["tipoff_et"])} · {e(r.get("arena") or "")}</div></div>{chip}</div>')]
+    if status in ("live", "final") and pd.notna(r["home_score"]):
+        out.append(f'<div class="edge-score">{e(r["away_team"])} {int(r["away_score"])} – {int(r["home_score"])} '
+                   f'{e(r["home_team"])} <span class="edge-meta">{e(r["status_text"] or "")}</span></div>')
+    if r["game_id"] in latest.index:
+        p = latest.loc[r["game_id"]]
+        hp, ap = float(p["home_win_prob"]), float(p["away_win_prob"])
+        home_fav = hp >= 0.5
+        out.append(
+            '<div><div class="edge-bar-labels">'
+            f'<span class="{"" if home_fav else "fav"}">{e(p["away_team"])} {ap:.0%}</span>'
+            f'<span class="{"fav" if home_fav else ""}">{e(p["home_team"])} {hp:.0%}</span></div>'
+            f'<div class="edge-bar"><span class="a {"" if home_fav else "fav"}" style="width:{ap * 100:.1f}%"></span>'
+            f'<span class="h {"fav" if home_fav else ""}" style="width:{hp * 100:.1f}%"></span></div></div>')
+
+        lv = e(short_version(p["model_version"]))
+        tot = active_total(r["game_id"], legacy=p.to_dict())   # the active TOTALS model's number, labelled
+        tot_rng = (f"{tot['lo']:.0f}–{tot['hi']:.0f}" if tot["lo"] is not None and pd.notna(tot["lo"]) else "")
+
+        def stat(k, v, rng):
+            return f'<div class="edge-stat"><div class="k">{k}</div><div class="v">{v}</div><div class="r">{rng}</div></div>'
+        out.append('<div class="edge-stats">'
+                   + stat(f"Score · {lv}", f"{p['pred_away_pts']:.0f}–{p['pred_home_pts']:.0f}",
+                          f"{e(p['away_team'])}–{e(p['home_team'])}")
+                   + stat(f"Total · {e(tot['label'])}", f"{tot['value']:.0f}", tot_rng)
+                   + stat(f"Margin · {lv}", f"{p['pred_margin']:+.1f}", f"{p['margin_lo']:+.0f} to {p['margin_hi']:+.0f}")
+                   + '</div>')
+        if tot["note"]:
+            out.append(f'<div class="edge-meta">Total: {e(tot["note"])}.</div>')
+        conf = str(p["uncertainty"] or "")
+        lineup = ('<span class="edge-chip green">Lineup complete</span>' if p["lineup_complete"]
+                  else '<span class="edge-chip orange">Lineup incomplete</span>')
+        result = ""
+        if pd.notna(p["actual_home_pts"]):
+            result = (f'<span class="edge-chip {"green" if p["correct"] else "red"}">'
+                      f'{"Correct" if p["correct"] else "Wrong"} · {e(str(p["actual_winner"]))} won</span>')
+        out.append(f'<div class="edge-foot"><span class="edge-chip {CONF_COLOR.get(conf, "gray")}">{e(conf)}</span>'
+                   f'{lineup}{result}<span>#{int(p["prediction_id"])} · {e(str(p["model_version"]))} · 80% ranges'
+                   '</span></div>')
+        out.append(_market_row(p["prediction_id"], p["model_version"]))
+        out.append(_pregame_line(r["game_id"]))
+    out.append("</div>")
+    return "".join(out)
+
+
 for r in fx.to_dict(orient="records"):
     with st.container(border=True):
-        c1, c2, c3 = st.columns([3, 2, 4], vertical_alignment="center")
-        c1.markdown(f"**{r['away_team']} @ {r['home_team']}**  \n{r['tipoff_et']} · {r.get('arena') or ''}")
-        status = r["status"]
-        color = {"scheduled": "blue", "live": "red", "final": "gray", "postponed": "orange", "cancelled": "orange"}
+        st.markdown(_card(r), unsafe_allow_html=True)
         tip = pd.to_datetime(r["tipoff_utc"], utc=True, errors="coerce")
-        tip_passed = status == "scheduled" and pd.notna(tip) and tip <= pd.Timestamp.now(tz="UTC")
-        with c2:
-            if tip_passed:  # stored status is stale: the game has probably started
-                st.badge("TIPOFF PASSED", color="orange")
-                st.caption("Stored status not refreshed since tipoff - use Refresh live scores.")
-            else:
-                st.badge(status.upper(), color=color.get(status, "gray"))
-            if status in ("live", "final") and pd.notna(r["home_score"]):
-                st.markdown(f"{r['away_team']} {int(r['away_score'])} – {int(r['home_score'])} {r['home_team']}  \n"
-                            f"{r['status_text']}")
-        with c3:
-            if r["game_id"] in latest.index:
-                p = latest.loc[r["game_id"]]
-                tot = active_total(r["game_id"], legacy=p.to_dict())
-                tot_iv = (f" ({tot['lo']:.0f}–{tot['hi']:.0f})" if tot["lo"] is not None and pd.notna(tot["lo"])
-                          else "")
-                home_fav = p["home_win_prob"] >= 0.5
-                winner = p["home_team"] if home_fav else p["away_team"]
-                st.markdown(
-                    f"Predicted winner **{winner}** · {p['home_team']} {p['home_win_prob']:.0%} / "
-                    f"{p['away_team']} {p['away_win_prob']:.0%}  \n"
-                    f"Score ({short_version(p['model_version'])}) {p['away_team']} {p['pred_away_pts']:.0f} ({p['away_pts_lo']:.0f}–{p['away_pts_hi']:.0f}) – "
-                    f"{p['home_team']} {p['pred_home_pts']:.0f} ({p['home_pts_lo']:.0f}–{p['home_pts_hi']:.0f})  \n"
-                    f"Total **{tot['value']:.0f}**{tot_iv} ({tot['label']}) · margin "
-                    f"{p['pred_margin']:+.1f} ({p['margin_lo']:+.0f}–{p['margin_hi']:+.0f}) "
-                    f"({short_version(p['model_version'])}) · 80% intervals  \n"
-                    f"Confidence: {p['uncertainty']} · "
-                    + ("lineup complete" if p["lineup_complete"] else ":orange[lineup incomplete]")
-                    + f" · #{p['prediction_id']} ({p['model_version']})")
-                if tot["note"]:
-                    st.caption(f"Total: {tot['note']}.")
-                if pd.notna(p["actual_home_pts"]):
-                    st.caption(f"Result: {p['actual_winner']} won · pick {'correct' if p['correct'] else 'wrong'}")
-            elif status != "scheduled":
-                st.caption(f"Not predictable ({status}).")
+        if r["status"] == "scheduled" and pd.notna(tip) and tip <= pd.Timestamp.now(tz="UTC"):
+            st.caption("Stored status not refreshed since tipoff - use Refresh live scores.")
+        if r["game_id"] not in latest.index:
+            if r["status"] != "scheduled":
+                st.caption(f"Not predictable ({r['status']}).")
             else:
                 ok, why = is_predictable(r)
                 st.caption("Not yet predicted." if ok else why)

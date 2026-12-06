@@ -233,18 +233,25 @@ def expected_lineup(team_id: int, game_date: str, db_path: Path | None = None, t
 
 
 def lineup_values_from_statuses(lineup: pd.DataFrame, statuses: pd.DataFrame,
-                                treat_as_missing: tuple[str, ...] = ("out",)) -> dict:
+                                treat_as_missing: tuple[str, ...] = ("out",),
+                                unlisted_available: bool = False) -> dict:
     """Aggregate pre-game lineup features given player statuses.
 
     Players whose status is in ``treat_as_missing`` count as missing. Players with status
     unknown / questionable / doubtful are counted as playing in this scenario but make the
     lineup information incomplete (reported, never silently assumed).
+
+    ``unlisted_available``: the caller has a FRESH league-wide injury report (ESPN lists every injured
+    player), so a player with no status, or one ESPN has dropped from its list, is taken as not on the
+    injury report rather than uncertain. Questionable / doubtful players still make the lineup incomplete.
+    The stored status history is unchanged (no 'available' rows are invented).
     """
     st = statuses.set_index("player_id")["status"].to_dict() if not statuses.empty else {}
     lu = lineup.assign(status=[st.get(p, "unknown") for p in lineup["player_id"]])
     miss = lu["status"].isin(treat_as_missing)
     total = lu["expected_value"].sum()
-    uncertain = lu[(lu["status"].isin(["unknown", "questionable", "doubtful"])) & lu["rotation"]]
+    uncertain_statuses = ["questionable", "doubtful"] + ([] if unlisted_available else ["unknown"])
+    uncertain = lu[(lu["status"].isin(uncertain_statuses)) & lu["rotation"]]
     return {
         "lineup_missing_value": float(lu.loc[miss, "expected_value"].sum()),
         "lineup_missing_minutes": float(lu.loc[miss, "expected_minutes"].sum()),

@@ -1,0 +1,310 @@
+"""Accumulator (combined selection) builder: legs from every sport over the next days, combined probability and price.
+
+Pool of legs (upcoming only):
+* soccer goals markets - every Goals Screener market for fixtures in the window (estimates as on the screener);
+  Over 2.5 / Under 3.5 carry the bookmaker price when that is the posted total line;
+* soccer match result - home / draw / away and double chance from the soccer model (predicted ~36 h ahead), with
+  DraftKings prices for home / draw / away;
+* NBA, NFL, NHL and college basketball - the model's pick with the price saved at prediction (~24-36 h ahead).
+
+Combining assumes the legs are independent (one leg per match is enforced): combined probability = product of the
+legs' probabilities; combined price = product of the legs' prices when every leg has one. Real accumulators also
+carry the bookmaker's margin on every leg, so a long one is rarely good value even when each leg is likely.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+
+from nba_edge.db import read_sql
+from nba_edge.leagues import LEAGUES
+
+ET = ZoneInfo("America/New_York")
+COLS = ["key", "match_key", "sport", "competition", "match", "t", "market", "side", "prob", "price", "source"]
+
+
+def _soccer_goals(now, end, db_path) -> pd.DataFrame:
+    from nba_edge.leagues.goals import EXTRA, MARKETS, screen
+    df = screen(db_path=db_path)
+    if df.empty:
+        return pd.DataFrame(columns=COLS)
+    up = df[(df["status"] == "scheduled") & (df["t"] > now) & (df["t"] <= end)]
+    rows = []
+    for r in up.to_dict(orient="records"):
+        for m, label in {**MARKETS, **EXTRA}.items():
+            p = r.get(f"p_{m}")
+            if p is None or pd.isna(p) or m.startswith("dc"):   # double chance comes from the model pool below
+                continue
+            price = np.nan
+            if m == "o25" and r.get("total_line") == 2.5:
+                price = r.get("total_over")
+            elif m == "u35" and r.get("total_line") == 3.5:
+                price = r.get("total_under")
+            rows.append({"key": f"{r['league']}:{r['game_id']}:{m}", "match_key": f"{r['league']}:{r['game_id']}",
+                         "sport": "Soccer", "competition": LEAGUES[r["league"]]["label"],
+                         "match": f"{r['home_name']} vs {r['away_name']}", "t": r["t"], "market": label, "side": m,
+                         "prob": float(p), "price": price, "source": "goals screener"})
+    return pd.DataFrame(rows, columns=COLS)
+
+
+def _league_picks(now, end, db_path) -> pd.DataFrame:
+    p = read_sql("SELECT * FROM league_predictions ORDER BY prediction_id", path=db_path)
+    if p.empty:
+        return pd.DataFrame(columns=COLS)
+    p = p.drop_duplicates(["league", "game_id"], keep="last")
+    p["t"] = pd.to_datetime(p["tipoff_utc"], utc=True, errors="coerce")
+    p = p[(p["t"] > now) & (p["t"] <= end) & p["settled_at"].isna()]
+    rows = []
+    for r in p.to_dict(orient="records"):
+        cfg = LEAGUES.get(r["league"], {})
+        base = {"match_key": f"{r['league']}:{r['game_id']}", "competition": cfg.get("label", r["league"]), "t": r["t"],
+                "source": "model"}
+        h, a = r.get("home_name") or r["home_abbr"], r.get("away_name") or r["away_abbr"]
+        ph = float(r["home_win_prob"])
+        d = r.get("draw_prob")
+        if d is not None and not pd.isna(d):   # soccer: result and double chance
+            d = float(d)
+            pa = 1 - ph - d
+            legs = [("home", f"{h} to win", ph, r.get("ml_home")), ("draw", "Draw", d, r.get("ml_draw")),
+                    ("away", f"{a} to win", pa, r.get("ml_away")),
+                    ("dc1x", f"{h} or draw (1X)", ph + d, np.nan), ("dc12", "No draw (12)", ph + pa, np.nan),
+                    ("dcx2", f"{a} or draw (X2)", d + pa, np.nan)]
+            for k, label, prob, price in legs:
+                rows.append({**base, "key": f"{base['match_key']}:{k}", "sport": "Soccer", "match": f"{h} vs {a}",
+                             "market": label, "side": k, "prob": prob, "price": price})
+        else:   # two-way leagues: the model's pick
+            home = ph >= 0.5
+            rows.append({**base, "key": f"{base['match_key']}:pick", "sport": cfg.get("short", r["league"]),
+                         "match": f"{a} @ {h}", "market": f"{h if home else a} to win", "side": "home" if home else "away",
+                         "prob": ph if home else 1 - ph, "price": r.get("ml_home") if home else r.get("ml_away")})
+    return pd.DataFrame(rows, columns=COLS)
+
+
+def _nba_picks(now, end, db_path) -> pd.DataFrame:
+    from nba_edge.teams import full_name
+    p = read_sql("SELECT * FROM predictions WHERE game_id IS NOT NULL ORDER BY prediction_id", path=db_path)
+    if p.empty:
+        return pd.DataFrame(columns=COLS)
+    p = p.drop_duplicates("game_id", keep="last")
+    p["t"] = pd.to_datetime(p["tipoff_utc"], utc=True, errors="coerce")
+    p = p[(p["t"] > now) & (p["t"] <= end) & p["settled_at"].isna()]
+    prices = _nba_prices(p, db_path)
+    rows = []
+    for r in p.to_dict(orient="records"):
+        home = r["home_win_prob"] >= 0.5
+        team = r["home_team"] if home else r["away_team"]
+        rows.append({"key": f"nba:{r['game_id']}:pick", "match_key": f"nba:{r['game_id']}", "sport": "NBA",
+                     "competition": "NBA", "match": f"{full_name(r['away_team'])} @ {full_name(r['home_team'])}",
+                     "t": r["t"], "market": f"{full_name(team)} to win", "side": "home" if home else "away",
+                     "prob": float(r["home_win_prob"] if home else 1 - r["home_win_prob"]),
+                     "price": prices.get((r["game_id"], "home" if home else "away"), np.nan), "source": "model"})
+    return pd.DataFrame(rows, columns=COLS)
+
+
+def _nba_prices(p: pd.DataFrame, db_path) -> dict:
+    """Best current pre-tipoff moneyline per side from the stored NBA odds."""
+    if p.empty:
+        return {}
+    try:
+        from nba_edge.markets.ingest import load_quotes
+        q = load_quotes(db_path)
+    except Exception:  # noqa: BLE001 - prices are optional
+        return {}
+    if q.empty:
+        return {}
+    q = q[(q["market_key"] == "moneyline") & (q["pre_tipoff"] == 1) & q["effective_game_id"].isin(p["game_id"])]
+    q = q.sort_values("captured_at_utc").drop_duplicates(["effective_game_id", "bookmaker", "selection"], keep="last")
+    best = q.groupby(["effective_game_id", "selection"])["decimal_odds"].max()
+    return {k: float(v) for k, v in best.items()}
+
+
+def pool(days: int = 5, now: datetime | None = None, db_path: Path | None = None) -> pd.DataFrame:
+    """Every selectable leg tipping off in the next ``days`` days, most likely first."""
+    now = now or datetime.now(UTC)
+    end = now + timedelta(days=days)
+    parts = [f(now, end, db_path) for f in (_nba_picks, _league_picks, _soccer_goals)]
+    parts = [x for x in parts if not x.empty]
+    if not parts:
+        return pd.DataFrame(columns=COLS)
+    out = pd.concat(parts, ignore_index=True)
+    out["price"] = pd.to_numeric(out["price"], errors="coerce")
+    return out.sort_values(["prob", "t"], ascending=[False, True]).reset_index(drop=True)
+
+
+def label(r: dict) -> str:
+    when = pd.Timestamp(r["t"]).tz_convert(ET).strftime("%a %b %d %I:%M %p").replace(" 0", " ")
+    price = f" @ {r['price']:.2f}" if pd.notna(r.get("price")) else ""
+    return f"{when} · {r['match']} · {r['market']} ({r['prob']:.0%}){price}"
+
+
+def combine(legs: pd.DataFrame) -> dict:
+    """Combined probability, fair price, combined bookmaker price (if every leg is priced) and EV."""
+    if legs.empty:
+        return {"legs": 0}
+    if legs["match_key"].duplicated().any():
+        raise ValueError("only one leg per match - legs from the same match are not independent")
+    prob = float(np.prod(legs["prob"]))
+    priced = legs["price"].notna().all()
+    price = float(np.prod(legs["price"])) if priced else None
+    return {"legs": len(legs), "prob": prob, "fair_price": 1 / prob if prob > 0 else None, "price": price,
+            "ev": prob * price - 1 if price else None, "priced_legs": int(legs["price"].notna().sum())}
+
+
+def history_check(goals_df: pd.DataFrame, legs: int, since=None) -> dict | None:
+    """How often a ``legs``-leg soccer goals accumulator would have won: each past day, the ``legs`` strongest
+    best selections (Top 10 rules) as they looked before kick-off. Returns days, wins, win rate and the average
+    combined estimate."""
+    from nba_edge.leagues.goals import TOP_MIN_PASSES
+    if goals_df.empty or legs < 1:
+        return None
+    s = goals_df[(goals_df["status"] == "final") & (goals_df["passes"].fillna(-1) >= TOP_MIN_PASSES)
+                 & goals_df["best_hit"].notna()].copy()
+    if since is not None:
+        s = s[s["t"] >= pd.Timestamp(since, tz="UTC")]
+    if s.empty:
+        return None
+    s["day"] = s["t"].dt.tz_convert(ET).dt.date
+    s = s.sort_values(["best_prob", "passes", "league_goals"], ascending=False).groupby("day").head(legs)
+    g = s.groupby("day").agg(n=("best_hit", "size"), won=("best_hit", "min"), est=("best_prob", "prod"))
+    g = g[g["n"] == legs]
+    if g.empty:
+        return None
+    return {"days": len(g), "wins": int(g["won"].sum()), "win_rate": float(g["won"].mean()),
+            "avg_estimate": float(g["est"].mean())}
+
+
+# ---------------------------------------------------------------- saved accumulators (tracking)
+SLIPS_ASSET = "accumulators.json"   # kept on the data-store release; written by the app, read by the pipeline
+
+
+def can_save() -> bool:
+    import os
+    return bool(os.environ.get("NBA_EDGE_STORAGE_WRITE_TOKEN"))
+
+
+def load_slips(include_deleted: bool = False) -> list[dict]:
+    from nba_edge.cloud import storage
+    slips = storage.read_json(SLIPS_ASSET) or []
+    return slips if include_deleted else [s for s in slips if not s.get("deleted")]
+
+
+def _write(slips: list[dict]) -> None:
+    import os
+
+    from nba_edge.cloud import storage
+    storage.write_json(SLIPS_ASSET, slips, token=os.environ.get("NBA_EDGE_STORAGE_WRITE_TOKEN"))
+
+
+def save_slip(name: str, legs: pd.DataFrame, now: datetime | None = None) -> dict:
+    """Store an accumulator (legs as they were when saved: probability and price)."""
+    import uuid
+    c = combine(legs)
+    now = now or datetime.now(UTC)
+    slip = {"id": uuid.uuid4().hex[:12], "name": (name or "").strip() or f"{c['legs']}-leg accumulator",
+            "created_at": now.isoformat(timespec="seconds"), "prob": c["prob"], "price": c["price"],
+            "legs": [{"key": r["key"], "match_key": r["match_key"], "sport": r["sport"], "competition": r["competition"],
+                      "match": r["match"], "t": pd.Timestamp(r["t"]).isoformat(), "market": r["market"],
+                      "side": r["side"], "prob": float(r["prob"]),
+                      "price": None if pd.isna(r["price"]) else float(r["price"])} for r in legs.to_dict("records")]}
+    slips = load_slips(include_deleted=True)
+    slips.append(slip)
+    _write(slips)
+    return slip
+
+
+def delete_slip(slip_id: str) -> None:
+    slips = load_slips(include_deleted=True)
+    for s in slips:
+        if s["id"] == slip_id:
+            s["deleted"] = True
+    _write(slips)
+
+
+def _leg_status(leg: dict, games: dict, ht: dict, nba: dict) -> str:
+    """won / lost / void / pending for one leg, from stored final scores."""
+    from nba_edge.leagues.goals import _extra_hits, _hits
+    league, game_id, code = leg["key"].split(":", 2)
+    if league == "nba":
+        g = nba.get(game_id)
+        if not g:
+            return "pending"
+        if g["status"] in ("postponed", "cancelled"):
+            return "void"
+        if g["status"] != "final" or g["home_score"] is None:
+            return "pending"
+        home_won = g["home_score"] > g["away_score"]
+        return "won" if home_won == (leg["side"] == "home") else "lost"
+    g = games.get((league, game_id))
+    if not g:
+        return "pending"
+    if g["status"] in ("postponed", "cancelled", "final_et"):   # final_et: 90-minute markets cannot be graded
+        return "void"
+    if g["status"] != "final" or g["home_score"] is None or pd.isna(g["home_score"]):
+        return "pending"
+    hs, as_ = float(g["home_score"]), float(g["away_score"])
+    side = leg["side"]
+    if side in ("home", "away") and not LEAGUES.get(league, {}).get("three_way"):
+        return "won" if (hs > as_) == (side == "home") else "lost"
+    results = {"home": hs > as_, "draw": hs == as_, "away": as_ > hs}
+    if side == "h1o05":
+        h = ht.get((league, game_id))
+        if h is None:
+            return "pending"   # half-time score not collected yet
+        return "won" if h >= 1 else "lost"
+    results |= {k: bool(v) for k, v in (_hits(hs, as_) | _extra_hits(hs, as_)).items()}
+    if side not in results:
+        return "void"
+    return "won" if results[side] else "lost"
+
+
+def grade(slips: list[dict], db_path: Path | None = None) -> list[dict]:
+    """Each slip with per-leg status and overall status (lost if any leg lost; won when every leg is won or void
+    and at least one won; void if every leg is void; otherwise pending)."""
+    if not slips:
+        return []
+    g = read_sql("SELECT league, game_id, status, home_score, away_score FROM league_games", path=db_path)
+    games = {(r.league, r.game_id): r._asdict() for r in g.itertuples(index=False)}
+    h = read_sql("SELECT league, game_id, home_ht + away_ht AS h1 FROM league_halftime", path=db_path)
+    ht = {(r.league, r.game_id): r.h1 for r in h.itertuples(index=False)}
+    f = read_sql("SELECT game_id, status, home_score, away_score FROM fixtures", path=db_path)
+    nba = {r.game_id: r._asdict() for r in f.itertuples(index=False)}
+    out = []
+    for s in slips:
+        legs = [{**leg, "status": _leg_status(leg, games, ht, nba)} for leg in s["legs"]]
+        st = [x["status"] for x in legs]
+        if "lost" in st:
+            status = "lost"
+        elif "pending" in st:
+            status = "pending"
+        elif all(x == "void" for x in st):
+            status = "void"
+        else:
+            status = "won"
+        out.append({**s, "legs": legs, "status": status, "legs_won": st.count("won")})
+    return out
+
+
+def settled_messages(db_path: Path | None = None) -> list[tuple[str, str, str]]:
+    """(title, body, notification key) for saved accumulators that have settled and were not reported yet."""
+    slips = grade(load_slips(), db_path)
+    done = [s for s in slips if s["status"] != "pending"]
+    if not done:
+        return []
+    keys = [f"accumulator:{s['id']}" for s in done]
+    sent = set(read_sql(f"SELECT key FROM notification_log WHERE key IN ({','.join('?' * len(keys))})",
+                        tuple(keys), path=db_path)["key"])
+    out = []
+    icon = {"won": "✅", "lost": "❌", "void": "↩️"}
+    for s, k in zip(done, keys):
+        if k in sent:
+            continue
+        price = f" @ {s['price']:.2f}" if s.get("price") else ""
+        lines = [f"{icon.get(x['status'], '·')} {x['match']} - {x['market']}" for x in s["legs"]]
+        out.append((f"🧾 Accumulator '{s['name']}' {s['status'].upper()} ({s['legs_won']}/{len(s['legs'])} legs){price}",
+                    "\n".join(lines) + "\n\n_Informational only._", k))
+    return out

@@ -192,14 +192,18 @@ def test_daily_games_shows_the_active_total_with_its_model(ui_env):
     text = _texts(at)
     m, leg = am.short_version(ui_env["m"]), am.short_version(ui_env["legacy"])
     assert f"TOTALS: {m} · MONEYLINE: {leg} · SPREAD: {leg}" in text
-    assert f"Total **{ui_env['m_total']:.0f}**" in text and f"({m})" in text
+    # game card: the total stat is the active TOTALS model's number and is labelled with it; score and margin
+    # name the legacy model that produced them
+    assert f'<div class="k">Total · {m}</div><div class="v">{ui_env["m_total"]:.0f}</div>' in text
+    assert f'<div class="k">Score · {leg}</div>' in text and f'<div class="k">Margin · {leg}</div>' in text
+    assert '<div class="k">Total</div>' not in text                # never an unlabelled total
     legacy_total = read_sql("SELECT pred_total FROM predictions", path=ui_env["db"])["pred_total"].iloc[0]
     if round(legacy_total) != round(ui_env["m_total"]):
-        assert f"Total **{legacy_total:.0f}**" not in text       # never an unlabelled conflicting total
+        assert f'<div class="v">{legacy_total:.0f}</div>' not in text   # the legacy total is not shown as well
 
 
 def test_prediction_tracker_labels_every_total(ui_env):
-    at = _page("prediction_tracker")
+    at = _page("prediction_tracker", tr_layout="Table")     # the table view carries every total column
     df = at.dataframe[0].value
     assert {"pred_total", "active_total", "active_total_model"} <= set(df.columns)
     row = df.iloc[0]
@@ -241,3 +245,29 @@ def test_pages_use_the_resolver_not_raw_totals():
                      ("ensemble_predictions.py", "active_total_for_matchup("),
                      ("performance_ledger.py", "annotate_ledger(")):
         assert fn in (root / page).read_text(encoding="utf-8"), page
+
+
+def test_other_total_surfaces_name_their_model():
+    """Static guard for the surfaces added later: Home spotlight, phone messages and Totals & Spreads."""
+    root = Path(__file__).resolve().parent.parent
+    for path, fn in (("nba_edge/ui/spotlight.py", "active_totals("), ("nba_edge/cloud/notify.py", "active_totals("),
+                     ("app_pages/totals_spreads.py", "champion_banner(")):
+        assert fn in (root / path).read_text(encoding="utf-8"), path
+
+
+def test_phone_message_and_spotlight_show_the_active_total(ui_env):
+    from nba_edge.cloud import notify
+    from nba_edge.ui import spotlight
+    m = am.short_version(ui_env["m"])
+    leg_row = read_sql("SELECT pred_total, model_version FROM predictions", path=ui_env["db"]).iloc[0]
+    _, body = notify.predictions_message("2000-01-01T00:00:00+00:00", ui_env["db"])
+    assert f"total {ui_env['m_total']:.0f} ({m})" in body
+    if round(leg_row["pred_total"]) != round(ui_env["m_total"]):
+        assert f"total {leg_row['pred_total']:.0f}" not in body           # the legacy total is not shown as well
+    picks = spotlight.build(ui_env["db"], now=NOW)["picks"]
+    assert picks                                                         # the fixture is upcoming relative to NOW
+    assert picks[0]["total"] == pytest.approx(ui_env["m_total"]) and picks[0]["total_model"] == ui_env["m"]
+    # after a totals rollback the same surfaces fall back to the legacy record, labelled with its version
+    pr.rollback_market("total")
+    _, body = notify.predictions_message("2000-01-01T00:00:00+00:00", ui_env["db"])
+    assert f"total {leg_row['pred_total']:.0f} ({am.short_version(leg_row['model_version'])})" in body

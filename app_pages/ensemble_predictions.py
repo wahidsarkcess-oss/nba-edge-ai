@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge.active_models import active_total_for_matchup, champion_banner, short_version
+from nba_edge.teams import matchup
 from nba_edge.ml import registry
 from nba_edge.ml.config import MODEL_LABELS
 from nba_edge.ml.predict import NoModelError, predict_matchup
@@ -59,7 +60,7 @@ if r and "error" in r:
     st.error(r["error"], icon=":material/error:")
 elif r:
     from nba_edge.daily import results_staleness
-    st.markdown(f"#### {r['away_team']} @ {r['home_team']} · {r['game_date']}")
+    st.markdown(f"#### {matchup(r['away_team'], r['home_team'])} · {r['game_date']}")
     st.caption(f"Pre-game features use stored games through **{r['data_through']}**. This is a model estimate, "
                "not a guarantee.")
     for w in results_staleness(None, [r["home_team_id"], r["away_team_id"]])["warnings"]:
