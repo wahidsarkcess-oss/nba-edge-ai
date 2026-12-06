@@ -189,7 +189,7 @@ def test_phone_message_total_and_over_under_pick_share_the_champion(db_path, tmp
                     "'NO BET')", (CHAMP,))
     monkeypatch.setattr(ing, "load_quotes", lambda *a, **k: pd.DataFrame(_total_quotes()))
     _, body = notify.predictions_message("2026-11-19T14:00:00+00:00", db_path)
-    assert "total 219 (m9)" in body                          # the displayed total: champion
+    assert "Total points: about 219 (model m9)" in body                          # the displayed total: champion
     ou = [ln for ln in body.splitlines() if "Under 225.5" in ln or "Over 225.5" in ln]
-    assert len(ou) == 1 and "Under 225.5" in ou[0] and "m9 model 219" in ou[0]   # same model, same number
+    assert len(ou) == 1 and "Under 225.5" in ou[0] and "model m9 projects 219" in ou[0]   # same model, same number
     assert "231" not in body and "v1" not in ou[0]

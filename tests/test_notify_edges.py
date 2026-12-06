@@ -50,9 +50,9 @@ def test_message_annotates_edge_without_filter(edb, monkeypatch):
     _game(edb, "0022500103", BOS, LAL, 0.60, [("A", "1.90", "2.00")])
     _predict(edb, "0022500104", NYK, MIA, CREATED, 0.70)  # no odds
     title, body = notify.predictions_message(SINCE, edb)
-    assert title.startswith("NBA EDGE: 2 prediction(s)")
-    assert "ML BOS +" in body and "@ 1.90" in body
-    assert body.count("ML ") == 1
+    assert title == "NBA picks · Fri Jan 9: 2 games"
+    assert "BOS to win at 1.90 · edge +" in body
+    assert body.count(" to win at ") == 1                                  # only the game with odds has a price
 
 
 def test_filter_keeps_only_value_picks(edb, monkeypatch):
@@ -61,11 +61,11 @@ def test_filter_keeps_only_value_picks(edb, monkeypatch):
     _predict(edb, "0022500107", MIA, BOS, CREATED, 0.80)               # no odds -> never a value pick
     monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "3")
     title, body = notify.predictions_message(SINCE, edb)
-    assert title == "NBA EDGE: 1 value pick(s) in 1 of 3 games for 2026-01-09"
+    assert title == "NBA picks · Fri Jan 9: 1 value bet in 1 of 3 games"
     assert "Los Angeles Lakers @ Boston Celtics" in body and "Miami Heat @ New York Knicks" not in body and "🔥" in body
     monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "20")
     title, body = notify.predictions_message(SINCE, edb)
-    assert title == "NBA EDGE: no value picks for 2026-01-09" and "3 game(s) predicted" in body
+    assert title == "NBA picks · Fri Jan 9: no value bets" and "3 games predicted" in body
 
 
 def test_bad_threshold_means_no_filter(monkeypatch):
@@ -80,11 +80,11 @@ def test_weekly_summary(edb):
     _eligible_game(edb, "0022500201", p=0.6, home_won=True)    # game date Fri 2026-01-09
     _eligible_game(edb, "0022500202", p=0.7, home_won=False)
     title, body = notify.weekly_message(edb, today=date(2026, 1, 12))  # Monday -> week Jan 05-11
-    assert title == "NBA EDGE week Jan 05-Jan 11: 1/2 correct"
-    assert "**Straight up:** 1-1 (50%)" in body
-    assert "**Moneyline (flat 1u):** 1-1, -0.20u" in body
-    assert "**Closing line:** beat it 2/2" in body
-    assert "**Best call:** BOS 60%" in body and "**Worst miss:** BOS 70%" in body
+    assert title == "NBA week Jan 5 – Jan 11: 1 of 2 picks right"
+    assert "**Winners picked:** 1 of 2 (50%)" in body
+    assert "**Moneyline, 1 unit per pick:** 1 won, 1 lost · -0.20 units" in body
+    assert "**Beat the closing price:** 2 of 2 picks" in body
+    assert "**⭐ Best call:** BOS at 60%" in body and "**💥 Worst miss:** BOS at 70%" in body
     assert notify.weekly_message(edb, today=date(2026, 1, 19)) is None   # nothing settled that week
 
 
@@ -97,7 +97,7 @@ def test_weekly_counts_each_game_once(edb):
     from nba_edge.tracker import settle
     settle(edb)
     title, _ = notify.weekly_message(edb, today=date(2026, 1, 12))
-    assert title.endswith("1/1 correct")
+    assert title.endswith("1 of 1 picks right")
 
 
 
@@ -120,24 +120,25 @@ def test_message_adds_spread_and_total_picks(edb, monkeypatch):
     monkeypatch.delenv("NBA_EDGE_NTFY_SPREAD_TOTAL", raising=False)
     # default 'track': listed, never flagged, never counted
     _, body = notify.predictions_message(SINCE, edb)
-    assert "spread BOS -5.5 @ 1.91 _(tracking)_" in body
-    games, ou = body.split("\n\n**🎯 Over / Under**\n")
-    assert "Under 221.5" not in games and ou.startswith("**Los Angeles Lakers @ Boston Celtics** Under 221.5 @ 1.91 _(tracking)_")
-    assert "🔥 spread" not in body and "tracked, not rated" in body
+    assert "Spread: **BOS -5.5** at 1.91 _(tracking only)_" in body
+    games, ou = body.split("\n\n**🎯 Over / Under** _(tracking only)_\n\n")
+    assert "Under 221.5" not in games and ou.startswith("Los Angeles Lakers @ Boston Celtics: **Under 221.5** at 1.91 _(tracking only)_")
+    assert "🔥 Spread" not in body and "Tracking only = shown to build a record, not rated yet." in body
     monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "8")
     title, _ = notify.predictions_message(SINCE, edb)
-    assert title == "NBA EDGE: no value picks for 2026-01-09"              # spread/total edges do not count
+    assert title == "NBA picks · Fri Jan 9: no value bets"                 # spread/total edges do not count
     # 'value': flagged and counted like moneyline picks
     monkeypatch.setenv("NBA_EDGE_NTFY_SPREAD_TOTAL", "value")
     title, body = notify.predictions_message(SINCE, edb)
-    assert title == "NBA EDGE: 2 value pick(s) in 1 of 1 games for 2026-01-09"
-    assert "🔥 spread BOS -5.5: 62% (+12.0 pp @ 1.91)" in body and "🔥 **Los Angeles Lakers @ Boston Celtics** Under 221.5: 60%" in body
-    assert "ML BOS" in body and "🔥 ML" not in body
+    assert title == "NBA picks · Fri Jan 9: 2 value bets in 1 of 1 game"
+    assert "🔥 Spread: **BOS -5.5** at 1.91 · 62% likely, edge +12.0%" in body
+    assert "🔥 Los Angeles Lakers @ Boston Celtics: **Under 221.5** at 1.91 · 60% likely" in body
+    assert "Price: BOS to win" in body and "🔥 Value: BOS" not in body
     # 'off': not listed
     monkeypatch.setenv("NBA_EDGE_NTFY_SPREAD_TOTAL", "off")
     monkeypatch.delenv("NBA_EDGE_NTFY_MIN_EDGE_PP")
     _, body = notify.predictions_message(SINCE, edb)
-    assert "spread" not in body.split("_")[0] and "Under 221.5" not in body
+    assert "Spread:" not in body and "Under 221.5" not in body
 
 
 def test_results_message_spread_total_record(edb, monkeypatch):
@@ -149,4 +150,4 @@ def test_results_message_spread_total_record(edb, monkeypatch):
     monkeypatch.setattr(lines, "lines_vs_model",
                         lambda db_path=None: _lines_rows(result_spread="home", result_total="over", pid=pid))
     _, body = notify.results_message(edb, today=date(2026, 1, 10))
-    assert "_Spread 1-0 · Totals 0-1._" in body
+    assert "_Tracking: Spread picks 1-0 · Over/under picks 0-1._" in body

@@ -58,6 +58,17 @@ POOLED = {"o15": 0.745, "o25": 0.509, "u35": 0.735, "btts": 0.526, "goals": 2.62
 #   the competition's rate when a match has no prediction yet.
 EXTRA = {"o05": "Over 0.5", "u45": "Under 4.5", "u55": "Under 5.5", "dc1x": "Double chance 1X (home or draw)",
          "dc12": "Double chance 12 (no draw)", "dcx2": "Double chance X2 (away or draw)"}
+# plain-language picks for the phone message
+PLAIN = {"o15": "2 or more goals", "o25": "3 or more goals", "u35": "3 goals or fewer",
+         "btts": "Both teams score", "h1o05": "A goal before half-time"}
+RISK_ICON = {"Low": "🟢", "Moderate": "🟡", "High": "🔴"}
+
+
+def _whole(x: float) -> int:
+    """Expected goals as a whole-number score (half rounds up)."""
+    return int(x + 0.5)
+
+
 POOLED_EXTRA = {"o05": 0.925, "u45": 0.860, "u55": 0.941, "dc1x": 0.705, "dc12": 0.744, "dcx2": 0.551}
 FIRST_HALF_SHARE = 0.41   # share of goals scored before half-time (1,117 stored half-time scores, 28 competitions)
 H1_PRIOR_GAMES = 100      # weight of the goals-based first-half estimate against observed half-time scores
@@ -334,21 +345,29 @@ def goals_message(df: pd.DataFrame | None = None, now=None, top: int = TOP_N, db
     if upcoming.empty:
         return None
     xg = predicted_goals(picks, db_path)
-    lines = []
+    blocks = []
     for i, r in enumerate(picks.to_dict(orient="records"), 1):
         tip = r["t"].tz_convert(et).strftime("%I:%M %p").lstrip("0")
         g = xg.get((r["league"], r["game_id"]))
-        pred = f" · pred {g[0]:.1f}-{g[1]:.1f}" if g else ""
-        lines.append(f"{i}. **{r['home_name']} vs {r['away_name']}** ({LEAGUES[r['league']]['label']}, {tip})\n"
-                     f"    {MARKETS[r['best']]} {r['best_prob']:.0%} · {int(r['passes'])}/6 · {r['risk']} risk{pred}")
-    body = "\n".join(lines) if lines else f"No fixture passes {TOP_MIN_PASSES} of 6 screens today."
+        score = f" · expected score {_whole(g[0])}–{_whole(g[1])}" if g else ""
+        # ntfy Markdown joins single newlines: two trailing spaces force a line break inside each block
+        blocks.append(f"**{i}. {r['home_name']} v {r['away_name']}**  \n"
+                      f"{tip} · {LEAGUES[r['league']]['label']}  \n"
+                      f"👉 **{PLAIN[r['best']]}** · {r['best_prob']:.0%} likely  \n"
+                      f"{RISK_ICON.get(r['risk'], '')} {r['risk']} risk ({int(r['passes'])}/6 checks passed){score}")
+    n_pick = "The match most likely to hit its" if len(picks) == 1 else \
+        f"The {len(picks)} matches most likely to hit their"
+    head = (f"{n_pick} goals pick today, out of {len(upcoming)} checked. "
+            "Times are US Eastern." if blocks else f"No match passes {TOP_MIN_PASSES} of the 6 checks today.")
+    body = "\n\n".join([head, *blocks])
     rec = top_record(df, since=(now - timedelta(days=90)).date())
     if len(rec):
         k, h = int(rec["selections"].sum()), int(rec["hits"].sum())
         est = float((rec["avg_estimate"] * rec["selections"]).sum() / k)
-        body += f"\n\nTop 10 last 90 days: {h}/{k} hit ({h / k:.0%}) vs {est:.0%} estimated."
-    body += "\n_Estimate = competition's recent rate + screen adjustment. Filters, not guarantees. Informational only._"
-    return f"⚽ Goals Top {len(picks)} for {today:%a %b} {today.day} ({len(upcoming)} fixtures screened)", body
+        body += f"\n\n📈 Last 90 days: **{h} of {k}** top picks came in ({h / k:.0%}); we expected {est:.0%}."
+    body += "\n\n_Likelihoods are estimates, not guarantees. Informational only - not betting advice._"
+    top = "today's top pick" if len(picks) == 1 else f"today's top {len(picks)} picks"
+    return f"Goals: {top} · {today:%a %b} {today.day}", body
 
 
 def results_line(df: pd.DataFrame | None = None, day=None, db_path: Path | None = None) -> str | None:

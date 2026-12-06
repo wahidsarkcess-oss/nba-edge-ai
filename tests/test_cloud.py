@@ -444,6 +444,55 @@ def test_daily_backup_created_once_and_pruned(db_path, fake_github, monkeypatch)
     assert storage._restore_backup_impl(f"{today:%Y-%m-%d}")["restored"].startswith("backup-")
 
 
+def test_tapping_a_message_opens_its_app_page(db_path, monkeypatch):
+    from nba_edge import scheduler_job
+    from nba_edge.cloud import notify
+    posts = []
+
+    class R:
+        status_code = 200
+    monkeypatch.setattr(notify.requests, "post", lambda url, data, timeout, headers: posts.append(headers) or R())
+    monkeypatch.setenv("NBA_EDGE_NTFY_TOPIC", "test-topic")
+    monkeypatch.delenv("NBA_EDGE_APP_URL", raising=False)
+    assert notify.send("t", "b", page="match_centre")
+    assert "Click" not in posts[-1] and "Actions" not in posts[-1]          # no app address: as before
+    for bad in ("", "   ", "not-a-url", "javascript:alert(1)"):
+        monkeypatch.setenv("NBA_EDGE_APP_URL", bad)
+        notify.send("t", "b", page="match_centre")
+        assert "Click" not in posts[-1]
+    monkeypatch.setenv("NBA_EDGE_APP_URL", "https://edge.example.app/")
+    notify.send("t", "b", page="match_centre")
+    assert posts[-1]["Click"] == "https://edge.example.app/match_centre"
+    assert posts[-1]["Actions"] == "view, Open in app, https://edge.example.app/match_centre"
+    assert posts[-1]["Markdown"] == "yes" and posts[-1]["Tags"] == "agent,basketball"
+    notify.send("t", "b")
+    assert "Click" not in posts[-1]                                         # no page: no link
+    # the pipeline sends each message to its page: picks -> Match Centre, failures -> Data Collection
+    pages = []
+    monkeypatch.setattr(notify, "send", lambda title, msg, **k: pages.append((title, k.get("page"))) or True)
+    monkeypatch.setattr(notify, "predictions_message", lambda since, db_path=None: ("picks", "x"))
+    monkeypatch.setattr(storage, "pull", lambda *a, **k: {})
+    monkeypatch.setattr(storage, "push", lambda *a, **k: {})
+    monkeypatch.setattr(scheduler_job, "main", lambda argv: 0)
+    cloud_job.main(["run"])
+    assert ("picks", "match_centre") in pages
+    pages.clear()
+    monkeypatch.setattr(scheduler_job, "main", lambda argv: 3)
+    cloud_job.main(["cycle"])
+    assert pages == [("NBA EDGE: cycle job failed", "data_collection")]
+
+
+def test_message_pages_exist():
+    from pathlib import Path
+    import re
+    root = Path(__file__).resolve().parent.parent
+    used = set(re.findall(r'page="(\w+)"', (root / "nba_edge/cloud/job.py").read_text(encoding="utf-8")))
+    assert used >= {"match_centre", "performance_record", "goals_screener"}
+    for page in used:                                                       # every link points at a real page
+        assert (root / "app_pages" / f"{page}.py").exists(), page
+        assert f"app_pages/{page}.py" in (root / "streamlit_app.py").read_text(encoding="utf-8"), page
+
+
 def test_notifications_after_run_and_on_failure(db_path, monkeypatch):
     from nba_edge import scheduler_job
     from nba_edge.cloud import notify
@@ -472,8 +521,10 @@ def test_notification_messages_from_database(db_path):
                     "VALUES ('0022600001', '2026-11-19T16:41:00+00:00', 'v1', 'production', '2026-11-19', "
                     "'2026-11-20T01:00:00Z', 1, 2, 'MEM', 'GSW', 0.62, 0.38, 231.0)")
     title, body = notify.predictions_message("2026-11-19T16:40:00+00:00")
-    assert title == "NBA EDGE: 1 prediction(s) for 2026-11-19"
-    assert "Golden State Warriors @ Memphis Grizzlies" in body and "MEM 62%" in body and "8:00 PM ET" in body and "total 231" in body
+    assert title == "NBA picks · Thu Nov 19: 1 game"
+    assert "Tracking only" not in body                                   # nothing tracked: no legend for it
+    assert "Golden State Warriors @ Memphis Grizzlies" in body and "Memphis Grizzlies to win** · 62% likely" in body
+    assert "8:00 PM ET" in body and "Total points: about 231" in body
     assert notify.predictions_message("2026-11-19T17:00:00+00:00") is None
 
 
@@ -487,4 +538,4 @@ def test_predictions_message_includes_predicted_score(db_path):
                     "'production', '2026-11-19', '2026-11-20T01:00:00Z', 1, 2, 'MEM', 'GSW', 0.62, 0.38, 231.0, "
                     "118.4, 112.6)")
     _, body = notify.predictions_message("2026-11-19T16:40:00+00:00")
-    assert "pred GSW 113-118 MEM" in body and "total 231" in body
+    assert "Predicted score: GSW 113 – 118 MEM" in body and "Total points: about 231" in body

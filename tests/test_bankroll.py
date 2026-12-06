@@ -142,4 +142,4 @@ def test_results_message_includes_running_record(edb):
     from nba_edge.cloud.notify import results_message
     _eligible_game(edb, p=0.6, home_won=True)
     _, body = results_message(edb, today=date(2026, 1, 10))
-    assert "ROI +80.0%" in body and "beat the close 1/1" in body
+    assert "ROI +80.0%" in body and "beat the closing price 1 of 1 times" in body

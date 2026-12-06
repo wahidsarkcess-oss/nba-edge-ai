@@ -261,13 +261,13 @@ def test_phone_message_and_spotlight_show_the_active_total(ui_env):
     m = am.short_version(ui_env["m"])
     leg_row = read_sql("SELECT pred_total, model_version FROM predictions", path=ui_env["db"]).iloc[0]
     _, body = notify.predictions_message("2000-01-01T00:00:00+00:00", ui_env["db"])
-    assert f"total {ui_env['m_total']:.0f} ({m})" in body
+    assert f"Total points: about {ui_env['m_total']:.0f} (model {m})" in body
     if round(leg_row["pred_total"]) != round(ui_env["m_total"]):
-        assert f"total {leg_row['pred_total']:.0f}" not in body           # the legacy total is not shown as well
+        assert f"about {leg_row['pred_total']:.0f}" not in body           # the legacy total is not shown as well
     picks = spotlight.build(ui_env["db"], now=NOW)["picks"]
     assert picks                                                         # the fixture is upcoming relative to NOW
     assert picks[0]["total"] == pytest.approx(ui_env["m_total"]) and picks[0]["total_model"] == ui_env["m"]
     # after a totals rollback the same surfaces fall back to the legacy record, labelled with its version
     pr.rollback_market("total")
     _, body = notify.predictions_message("2000-01-01T00:00:00+00:00", ui_env["db"])
-    assert f"total {leg_row['pred_total']:.0f} ({am.short_version(leg_row['model_version'])})" in body
+    assert f"Total points: about {leg_row['pred_total']:.0f} (model {am.short_version(leg_row['model_version'])})" in body

@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 
-from nba_edge.teams import matchup
+from nba_edge.teams import full_name, matchup
 from nba_edge.db import read_sql
 
 ET = ZoneInfo("America/New_York")
@@ -33,15 +33,28 @@ def configured() -> bool:
     return bool(os.environ.get("NBA_EDGE_NTFY_TOPIC", "").strip())
 
 
-def send(title: str, message: str, priority: str = "default", tags: str = "basketball") -> bool:
+def app_link(page: str | None) -> str | None:
+    """The app page a notification opens when tapped: NBA_EDGE_APP_URL (the Streamlit app's address) + the
+    page's path ('match_centre'). None when the address is not configured or there is no page."""
+    base = os.environ.get("NBA_EDGE_APP_URL", "").strip().rstrip("/")
+    if not base or not page or not base.startswith(("https://", "http://")):
+        return None
+    return f"{base}/{page.strip('/')}"
+
+
+def send(title: str, message: str, priority: str = "default", tags: str = "basketball",
+         page: str | None = None) -> bool:
     topic = os.environ.get("NBA_EDGE_NTFY_TOPIC", "").strip()
     if not topic:
         return False
     server = os.environ.get("NBA_EDGE_NTFY_SERVER", "https://ntfy.sh").rstrip("/")
+    headers = {"Title": title.encode("utf-8"), "Priority": priority, "Tags": f"agent,{tags}", "Markdown": "yes"}
+    link = app_link(page)
+    if link:   # tap the notification (or its button) to open that page of the app
+        headers["Click"] = link
+        headers["Actions"] = f"view, Open in app, {link}"
     try:
-        r = requests.post(f"{server}/{topic}", data=message.encode("utf-8"), timeout=15,
-                          headers={"Title": title.encode("utf-8"), "Priority": priority, "Tags": f"agent,{tags}",
-                                   "Markdown": "yes"})
+        r = requests.post(f"{server}/{topic}", data=message.encode("utf-8"), timeout=15, headers=headers)
         return r.status_code < 300
     except requests.RequestException:
         return False
@@ -141,29 +154,30 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
         p = p[[max(game_edges(pid), default=float("-inf")) >= threshold for pid in p["prediction_id"]]]
         if p.empty:
             what = "moneyline, spread or total" if mode == "value" else "moneyline"
-            return (f"NBA EDGE: no value picks for {day}",
-                    f"{total} game(s) predicted; no {what} pick beat the market by "
-                    f"{threshold:g}+ pp.\n\n_Informational only._")
+            return (f"NBA picks · {_nice_day(day)}: no value bets",
+                    f"{_n(total, 'game')} predicted, but no {what} pick beats the bookmakers' chance by "
+                    f"{threshold:g}+ percentage points today.\n\n_Informational only - not betting advice._")
     hot = 3.0 if threshold <= 0 else threshold
-    lines, ou_lines, n_value = [], [], 0
+    nice = _nice_day(day)
+    blocks, ou_lines, n_value = [], [], 0
     for r in p.itertuples():
         pick, prob = (r.home_team, r.home_win_prob) if r.home_win_prob >= 0.5 else (r.away_team, 1 - r.home_win_prob)
-        tip = ""
+        rows = [f"**{matchup(r.away_team, r.home_team)}**"]
         if r.tipoff_utc:
             t_et = datetime.fromisoformat(str(r.tipoff_utc).replace("Z", "+00:00")).astimezone(ET)
-            tip = t_et.strftime("%I:%M %p").lstrip("0") + " ET"
-        line = f"**{matchup(r.away_team, r.home_team)}** {tip} - {pick} {prob:.0%}"
+            rows.append(t_et.strftime("%I:%M %p").lstrip("0") + " ET")
+        rows.append(f"👉 **{full_name(pick)} to win** · {prob:.0%} likely")
         if pd.notna(r.pred_away_pts) and pd.notna(r.pred_home_pts):   # predicted score, away-home like the matchup
-            line += f", pred {r.away_team} {r.pred_away_pts:.0f}-{r.pred_home_pts:.0f} {r.home_team}"
+            rows.append(f"Predicted score: {r.away_team} {r.pred_away_pts:.0f} – {r.pred_home_pts:.0f} {r.home_team}")
         a_total, a_model = act.get(r.prediction_id, (None, None))
         if a_total is not None and a_total == a_total:
-            line += f", total {a_total:.0f} ({short_version(a_model)})"
+            rows.append(f"Total points: about {a_total:.0f} (model {short_version(a_model)})")
         e = edges.get(r.prediction_id)
         if e is not None:
             fire = e["edge_pp"] >= hot
             n_value += fire
-            line += (f"\n  {'🔥 ' if fire else ''}ML {e['team']} {e['edge_pp']:+.1f} pp @ {e['odds']:.2f} "
-                     f"(EV {e['ev']:+.0%})")
+            rows.append(f"{'🔥 Value: ' if fire else 'Price: '}{e['team']} to win at {e['odds']:.2f} · "
+                        f"edge {e['edge_pp']:+.1f}% (EV {e['ev']:+.0%})")
         for market in ("spread", "total") if mode != "off" else ():
             m = (picks.get(r.prediction_id) or {}).get(market)
             if m is None:
@@ -171,34 +185,48 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
             if mode == "value":
                 fire = m["edge_pp"] >= hot
                 n_value += fire
-                text = f"{m['label']}: {m['prob']:.0%} ({m['edge_pp']:+.1f} pp @ {m['odds']:.2f})"
+                text = (f"**{m['label']}** at {m['odds']:.2f} · {m['prob']:.0%} likely, "
+                        f"edge {m['edge_pp']:+.1f}%")
                 prefix = "🔥 " if fire else ""
             else:
-                text, prefix = f"{m['label']} @ {m['odds']:.2f} _(tracking)_", ""
+                text, prefix = f"**{m['label']}** at {m['odds']:.2f} _(tracking only)_", ""
             if market == "spread":
-                line += f"\n  {prefix}spread {text}"
+                rows.append(f"{prefix}Spread: {text}")
             else:  # over/under picks get their own section below the games
                 # the pick's own model and projection (the active TOTALS model, like the total above)
                 mv = short_version(m.get("model_version") or r.model_version)
                 proj = m.get("projection")
-                model = f" · {mv} model {proj:.0f}" if proj is not None and proj == proj else f" · {mv}"
-                ou_lines.append(f"{prefix}**{matchup(r.away_team, r.home_team)}** {text}{model}")
-        lines.append(line)
+                model = (f" · model {mv} projects {proj:.0f}" if proj is not None and proj == proj
+                         else f" (model {mv})")
+                ou_lines.append(f"{prefix}{matchup(r.away_team, r.home_team)}: {text}{model}")
+        blocks.append("  \n".join(rows))   # ntfy Markdown: two trailing spaces = line break inside a block
     if threshold > 0:
-        title = f"NBA EDGE: {n_value} value pick(s) in {len(p)} of {total} games for {day}"
-        foot = (f"\n\n_🔥 = edge >= {threshold:g} pp vs the no-vig market "
-                f"({'moneyline, spread, total' if mode == 'value' else 'moneyline'}).")
-        foot += (" Spread/total picks are tracked, not rated: unproven so far." if mode == "track" else "")
-        foot += " Informational only._"
+        title = f"NBA picks · {nice}: {_n(n_value, 'value bet')} in {len(p)} of {_n(total, 'game')}"
     else:
-        title = f"NBA EDGE: {len(p)} prediction(s) for {day}"
-        foot = ("\n\n_🔥 = edge >= 3 pp vs the no-vig market."
-                + (" Spread/total picks are tracked, not rated: unproven so far." if mode == "track" else "")
-                + " Informational only._")
-    body = "\n".join(lines)
+        title = f"NBA picks · {nice}: {_n(len(p), 'game')}"
+    which = "moneyline, spread or total" if mode == "value" else "moneyline"
+    foot = (f"\n\n_🔥 Value = our chance beats the bookmakers' (margin removed) by at least "
+            f"{hot:g} percentage points on the {which}. Edge = our chance minus theirs; EV = expected return per "
+            "unit staked.")
+    body = "\n\n".join(blocks)
+    tracked = mode == "track" and (ou_lines or "_(tracking only)_" in body)
+    foot += (" Tracking only = shown to build a record, not rated yet." if tracked else "")
+    foot += " Informational only - not betting advice._"
     if ou_lines:
-        body += "\n\n**🎯 Over / Under**\n" + "\n".join(ou_lines)
+        body += ("\n\n**🎯 Over / Under**" + (" _(tracking only)_" if mode == "track" else "") + "\n\n"
+                 + "  \n".join(ou_lines))
     return title, body + foot
+
+
+def _n(k: int, word: str) -> str:
+    """'1 game', '3 games'."""
+    return f"{k} {word}" if k == 1 else f"{k} {word}s"
+
+
+def _nice_day(day) -> str:
+    """'2026-01-09' -> 'Fri Jan 9'."""
+    d = pd.Timestamp(day)
+    return f"{d:%a %b} {d.day}"
 
 
 def results_message(db_path=None, today=None) -> tuple[str, str] | None:
@@ -209,11 +237,12 @@ def results_message(db_path=None, today=None) -> tuple[str, str] | None:
     p = p.dropna(subset=["correct"])
     if p.empty:   # no NBA games that day: still report other leagues
         leagues = _league_result_lines(db_path, day)
-        return (f"NBA EDGE: results for {day:%b %d}", leagues) if leagues else None
+        return (f"Results · {day:%a %b} {day.day}", leagues.replace("\n", "  \n")) if leagues else None
     hits = int(p["correct"].sum())
-    rows = [f"{'✅' if c else '❌'} {a} {ap:.0f} @ {h} {hp:.0f}" for a, h, ap, hp, c in
-            zip(p["away_team"], p["home_team"], p["actual_away_pts"], p["actual_home_pts"], p["correct"])]
-    body = "\n".join(rows)
+    rows = [f"{'✅' if c else '❌'} {a} {ap:.0f} @ {h} {hp:.0f} · picked {h if hw >= 0.5 else a}"
+            for a, h, ap, hp, hw, c in zip(p["away_team"], p["home_team"], p["actual_away_pts"],
+                                           p["actual_home_pts"], p["home_win_prob"], p["correct"])]
+    body = "  \n".join(rows)
     ats = spread_total_record_line(db_path, f"{day:%Y-%m-%d}")
     if ats:
         body += "\n\n" + ats
@@ -222,8 +251,8 @@ def results_message(db_path=None, today=None) -> tuple[str, str] | None:
         body += "\n\n" + record
     leagues = _league_result_lines(db_path, day)
     if leagues:
-        body += "\n" + leagues
-    return f"NBA EDGE: {hits}/{len(p)} correct on {day:%b %d}", body
+        body += "\n\n" + leagues.replace("\n", "  \n")
+    return f"NBA results · {day:%a %b} {day.day}: {hits} of {len(p)} picks right", body
 
 
 def _league_result_lines(db_path=None, day=None) -> str:
@@ -254,12 +283,12 @@ def spread_total_record_line(db_path=None, game_date: str | None = None) -> str 
     except Exception:  # noqa: BLE001 - context only
         return None
     parts = []
-    for market, label in (("spread", "Spread"), ("total", "Totals")):
+    for market, label in (("spread", "Spread picks"), ("total", "Over/under picks")):
         graded = [m for g in picks.values() if (m := g.get(market)) and m["result"] not in (None, "push")]
         if graded:
             w = sum(m["result"] == m["side"] for m in graded)
             parts.append(f"{label} {w}-{len(graded) - w}")
-    return ("_" + " · ".join(parts) + "._") if parts else None
+    return ("_Tracking: " + " · ".join(parts) + "._") if parts else None
 
 
 def running_record_line(db_path=None) -> str | None:
@@ -272,11 +301,11 @@ def running_record_line(db_path=None) -> str | None:
         return None
     parts = []
     if s["placed"]:
-        parts.append(f"{s['wins']}-{s['losses']}, {s['profit']:+.2f}u, ROI {s['roi_pct']:+.1f}%")
+        parts.append(f"{s['wins']} won, {s['losses']} lost · {s['profit']:+.2f} units (ROI {s['roi_pct']:+.1f}%)")
     if s["clv_bets"]:
         beat = round(s["beat_close_rate"] * s["clv_bets"])
-        parts.append(f"beat the close {beat}/{s['clv_bets']} (avg CLV {s['avg_clv_price_pct']:+.2f}%)")
-    return ("_Moneyline picks to date (flat stakes): " + "; ".join(parts) + "._") if parts else None
+        parts.append(f"beat the closing price {beat} of {s['clv_bets']} times (avg {s['avg_clv_price_pct']:+.2f}%)")
+    return ("📈 **Moneyline so far** (1 unit per pick): " + " · ".join(parts)) if parts else None
 
 
 def failure_message(job: str, codes: dict, error: str | None = None) -> tuple[str, str]:
@@ -303,7 +332,7 @@ def weekly_message(db_path=None, today=None) -> tuple[str, str] | None:
     key = p["game_id"].fillna("manual-" + p["prediction_id"].astype(str))
     p = p.assign(_k=key).sort_values(["created_at", "prediction_id"]).drop_duplicates("_k")
     hits = int(p["correct"].sum())
-    out = [f"**Straight up:** {hits}-{len(p) - hits} ({hits / len(p):.0%})"]
+    out = [f"✅ **Winners picked:** {hits} of {len(p)} ({hits / len(p):.0%})"]
     try:
         from nba_edge.markets.bankroll import run, summarize
         r = run(db_path)
@@ -312,11 +341,12 @@ def weekly_message(db_path=None, today=None) -> tuple[str, str] | None:
         sim = sim[(sim["game_date"] >= lo) & (sim["game_date"] <= hi)] if len(sim) else sim
         s = summarize(b, sim)
         if s["placed"]:
-            out.append(f"**Moneyline (flat 1u):** {s['wins']}-{s['losses']}, {s['profit']:+.2f}u, "
-                       f"ROI {s['roi_pct']:+.1f}%")
+            out.append(f"💰 **Moneyline, 1 unit per pick:** {s['wins']} won, {s['losses']} lost · "
+                       f"{s['profit']:+.2f} units (ROI {s['roi_pct']:+.1f}%)")
         if s["clv_bets"]:
             beat = round(s["beat_close_rate"] * s["clv_bets"])
-            out.append(f"**Closing line:** beat it {beat}/{s['clv_bets']}, avg CLV {s['avg_clv_price_pct']:+.2f}%")
+            out.append(f"📉 **Beat the closing price:** {beat} of {s['clv_bets']} picks "
+                       f"(avg {s['avg_clv_price_pct']:+.2f}%)")
     except Exception:  # noqa: BLE001, S110 - market context is optional
         pass
     try:
@@ -327,7 +357,7 @@ def weekly_message(db_path=None, today=None) -> tuple[str, str] | None:
             t = t.dropna(subset=["lean_correct"]).drop_duplicates("prediction_id")
             if len(t):
                 th = int(t["lean_correct"].sum())
-                out.append(f"**Totals (O/U lean):** {th}-{len(t) - th}")
+                out.append(f"🎯 **Over/under leans:** {th} right, {len(t) - th} wrong")
     except Exception:  # noqa: BLE001, S110 - totals are optional
         pass
     conf = p.assign(conf=(p["home_win_prob"] - 0.5).abs() + 0.5,
@@ -336,14 +366,15 @@ def weekly_message(db_path=None, today=None) -> tuple[str, str] | None:
                     + d["home_team"] + " " + d["actual_home_pts"].map("{:.0f}".format))
     best = conf[conf["correct"] == 1].sort_values("conf").tail(1)
     worst = conf[conf["correct"] == 0].sort_values("conf").tail(1)
-    for label, d in (("Best call", best), ("Worst miss", worst)):
+    for label, d in (("⭐ Best call", best), ("💥 Worst miss", worst)):
         if len(d):
             x = d.iloc[0]
-            out.append(f"**{label}:** {x['pick']} {x['conf']:.0%} - {x['game']}")
+            out.append(f"**{label}:** {x['pick']} at {x['conf']:.0%} · {x['game']}")
+    body = "  \n".join(out)
     record = running_record_line(db_path)
     if record:
-        out.append("\n" + record)
-    return f"NBA EDGE week {start:%b %d}-{end:%b %d}: {hits}/{len(p)} correct", "\n".join(out)
+        body += "\n\n" + record
+    return f"NBA week {start:%b} {start.day} – {end:%b} {end.day}: {hits} of {len(p)} picks right", body
 
 
 def pregame_threshold_pp() -> float:
@@ -376,23 +407,25 @@ def pregame_message(since_iso: str, db_path=None) -> tuple[str, str] | None:
         if r["tipoff_utc"]:
             tip = datetime.fromisoformat(str(r["tipoff_utc"]).replace("Z", "+00:00")).astimezone(ET)
             tip = tip.strftime("%I:%M %p").lstrip("0") + " ET"
-        line = f"{'🔄' if flipped else '⚠️'} **{r['away_team']} @ {r['home_team']}** {tip} - {team} {before:.0%} → {after:.0%} ({move:+.0f} pp)"
+        rows = [f"{'🔄' if flipped else '⚠️'} **{r['away_team']} @ {r['home_team']}** {tip}".rstrip()]
         if flipped:
             other = r["away_team"] if home_pick else r["home_team"]
-            line += f", pick flips to {other}"
+            rows.append(f"Pick changes to **{other}**: {team}'s chance {before:.0%} → {after:.0%} ({move:+.0f} points)")
+        else:
+            rows.append(f"{team}'s chance {before:.0%} → {after:.0%} ({move:+.0f} points), still the pick")
         ch = lineup_changes(r)
-        for key, label in (("out", "now out"), ("back", "back")):
+        for key, label in (("out", "Now out"), ("back", "Back")):
             named = [f"{n} ({r['home_team'] if s == 'home' else r['away_team']})" for s in ("home", "away")
                      for n in ch[key][s]]
             if named:
-                line += f"\n  {label}: " + ", ".join(named)
+                rows.append(f"{label}: " + ", ".join(named))
         from nba_edge.active_models import short_version
         mv = short_version(r.get("model_version"))
-        line += (f"\n  margin (home) {r['orig_margin']:+.1f} → {r['pred_margin']:+.1f}, "
-                 f"total ({mv}) {r['orig_total']:.0f} → {r['pred_total']:.0f}")
-        lines.append(line)
+        rows.append(f"Home margin {r['orig_margin']:+.1f} → {r['pred_margin']:+.1f} · total points (model {mv}) "
+                    f"{r['orig_total']:.0f} → {r['pred_total']:.0f}")
+        lines.append("  \n".join(rows))
     if not lines:
         return None
-    return (f"NBA EDGE: pregame update on {len(lines)} game(s)",
-            "\n".join(lines) + "\n\n_Re-run with the latest injury report and results; the original pick stays "
-            "the scored record. Informational only._")
+    return (f"NBA pre-game update: {_n(len(lines), 'game')} changed",
+            "\n\n".join(lines) + "\n\n_Re-checked with the latest injury report. The original pick stays the "
+            "scored record. Informational only - not betting advice._")

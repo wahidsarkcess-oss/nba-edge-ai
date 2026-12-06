@@ -67,8 +67,13 @@ def test_goals_message_lists_six_of_six_fixtures(league):
     df = goals.screen_league("epl", league)
     now = df.loc[df["status"] == "scheduled", "t"].min() - timedelta(hours=2)
     title, body = goals.goals_message(df, now=now)
-    assert title.startswith("⚽ Goals Top 1 for ") and title.endswith("(2 fixtures screened)")
-    assert "1. **A vs B** (Premier League, " in body and "Over 1.5" in body and "6/6" in body and "C vs D" not in body
+    assert title.startswith("Goals: today's top pick · ") and "⚽" not in title   # ntfy's soccer tag adds the ball
+    assert body.startswith("The match most likely to hit its goals pick") and "out of 2 checked" in body and "C v D" not in body
+    block = body.split("\n\n")[1].split("  \n")                                  # one block per match, hard breaks
+    assert block[0] == "**1. A v B**" and block[1].endswith("· Premier League")
+    assert block[2].startswith("👉 **2 or more goals** · ") and block[2].endswith("% likely")
+    assert "risk (6/6 checks passed)" in block[3]
+    assert "Over 1.5" not in body and "pred " not in body                           # no shorthand
 
 
 def test_soccer_refresh_gate_and_force(db_path, monkeypatch):
@@ -163,7 +168,7 @@ def test_goals_message_shows_predicted_goals(league):
                     "('epl', ?, '2026-10-01T00:00:00+00:00', 'epl-goals-v1', '2026-10-12', 'A', 'B', 'A', 'B', 0.5, "
                     "0.25, 2.14, 1.38)", (up["game_id"],))
     _, body = goals.goals_message(df, now=up["t"] - timedelta(hours=2), db_path=league)
-    assert "· pred 2.1-1.4" in body
+    assert "· expected score 2–1" in body                 # 2.14 - 1.38 expected goals
 
 
 def test_other_markets_estimates_hits_and_model_double_chance(league):

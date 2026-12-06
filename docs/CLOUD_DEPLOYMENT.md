@@ -154,6 +154,13 @@ When the win probability of the original pick moves at least 3 points, or the pi
 change, who is newly out or back, and the new margin and total. Settings (repository variable or secret):
 `NBA_EDGE_NTFY_PREGAME_PP` (alert threshold, `0` = no alerts) and `NBA_EDGE_PREGAME_MINUTES` (window, default 90).
 
+**Tap to open the app.** Set the repository variable `NBA_EDGE_APP_URL` to the Streamlit app's address (e.g.
+`https://your-app.streamlit.app`, Settings → Secrets and variables → Actions → Variables). Each phone message
+then opens its page when tapped and shows an "Open in app" button: picks and pre-game updates → Match Centre,
+results and the weekly summary → Performance Record, goals → Goals Screener, other leagues → More Leagues,
+accumulators → Accumulator Builder, line moves → Market Movement, job failures → Data Collection Monitor. Not set
+(or not an http(s) address): messages are sent exactly as before, without a link.
+
 ## Totals & Spreads page
 
 Markets → Totals & Spreads compares saved predictions with game totals (ESPN / DraftKings) and point spreads
