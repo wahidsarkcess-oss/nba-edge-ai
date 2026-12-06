@@ -68,13 +68,34 @@ def sync() -> dict:
     return state
 
 
-def sidebar_notice(state: dict) -> None:
-    with st.sidebar:
-        if state.get("error"):
-            st.warning(f"Cloud data refresh failed - showing the last loaded copy. {state['error']}",
+def sidebar_alert(state: dict) -> None:
+    """The sidebar stays navigation only: a one-line warning when the cloud refresh failed (details on the
+    System Status page), nothing otherwise."""
+    if state.get("error"):
+        with st.sidebar:
+            st.warning("Cloud data refresh failed - showing the last loaded copy. Details: System Status.",
                        icon=":material/cloud_off:")
-        db = (state.get("result") or {}).get("db", "")
-        st.caption(":material/cloud: Cloud view - data is collected automatically every 30 min (2 h overnight) "
-                   f"and reloaded here every {_refresh_minutes()} min. Changes made in this app (predictions, "
-                   "imports, training, manual statuses) are not saved." + (f"  \nLast download: {db}" if db
-                                                                        and db != "unchanged" else ""))
+
+
+def status_panel() -> None:
+    """Cloud data details for the System Status page (formerly in the sidebar)."""
+    import datetime as _dt
+    if not enabled():
+        st.caption(":material/computer: Local run - the app reads and writes its own database directly.")
+        return
+    state = _sync_state()
+    res = state.get("result") or {}
+    checked = (_dt.datetime.fromtimestamp(state["last_check"], _dt.UTC).strftime("%Y-%m-%d %H:%M UTC")
+               if state.get("last_check") else "not yet")
+    if state.get("error"):
+        st.warning(f"Cloud data refresh failed - showing the last loaded copy. {state['error']}",
+                   icon=":material/cloud_off:")
+    db = res.get("db", "")
+    rows = [("Data source", "Cloud data store (written by the scheduled pipeline)"),
+            ("Collected", "Automatically every 30 min (2 h overnight)"),
+            ("Reloaded here", f"Every {_refresh_minutes()} min, only when the data changed"),
+            ("Last check", checked),
+            ("Last download", db if db and db != "unchanged" else "unchanged since the app started")]
+    st.dataframe([{"Item": k, "Value": v} for k, v in rows], hide_index=True, width="stretch")
+    st.caption("Changes made in this app (predictions, imports, training, manual statuses) are not saved: the "
+               "next refresh replaces them with the pipeline's copy.")

@@ -47,17 +47,44 @@ h2, h3 { font-weight: 700 !important; letter-spacing: -0.015em; }
 
 /* stat cards */
 [data-testid="stMetric"] {
-  background: linear-gradient(160deg, var(--edge-surface) 0%, var(--edge-surface-2) 100%);
+  background: var(--edge-surface);
   border-color: var(--edge-line) !important;
   box-shadow: 0 1px 2px rgba(16,24,40,0.05);
 }
 [data-testid="stMetricValue"] { font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
 [data-testid="stMetricLabel"] p { color: var(--edge-muted) !important; font-weight: 500; }
 
-/* bordered containers (game cards, panels) */
+/* bordered containers (game cards, panels): one card style everywhere */
 [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"]) {
-  background: linear-gradient(160deg, var(--edge-surface) 0%, var(--edge-surface-2) 100%);
+  background: var(--edge-surface); border-radius: 14px; box-shadow: 0 1px 2px rgba(16,24,40,0.04);
 }
+[data-testid="stExpander"] details { border-radius: 12px; background: var(--edge-surface); }
+[data-testid="stDataFrame"], [data-testid="stTable"] { border-radius: 10px; }
+[data-testid="stCaptionContainer"] { color: var(--edge-muted); }
+
+/* no sideways scrolling: wide content (tables, card rails) scrolls inside itself */
+[data-testid="stMainBlockContainer"] { max-width: 100%; overflow-x: clip; }
+
+/* ---- sidebar: navigation first, quiet everything else ---- */
+[data-testid="stSidebarHeader"] { padding-bottom: 0.25rem; }
+[data-testid="stSidebarNav"] { padding-top: 0.25rem; }
+[data-testid="stNavSectionHeader"] { margin-top: 0.85rem; padding: 0.25rem 0.5rem; border-radius: 8px; }
+[data-testid="stNavSectionHeader"] p, [data-testid="stNavSectionHeader"] span {
+  color: var(--edge-muted) !important; font-size: 0.7rem !important; font-weight: 700 !important;
+  letter-spacing: 0.08em; text-transform: uppercase; }
+[data-testid="stNavSectionHeader"]:hover { background: #F3F4F6; }
+[data-testid="stSidebarNavLink"] { border-radius: 8px; min-height: 2.15rem; margin: 1px 0; }
+[data-testid="stSidebarNavLink"] span { color: #374151; font-weight: 500; }
+[data-testid="stSidebarNavLink"] [data-testid="stIconMaterial"] { color: #9CA3AF; }
+[data-testid="stSidebarNavLink"]:hover { background: #F3F4F6; }
+[data-testid="stSidebarNavLink"][aria-current="page"] {
+  background: rgba(194,65,12,0.08) !important; box-shadow: inset 3px 0 0 var(--edge-accent); }
+[data-testid="stSidebarNavLink"][aria-current="page"] span,
+[data-testid="stSidebarNavLink"][aria-current="page"] [data-testid="stIconMaterial"] {
+  color: var(--edge-accent-2) !important; font-weight: 600; }
+[data-testid="stSidebarUserContent"] { padding-top: 0.5rem; }
+.st-key-edge_preview { background: #F8F9FB; border-radius: 12px !important; }
+.st-key-edge_preview label p { font-weight: 600; font-size: 0.85rem; }
 
 /* primary buttons: subtle accent gradient */
 button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(:disabled) {
@@ -168,7 +195,7 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
 .edge-cards { display: flex; flex-direction: column; gap: 0.6rem; }
 @media (min-width: 900px) { .edge-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); } }
 .edge-card { display: flex; flex-direction: column; gap: 0.6rem; padding: 0.85rem 0.9rem; border-radius: 16px;
-  border: 1px solid var(--edge-line); background: linear-gradient(160deg, var(--edge-surface) 0%, var(--edge-surface-2) 100%);
+  border: 1px solid var(--edge-line); background: var(--edge-surface);
   box-shadow: 0 1px 2px rgba(16,24,40,0.05); }
 .edge-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem; }
 .edge-card-foot { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;
@@ -187,6 +214,12 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
 .st-key-edge_mobile_nav { display: none !important; }
 
 @media (max-width: 640px) {
+  /* navigation drawer: slides over part of the page, not all of it; roomy touch targets */
+  section[data-testid="stSidebar"] { width: min(19rem, 86vw) !important; min-width: 0 !important;
+    max-width: 86vw !important; box-shadow: 0 0 32px rgba(16,24,40,0.18); }
+  [data-testid="stSidebarNavLink"] { min-height: 2.65rem; }
+  [data-testid="stNavSectionHeader"] { min-height: 2.4rem; }
+
   [data-testid="stMainBlockContainer"], .block-container {
     padding: 3.4rem 0.9rem 10.5rem !important;
   }

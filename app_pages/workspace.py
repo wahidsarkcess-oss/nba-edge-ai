@@ -1,4 +1,5 @@
-"""Workspace (personal only): system health and private research notes. Read-only for every prediction,
+"""System Status (personal only; file kept as workspace.py so its URL is unchanged): app and cloud data status,
+system health and private research notes. Read-only for every prediction,
 settlement and model record; notes are the owner's own text stored outside the database."""
 
 import json
@@ -6,7 +7,7 @@ import json
 import pandas as pd
 import streamlit as st
 
-from nba_edge import access
+from nba_edge import __version__, access
 from nba_edge import research_notes as RN
 from nba_edge.active_models import champion_banner
 from nba_edge.db import read_sql
@@ -15,7 +16,7 @@ from nba_edge.ui import intel as U
 access.require("system_health")
 access.require("research_notes")
 
-t_health, t_notes = st.tabs([":material/monitor_heart: System health", ":material/edit_note: Research notes"])
+t_health, t_notes = st.tabs([":material/monitor_heart: System status", ":material/edit_note: Research notes"])
 
 
 @st.cache_data(ttl=120, show_spinner=False)
@@ -41,6 +42,12 @@ def _health(db: str) -> dict:
 
 
 with t_health:
+    from nba_edge.cloud import app_sync
+    st.markdown("**Application**")
+    st.caption(f"NBA EDGE AI v{__version__} · personal workspace")
+    app_sync.status_panel()
+    st.page_link("app_pages/data_collection.py", label="Data collection status",
+                 icon=":material/fact_check:")
     h = _health(U.db_key())
     st.caption(f"Active models: **{champion_banner(U.champions(), short=False)}**")
     with st.container(horizontal=True):

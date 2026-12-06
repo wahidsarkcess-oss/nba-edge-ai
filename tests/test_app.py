@@ -164,3 +164,46 @@ def test_dashboard_with_games_but_no_features(db_path, sample_csv):
     import_csv_file(sample_csv, db_path=db_path)
     at = _app()
     assert any("rebuild features" in str(c.value).lower() for c in at.caption)
+
+
+# ---------------------------------------------------------------- navigation and sidebar (UI refinement)
+
+SECTIONS = ["Today", "Intelligence", "Analytics", "Markets", "Models", "System"]
+
+
+def _nav_source() -> str:
+    return Path(APP).read_text(encoding="utf-8")
+
+
+def test_every_page_is_in_the_sidebar_exactly_once():
+    import re
+    src = _nav_source()
+    personal = src[src.index("PERSONAL_NAV = {"):src.index("# server side")]
+    registered = re.findall(r'P\("app_pages/(\w+)\.py"', personal)
+    files = sorted(p.stem for p in (Path(APP).parent / "app_pages").glob("*.py"))
+    assert sorted(registered) == files                                    # nothing lost, nothing duplicated
+    assert re.findall(r'^    "(\w+)": \[', personal, re.M) == SECTIONS
+    first = {s: re.findall(r'P\("app_pages/(\w+)\.py"', personal.split(f'"{s}": [')[1].split("],")[0])
+             for s in SECTIONS}
+    assert first["Today"][:5] == ["dashboard", "daily_games", "ensemble_predictions", "accumulator", "goals_screener"]
+    assert first["Intelligence"] == ["intelligence", "team_intelligence", "match_centre", "performance_record"]
+    assert first["Models"][-1] == "feature_lab" and "data_collection" in first["System"]
+    assert 'position="sidebar"' in src and "expanded=True" in src          # collapsible sections, no "View more"
+
+
+def test_every_route_opens(db_path):
+    at = _app()
+    for p in sorted(x.stem for x in (Path(APP).parent / "app_pages").glob("*.py")):
+        at.switch_page(f"app_pages/{p}.py").run()
+        assert not at.exception, (p, at.exception)
+
+
+def test_sidebar_is_navigation_only_and_status_moved(db_path):
+    at = _app()
+    side = " ".join(str(m.value) for m in at.sidebar.markdown) + " ".join(str(c.value) for c in at.sidebar.caption)
+    assert "Cloud view" not in side and "Last download" not in side and "v0." not in side
+    assert [t.label for t in at.sidebar.toggle] == ["Preview as Pro"]       # kept, in its own panel
+    at = _goto(at, "workspace")
+    assert at.title[0].value == "System Status"
+    assert any("NBA EDGE AI v" in c.value for c in at.caption)
+    assert any("Local run" in c.value for c in at.caption)                  # cloud details live here now

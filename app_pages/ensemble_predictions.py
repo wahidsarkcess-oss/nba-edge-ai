@@ -33,6 +33,10 @@ st.caption(f"Model **{version}** ({kind}) · fitted through {fit_through}"
 st.subheader("Matchup predictor", divider="orange")
 teams = D.teams(DB)
 labels = {int(tid): f"{r.team_abbreviation} · {r.team_name}" for tid, r in teams.iterrows()}
+if tg.empty or not labels:   # a model on disk but no games in this database yet
+    st.info("No games in the database yet - import or download seasons in Data Center to predict matchups.",
+            icon=":material/hourglass_empty:")
+    st.stop()
 last_date = pd.to_datetime(tg["game_date"]).max().date()
 
 with st.container(horizontal=True, vertical_alignment="bottom"):

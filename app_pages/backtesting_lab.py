@@ -22,8 +22,12 @@ st.caption("Rolling-origin (expanding window) backtests: for each test season, m
 with st.container(border=True):
     max_folds = max(len(a.get("complete_seasons", [])) - 2, 1)
     with st.container(horizontal=True, vertical_alignment="bottom"):
-        folds = st.slider("Most recent folds to run", 1, max_folds, min(4, max_folds), key="bt_folds",
-                          disabled=not a["ready"], width=360)
+        if max_folds > 1:
+            folds = st.slider("Most recent folds to run", 1, max_folds, min(4, max_folds), key="bt_folds",
+                              disabled=not a["ready"], width=360)
+        else:   # a slider needs two different ends: one possible fold (or no data yet)
+            folds = 1
+            st.caption("Folds to run: **1** (more need more complete seasons)")
         trees = st.select_slider("Trees / rounds", [100, 200, 300], value=200, key="bt_trees",
                                  disabled=not a["ready"])
         bt_lineup = st.toggle("Lineup features", key="bt_lineup", disabled=not lineup_coverage()["ready"])
