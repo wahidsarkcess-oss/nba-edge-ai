@@ -1,0 +1,50 @@
+name: Tests
+
+# Runs the full test suite on every push and on pull requests into main, so a change that breaks the app or the
+# pipeline shows a red check on GitHub before it is merged. Read-only: no secrets, no data store, no deploy.
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true          # a newer push to the same branch replaces the older run
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUNBUFFERED: "1"
+      # never reach the real data store or phone notifications from a test run
+      NBA_EDGE_STORAGE_REPO: ""
+      NBA_EDGE_NTFY_TOPIC: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.15"      # same as the scheduled pipeline
+
+      - name: Restore virtual environment
+        id: venv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: test-venv-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.txt') }}
+
+      - name: Install dependencies
+        if: steps.venv.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip
+          .venv/bin/pip install --quiet -r requirements.txt
+
+      - name: Run tests
+        run: .venv/bin/python -m pytest -p no:cacheprovider -q --durations=10
