@@ -54,10 +54,7 @@ h2, h3 { font-weight: 700 !important; letter-spacing: -0.015em; }
 [data-testid="stMetricValue"] { font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
 [data-testid="stMetricLabel"] p { color: var(--edge-muted) !important; font-weight: 500; }
 
-/* bordered containers (game cards, panels): one card style everywhere */
-[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"]) {
-  background: var(--edge-surface); border-radius: 14px; box-shadow: 0 1px 2px rgba(16,24,40,0.04);
-}
+/* bordered containers (game cards, panels) take their border and radius from the theme (config.toml) */
 [data-testid="stExpander"] details { border-radius: 12px; background: var(--edge-surface); }
 [data-testid="stDataFrame"], [data-testid="stTable"] { border-radius: 10px; }
 [data-testid="stCaptionContainer"] { color: var(--edge-muted); }
@@ -247,7 +244,6 @@ button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(
   [data-testid="stMetricLabel"] p { font-size: 0.72rem !important; line-height: 1.3 !important; }
 
   /* cards */
-  [data-testid="stVerticalBlockBorderWrapper"] { border-radius: 16px !important; }
   .edge-teams { font-size: 1.05rem; }
 
   /* buttons: comfortable touch targets */

@@ -207,3 +207,16 @@ def test_sidebar_is_navigation_only_and_status_moved(db_path):
     assert at.title[0].value == "System Status"
     assert any("NBA EDGE AI v" in c.value for c in at.caption)
     assert any("Local run" in c.value for c in at.caption)                  # cloud details live here now
+
+
+def test_theme_css_targets_exist_in_this_streamlit():
+    """Every data-testid the theme styles must exist in the installed Streamlit frontend; after an upgrade a
+    renamed one would silently drop its style (as stVerticalBlockBorderWrapper did)."""
+    import re
+
+    from nba_edge.ui import theme
+    static = Path(st.__file__).parent / "static" / "static" / "js"
+    bundle = "".join(p.read_text(encoding="utf-8", errors="ignore") for p in static.glob("*.js"))
+    for tid in sorted(set(re.findall(r'data-testid="(\w+)"', theme.CSS))):
+        assert f"`{tid}`" in bundle or f'"{tid}"' in bundle, tid
+    assert '"aria-current":' in bundle                                     # the active page marker
