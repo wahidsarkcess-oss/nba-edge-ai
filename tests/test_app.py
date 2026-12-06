@@ -220,3 +220,16 @@ def test_theme_css_targets_exist_in_this_streamlit():
     for tid in sorted(set(re.findall(r'data-testid="(\w+)"', theme.CSS))):
         assert f"`{tid}`" in bundle or f'"{tid}"' in bundle, tid
     assert '"aria-current":' in bundle                                     # the active page marker
+
+
+def test_app_survives_a_cloud_process_holding_the_old_app_sync(db_path, monkeypatch):
+    """Streamlit Cloud keeps the Python process across deploys: a module imported before the update lacks the
+    new functions. The app must load the new file instead of crashing on every page."""
+    from nba_edge.cloud import app_sync
+    for name in ("sidebar_alert", "status_panel"):
+        monkeypatch.delattr(app_sync, name)
+    at = _app()                                                           # _app asserts no exception
+    assert hasattr(app_sync, "sidebar_alert")
+    monkeypatch.delattr(app_sync, "status_panel")
+    _goto(at, "workspace")
+    assert hasattr(app_sync, "status_panel")

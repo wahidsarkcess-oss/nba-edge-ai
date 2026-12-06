@@ -31,8 +31,12 @@ st.logo(str(_ASSETS / ("logo.svg" if ROLE == access.PERSONAL else "logo_pro.svg"
         icon_image=str(_ASSETS / "icon.svg"))
 
 # Streamlit Community Cloud: load the database/models the scheduled pipeline stores on the data-store release
+import importlib
+
 from nba_edge.cloud import app_sync
 
+if not hasattr(app_sync, "sidebar_alert"):   # Cloud process kept the pre-update module: load the new file once
+    app_sync = importlib.reload(app_sync)
 if app_sync.enabled():
     _cloud_state = app_sync.sync()
     if ROLE == access.PERSONAL:

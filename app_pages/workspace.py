@@ -42,7 +42,11 @@ def _health(db: str) -> dict:
 
 
 with t_health:
+    import importlib
+
     from nba_edge.cloud import app_sync
+    if not hasattr(app_sync, "status_panel"):   # Cloud process kept the pre-update module
+        app_sync = importlib.reload(app_sync)
     st.markdown("**Application**")
     st.caption(f"NBA EDGE AI v{__version__} · personal workspace")
     app_sync.status_panel()
