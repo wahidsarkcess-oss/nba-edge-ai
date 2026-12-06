@@ -111,3 +111,35 @@ def test_json_asset_round_trip_with_write_token(db_path, monkeypatch):
     assert storage.read_json("accumulators.json") is None
     storage.write_json("accumulators.json", [{"id": "a"}], token="write-token")
     assert storage.read_json("accumulators.json") == [{"id": "a"}] and seen == ["Bearer write-token"]
+
+
+def test_legs_can_be_added_with_buttons_on_phone(monkeypatch):
+    """Phones: the dropdown is hard to use, so each selection has an Add button (one leg per match)."""
+    from pathlib import Path
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    from nba_edge import accumulator as A
+    t = pd.Timestamp("2030-01-01T20:00:00Z")
+    pool = pd.DataFrame([
+        {"key": "k1", "match_key": "m1", "t": t, "sport": "NBA", "competition": "NBA", "match": "BOS @ LAL",
+         "market": "BOS win", "prob": 0.80, "price": 1.3},
+        {"key": "k2", "match_key": "m1", "t": t, "sport": "NBA", "competition": "NBA", "match": "BOS @ LAL",
+         "market": "Over 220.5", "prob": 0.75, "price": None},
+        {"key": "k3", "match_key": "m2", "t": t, "sport": "NHL", "competition": "NHL", "match": "NYR @ BOS",
+         "market": "NYR win", "prob": 0.72, "price": 1.5}])
+    monkeypatch.setattr(A, "pool", lambda days=5, **k: pool)
+    monkeypatch.setattr(A, "history_check", lambda *a, **k: None)
+    st.cache_data.clear()
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app_pages" / "accumulator.py"),
+                           default_timeout=60)
+    at.run()
+    assert not at.exception, at.exception
+    at.button(key="acc_add_k1").click().run()
+    assert at.session_state["acc_legs"] == ["k1"]
+    assert at.button(key="acc_add_k1").disabled                       # shown as Added
+    assert at.button(key="acc_add_k2").disabled                       # same match: not independent
+    at.button(key="acc_add_k3").click().run()
+    assert at.session_state["acc_legs"] == ["k1", "k3"] and at.multiselect(key="acc_legs").value == ["k1", "k3"]
+    assert any(m.label == "Combined probability" and m.value == "57.6%" for m in at.metric)
+    at.multiselect(key="acc_legs").unselect("k1").run()                # removing still works
+    assert at.session_state["acc_legs"] == ["k3"] and not at.button(key="acc_add_k2").disabled

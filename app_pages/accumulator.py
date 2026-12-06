@@ -31,6 +31,40 @@ def _slips():
         return [], f"{type(exc).__name__}: {exc}"
 
 
+MAX_LEGS = 20
+PAGE = 15
+
+
+def _add_leg(key: str) -> None:
+    legs = st.session_state.get("acc_legs", [])
+    if key not in legs and len(legs) < MAX_LEGS:
+        st.session_state["acc_legs"] = [*legs, key]
+
+
+def _more() -> None:
+    st.session_state["acc_show"] = st.session_state.get("acc_show", PAGE) + PAGE
+
+
+def add_list(v: pd.DataFrame, allp: pd.DataFrame) -> None:
+    """Tap-to-add list (works on phones, where the dropdown is hard to use): one Add button per selection."""
+    picked = st.session_state["acc_legs"]
+    used = set(allp.loc[picked, "match_key"]) if picked else set()
+    show = st.session_state.get("acc_show", PAGE)
+    with st.expander(f"Add legs ({len(picked)}/{MAX_LEGS} picked)", expanded=True, icon=":material/add_circle:"):
+        for r in v.head(show).to_dict(orient="records"):
+            with st.container(horizontal=True, vertical_alignment="center", key=f"acc_row_{r['key']}"):
+                st.markdown(A.label(r), width="stretch")
+                if r["key"] in picked:
+                    st.button("Added", key=f"acc_add_{r['key']}", icon=":material/check:", disabled=True)
+                else:
+                    st.button("Add", key=f"acc_add_{r['key']}", icon=":material/add:", on_click=_add_leg,
+                              args=(r["key"],), disabled=r["match_key"] in used or len(picked) >= MAX_LEGS,
+                              help="One leg per match" if r["match_key"] in used else None)
+        if len(v) > show:
+            st.button(f"Show more ({len(v) - show:,} left)", key="acc_more", on_click=_more,
+                      icon=":material/expand_more:")
+
+
 tab_build, tab_saved = st.tabs([":material/playlist_add: Build", ":material/receipt_long: My accumulators"])
 
 
@@ -57,11 +91,15 @@ def build() -> None:
         v = v[v["match"].str.contains(find, case=False, na=False)]
     st.caption(f"{len(v):,} selections match the filters (most likely first). Match-winner predictions appear about "
                "24-36 hours before kick-off; soccer goals markets cover the whole window.")
-    options = v.set_index("key")
-    chosen = st.multiselect("Your legs (one per match)", list(options.index), max_selections=20, key="acc_legs",
-                            format_func=lambda k: A.label(options.loc[k].to_dict()) if k in options.index else k,
-                            placeholder="Pick selections to combine")
     allp = p.set_index("key")
+    # legs live in session state so they survive filter changes and can be added with a tap (phones)
+    st.session_state["acc_legs"] = [k for k in st.session_state.get("acc_legs", []) if k in allp.index]
+    add_list(v, allp)
+    picked = st.session_state["acc_legs"]
+    chosen = st.multiselect("Your legs (one per match)", list(dict.fromkeys([*picked, *v["key"]])),
+                            max_selections=MAX_LEGS, key="acc_legs",
+                            format_func=lambda k: A.label(allp.loc[k].to_dict()) if k in allp.index else k,
+                            placeholder="Tap Add above, or search here")
     legs = allp.loc[[k for k in chosen if k in allp.index]].reset_index()
     if legs.empty:
         st.info("Add legs above to see the combined probability.", icon=":material/playlist_add:")
