@@ -130,6 +130,29 @@ def test_fixture_prediction_recorded_and_completed_games_refused(prod_lineup):
     assert len(load_predictions(db)) == 1
 
 
+def test_prediction_refused_when_an_earlier_game_is_unplayed(prod_lineup):
+    """Audit 3.1: predicting past an unplayed game builds stale form/rest/Elo; it must be refused, not recorded."""
+    from nba_edge.daily import input_readiness
+    db, _ = prod_lineup
+    ids, last = _ids(db)
+    _fixture(db, ids, last, game_id="0029900002", tip_offset_days=2)   # earlier game, still scheduled
+    date = _fixture(db, ids, last, game_id="0029900001", tip_offset_days=4)
+    fx = {"game_id": "0029900001", "status": "scheduled", "tipoff_utc": f"{date}T23:00:00Z",
+          "home_team_id": int(ids["TAA"]), "away_team_id": int(ids["TBB"]), "game_date": date}
+    now = datetime(2000, 1, 1, tzinfo=UTC)
+    ready = input_readiness(fx, db)
+    assert not ready["ready"] and "earlier game" in ready["reasons"][0]
+    out = predict_fixture(fx, db, now=now)
+    assert "error" in out and "not up to date" in out["error"]
+    assert len(load_predictions(db)) == 0
+    # the earlier game itself is predictable (nothing before it is pending)
+    first = predict_fixture(fx | {"game_id": "0029900002", "game_date": str((last + pd.Timedelta(days=2)).date())},
+                            db, now=now, record=False)
+    assert "error" not in first
+    # an explicit override exists for manual what-if analysis
+    assert "error" not in predict_fixture(fx, db, now=now, record=False, allow_stale=True)
+
+
 def test_repeated_predictions_never_overwrite(prod_lineup):
     """A fixture is predicted once per model version: a repeat request returns the original record."""
     db, _ = prod_lineup

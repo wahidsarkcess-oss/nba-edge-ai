@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from nba_edge.active_models import active_total_for_matchup, champion_banner, short_version
 from nba_edge.ml import registry
 from nba_edge.ml.config import MODEL_LABELS
 from nba_edge.ml.predict import NoModelError, predict_matchup
@@ -24,7 +25,7 @@ tg = D.team_games(DB)
 fit_through = meta["split"]["validation_season"]  # final fit covers train + this season for both kinds
 st.caption(f"Model **{version}** ({kind}) · fitted through {fit_through}"
            + (f" · held-out test {meta['split']['test_season']}" if kind == "research" else
-              " · uses every completed season") + ". Probabilities are calibrated model estimates, not certainties; "
+              " · uses every completed season") + f". Active model per market: **{champion_banner()}**. Probabilities are calibrated model estimates, not certainties; "
            "agreement between models does not prove a prediction is correct.")
 
 # ---------------------------------------------------------------- matchup predictor
@@ -42,7 +43,13 @@ with st.container(horizontal=True, vertical_alignment="bottom"):
 
 if go:
     try:
-        st.session_state.pred_result = predict_matchup(int(home), int(away), str(gdate), tg=tg)
+        res = predict_matchup(int(home), int(away), str(gdate), tg=tg)
+        try:
+            res["active_total"] = active_total_for_matchup(int(home), int(away), str(gdate), res, tg)
+        except Exception as exc:   # never show a total without saying where it came from
+            res["active_total"] = {"value": res["pred_total"], "lo": None, "hi": None, "version": res["version"],
+                                   "label": short_version(res["version"]), "note": f"totals champion failed: {exc}"}
+        st.session_state.pred_result = res
         st.session_state.pred_saved = None
     except (ValueError, NoModelError) as exc:
         st.session_state.pred_result = {"error": str(exc)}
@@ -58,6 +65,10 @@ elif r:
     for w in results_staleness(None, [r["home_team_id"], r["away_team_id"]])["warnings"]:
         st.warning(w, icon=":material/update:")
     iv = r.get("intervals") or {}
+    at = r.get("active_total") or {"value": r["pred_total"], "lo": None, "hi": None, "label": short_version(r["version"]),
+                                   "note": None}
+    at_iv = f"{at['lo']:.0f}–{at['hi']:.0f} ({r['interval_level']:.0%} interval)" if at.get("lo") is not None else None
+    vlab = short_version(r["version"])
     winner = r["home_team"] if r["home_win_prob"] >= 0.5 else r["away_team"]
     with st.container(horizontal=True):
         st.metric("Predicted winner", winner, border=True,
@@ -65,26 +76,33 @@ elif r:
         st.metric(f"{r['home_team']} win probability", f"{r['home_win_prob']:.1%}", border=True)
         st.metric(f"{r['away_team']} win probability", f"{r['away_win_prob']:.1%}", border=True)
         st.metric("Projected score", f"{r['pred_home_pts']:.0f} – {r['pred_away_pts']:.0f}", border=True,
-                  help="Home – away. Validation-weighted ensemble of the score regressors.")
-        st.metric("Projected total", f"{r['pred_total']:.0f}", border=True,
-                  help=f"{iv['total'][0]:.0f}–{iv['total'][1]:.0f} ({r['interval_level']:.0%} interval)" if iv else None)
-        st.metric("Projected margin", f"{r['pred_margin']:+.1f}", border=True)
+                  help=f"Home – away, model {vlab}. Validation-weighted ensemble of the score regressors.")
+        st.metric("Projected total", f"{at['value']:.0f}", border=True,
+                  help=f"TOTALS model {at['label']}" + (f" · {at_iv}" if at_iv else ""))
+        st.metric("Projected margin", f"{r['pred_margin']:+.1f}", border=True, help=f"SPREAD model {vlab}")
         st.metric("Confidence", r["confidence_level"].capitalize(), border=True,
                   help="From the calibrated probability only; downgraded when models disagree or lineups are "
                        "incomplete. Never raised because models agree.")
     if r["confidence_downgrades"]:
         st.caption("Confidence lowered because: " + "; ".join(r["confidence_downgrades"]) + ".")
 
+    st.caption(f"Projected total: **TOTALS: {at['label']}** · score, margin and win probability: **{vlab}**.")
+    if at.get("note"):
+        st.caption(f"Total: {at['note']}.")
     if iv:
         st.markdown(f"**{r['interval_level']:.0%} score intervals** — from {r['interval_n']:,} genuine out-of-sample "
                     f"residuals ({r['interval_source']})")
         st.table(pd.DataFrame({
-            "": [f"{r['home_team']} points", f"{r['away_team']} points", "Total", f"Margin ({r['home_team']})"],
+            "": [f"{r['home_team']} points ({vlab})", f"{r['away_team']} points ({vlab})", f"Total ({vlab})",
+                 f"Margin ({r['home_team']}, {vlab})"],
             "Projection": [f"{r['pred_home_pts']:.1f}", f"{r['pred_away_pts']:.1f}", f"{r['pred_total']:.1f}",
                            f"{r['pred_margin']:+.1f}"],
             "Interval": [f"{iv[k][0]:.0f} – {iv[k][1]:.0f}" if k != "margin" else f"{iv[k][0]:+.0f} – {iv[k][1]:+.0f}"
                          for k in ("home", "away", "total", "margin")],
         }).set_index(""))
+        if at["label"] != vlab:
+            st.caption(f"Active TOTALS model **{at['label']}**: {at['value']:.1f}"
+                       + (f" ({at_iv})" if at_iv else "") + f". The {vlab} total above is shown for reference only.")
 
     lu = r["lineup"]
     with st.container(border=True):

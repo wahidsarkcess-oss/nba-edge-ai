@@ -17,11 +17,41 @@ from nba_edge.ml import registry
 from nba_edge.tracker import DuplicatePredictionError, existing_prediction, record_prediction
 
 
+def input_readiness(fx: dict | pd.Series, db_path: Path | None = None) -> dict:
+    """Are both teams' pre-game inputs complete for this fixture?
+
+    Two ways inputs go stale (audit 2026-12, 45 of 152 live predictions were affected):
+      * a finished game of either team is not imported yet (form, rest and Elo miss that game);
+      * either team still has an earlier fixture that has not been played - the prediction would be built
+        without a game that will happen before this one (predicting more than one game ahead).
+    """
+    from nba_edge.db import read_sql
+    teams = [int(fx["home_team_id"]), int(fx["away_team_id"])]
+    reasons = []
+    stale = results_staleness(db_path, teams)
+    if stale["missing_final_games"]:
+        reasons.extend(stale["warnings"])
+    earlier = read_sql(
+        "SELECT game_id, game_date, home_team, away_team, status FROM fixtures "
+        "WHERE game_type IN ('regular','cup') AND status IN ('scheduled','live') AND game_id != ? "
+        "AND game_date < ? AND (home_team_id IN (?,?) OR away_team_id IN (?,?))",
+        params=(str(fx.get("game_id") or ""), str(fx["game_date"]), *teams, *teams), path=db_path)
+    if len(earlier):
+        games = ", ".join(f"{r.away_team}@{r.home_team} {r.game_date}" for r in earlier.head(3).itertuples())
+        reasons.append(f"{len(earlier)} earlier game(s) of these teams not played yet ({games}); "
+                       "predict this game after them.")
+    return {"ready": not reasons, "reasons": reasons}
+
+
 def predict_fixture(fx: dict | pd.Series, db_path: Path | None = None, tg: pd.DataFrame | None = None,
-                    now: datetime | None = None, record: bool = True) -> dict:
+                    now: datetime | None = None, record: bool = True, allow_stale: bool = False) -> dict:
     ok, why = is_predictable(fx, now)
     if not ok:
         return {"game_id": fx["game_id"], "error": why}
+    if not allow_stale:
+        ready = input_readiness(fx, db_path)
+        if not ready["ready"]:
+            return {"game_id": fx["game_id"], "error": "Inputs not up to date: " + " ".join(ready["reasons"])}
     version, _ = registry.deployment_version()
     prior = existing_prediction(fx["game_id"], version, db_path) if (record and version) else None
     if prior is not None:

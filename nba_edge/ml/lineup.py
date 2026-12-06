@@ -147,6 +147,30 @@ def compute_lineup_table(tg: pd.DataFrame, pg: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=["game_id", "team_id", *TEAM_COLS])
 
 
+def previous_game_lineup(m: pd.DataFrame) -> pd.DataFrame:
+    """Replace same-game lineup features with each team's values from its PREVIOUS game.
+
+    The historical lineup features know who actually played (box-score hindsight); before tip-off that is not
+    known. The previous game's values are: its box score is final. This gives a pre-game-only version of the
+    features for fair backtests (audit 3.3). A team's first stored game gets NaN (imputed by the models).
+    ``m`` must carry the lineup columns (``add_lineup_features``); rows must be one per game.
+    """
+    sides = []
+    for side in ("home", "away"):
+        cols = {f"{side}_team_id": "team_id", **{f"{side}_{c}": c for c in TEAM_COLS}}
+        sides.append(m[["game_id", "game_date", *cols]].rename(columns=cols))
+    long = pd.concat(sides, ignore_index=True).sort_values(["team_id", "game_date", "game_id"])
+    prev = long.groupby("team_id")[TEAM_COLS].shift(1)
+    long = pd.concat([long[["game_id", "team_id"]], prev], axis=1)
+    out = m.drop(columns=[f"{s}_{c}" for s in ("home", "away") for c in TEAM_COLS])
+    for side in ("home", "away"):
+        out = out.merge(long.rename(columns={"team_id": f"{side}_team_id", **{c: f"{side}_{c}" for c in TEAM_COLS}}),
+                        on=["game_id", f"{side}_team_id"], how="left")
+    out["lineup_missing_value_diff"] = out["home_lineup_missing_value"] - out["away_lineup_missing_value"]
+    out["lineup_available_value_diff"] = out["home_lineup_available_value"] - out["away_lineup_available_value"]
+    return out[m.columns]
+
+
 def add_lineup_features(m: pd.DataFrame, db_path: Path | None = None, tg: pd.DataFrame | None = None,
                         pg: pd.DataFrame | None = None) -> pd.DataFrame:
     from nba_edge.features import load_team_games

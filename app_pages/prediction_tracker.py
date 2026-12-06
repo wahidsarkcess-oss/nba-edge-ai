@@ -1,6 +1,7 @@
 import pandas as pd
 import streamlit as st
 
+from nba_edge.active_models import active_totals, champion_banner
 from nba_edge.tracker import load_predictions, settle
 from nba_edge.ui import data as D
 
@@ -25,6 +26,10 @@ if p.empty:
     st.info("No predictions recorded yet. Use Daily Games or Predictions to make one.", icon=":material/fact_check:")
     st.stop()
 
+st.caption(f"Active model per market: **{champion_banner()}**. Each row's own projections come from the model in "
+           "its *Model version* column; the *Active total* columns show the total from the active TOTALS model "
+           "and name it.")
+p = p.join(active_totals(p))
 settled = p[p["settled_at"].notna()]
 with st.container(horizontal=True):
     st.metric("Predictions", len(p), border=True)
@@ -45,7 +50,8 @@ if versions:
     view = view[view["model_version"].isin(versions)]
 
 cols = ["prediction_id", "created_at", "game_id", "game_date", "away_team", "home_team", "home_win_prob",
-        "away_win_prob", "pred_away_pts", "pred_home_pts", "pred_total", "total_lo", "total_hi", "pred_margin",
+        "away_win_prob", "pred_away_pts", "pred_home_pts", "pred_total", "total_lo", "total_hi", "active_total",
+        "active_total_lo", "active_total_hi", "active_total_model", "active_total_note", "pred_margin",
         "uncertainty", "lineup_complete", "model_version", "model_kind", "source", "actual_away_pts",
         "actual_home_pts", "actual_winner", "correct", "settled_at", "settlement_source"]
 st.dataframe(view[cols].sort_values("prediction_id", ascending=False), hide_index=True, width="stretch", height=480,
@@ -58,6 +64,12 @@ st.dataframe(view[cols].sort_values("prediction_id", ascending=False), hide_inde
                             **{c: st.column_config.NumberColumn(format="%.0f") for c in
                                ("pred_away_pts", "pred_home_pts", "pred_total", "total_lo", "total_hi",
                                 "actual_away_pts", "actual_home_pts")},
+                            "pred_total": st.column_config.NumberColumn("Total (row's model)", format="%.0f"),
+                            "active_total": st.column_config.NumberColumn("Active total", format="%.0f"),
+                            "active_total_lo": st.column_config.NumberColumn("Active lo", format="%.0f"),
+                            "active_total_hi": st.column_config.NumberColumn("Active hi", format="%.0f"),
+                            "active_total_model": st.column_config.TextColumn("Active total model"),
+                            "active_total_note": st.column_config.TextColumn("Active total note"),
                             "pred_margin": st.column_config.NumberColumn("Pred margin", format="%+.1f"),
                             "lineup_complete": st.column_config.CheckboxColumn("Lineup complete"),
                             "correct": st.column_config.CheckboxColumn("Correct")})

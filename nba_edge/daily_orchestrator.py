@@ -332,7 +332,7 @@ def op_validate_odds(db_path=None, now=None) -> dict:
 
 def op_predict(db_path=None, now=None) -> dict:
     """Stage B. Predict eligible fixtures; every skip carries its reason."""
-    from nba_edge.daily import predict_fixture, results_staleness
+    from nba_edge.daily import input_readiness, predict_fixture
     from nba_edge.features import load_team_games
     from nba_edge.ml import registry
     from nba_edge.tracker import existing_prediction
@@ -352,9 +352,9 @@ def op_predict(db_path=None, now=None) -> dict:
         elif require_odds_for_prediction() and not r.odds_ready:
             reason = f"odds not ready: {r.odds_reason}"
         else:
-            stale = results_staleness(db_path, [int(r.home_team_id), int(r.away_team_id)])
-            if stale["missing_final_games"]:
-                reason = "results not up to date: " + "; ".join(stale["warnings"])
+            ready_inputs = input_readiness(fx.loc[r.game_id].to_dict() | {"game_id": r.game_id}, db_path)
+            if not ready_inputs["ready"]:
+                reason = "results not up to date: " + "; ".join(ready_inputs["reasons"])
         if reason:
             skipped += 1
             out.append({"game_id": r.game_id, "matchup": r.matchup, "status": "skipped", "reason": reason})
@@ -367,8 +367,35 @@ def op_predict(db_path=None, now=None) -> dict:
             made += 1
             out.append({"game_id": r.game_id, "matchup": r.matchup, "status": "predicted",
                         "prediction_id": res["prediction_id"], "home_win_prob": res["home_win_prob"]})
-    return {"received": int(len(ready)), "processed": made, "rejected": skipped,
-            "details": {"model": version, "kind": kind, "fixtures": out}}
+    details = {"model": version, "kind": kind, "fixtures": out}
+    try:  # engine v2 (three markets + selection filter): only with a promoted champion; never blocks legacy
+        details["markets_v2"] = predict_markets_batch([r.game_id for r in ready.itertuples()], fx, tg, db_path, now)
+    except Exception as exc:
+        details["markets_v2"] = {"error": f"{type(exc).__name__}: {exc}"}
+    return {"received": int(len(ready)), "processed": made, "rejected": skipped, "details": details}
+
+
+def predict_markets_batch(game_ids, fx: pd.DataFrame, tg, db_path=None, now=None) -> dict:
+    """Three-market predictions for eligible fixtures with the champion market model (if one exists)."""
+    from nba_edge.market_predict import market_assignments, predict_markets
+    if not market_assignments():
+        return {"skipped": "no champion market model (train one and pass the acceptance gate)"}
+    from nba_edge.ml.lineup import compute_lineup_table, load_player_rows
+    from nba_edge.performance import build_ledger, track_record
+    pg = load_player_rows(db_path)
+    lt = compute_lineup_table(tg, pg)
+    ledger = build_ledger(db_path, now=now, sources=("v2",))
+    records = {mk: track_record(ledger, mk) for mk in ("moneyline", "spread", "total")} if len(ledger) else {}
+    out = []
+    for gid in game_ids:
+        f = fx.loc[gid].to_dict() | {"game_id": gid}
+        try:
+            r = predict_markets(f, db_path, tg=tg, lineup_table=lt, pg=pg, now=now, track_records=records)
+            out.append({"game_id": gid, "error": r.get("error"),
+                        "tiers": {m["market"]: m["tier"] for m in r.get("markets", [])}})
+        except Exception as exc:
+            out.append({"game_id": gid, "error": f"{type(exc).__name__}: {exc}"})
+    return {"fixtures": out}
 
 
 def op_assess(db_path=None, now=None) -> dict:

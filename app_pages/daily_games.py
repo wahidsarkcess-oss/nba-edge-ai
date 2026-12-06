@@ -5,6 +5,7 @@ import streamlit as st
 
 from nba_edge.daily import predict_fixture, results_staleness
 from nba_edge.fixtures import current_season_label, is_predictable, refresh_live, refresh_schedule
+from nba_edge.active_models import active_champions, active_total, champion_banner, short_version
 from nba_edge.ml import registry
 from nba_edge.players.availability import fetch_espn_injuries, injury_freshness
 from nba_edge.tracker import load_predictions
@@ -61,7 +62,7 @@ with st.container(horizontal=True, vertical_alignment="bottom"):
     st.button("Refresh injury report", icon=":material/healing:", on_click=_refresh_injuries, key="btn_refresh_injuries")
 
 for kind, text in st.session_state.dg_msg:
-    (st.success if kind == "success" else st.error)(text)
+    {"success": st.success, "warning": st.warning}.get(kind, st.error)(text)
 
 # ---------------------------------------------------------------- data freshness
 stale = results_staleness()
@@ -89,8 +90,10 @@ with st.container(horizontal=True):
             st.metric(s.capitalize(), int(counts.get(s, 0)), border=True)
 
 version, kind = registry.deployment_version()
+champions = active_champions(legacy_version=version)
 if version:
-    st.caption(f"Predicting with **{version}** ({kind} model).")
+    st.caption(f"Predicting with **{version}** ({kind} model). Active model per market: "
+               f"**{champion_banner(champions)}**.")
 else:
     st.warning("No trained model yet - train one in the Model Training Center.", icon=":material/model_training:")
 
@@ -98,6 +101,10 @@ tracked = load_predictions()
 tracked = tracked[tracked["game_id"].isin(fx["game_id"])] if not tracked.empty else tracked
 done_ids = set(tracked.loc[tracked["model_version"] == version, "game_id"]) if version and not tracked.empty else set()
 todo = [r for r in fx.to_dict(orient="records") if is_predictable(r)[0] and r["game_id"] not in done_ids]
+# games still missing a prediction from the active totals champion (when that is a market model)
+mk_todo = ([r for r in fx.to_dict(orient="records") if is_predictable(r)[0]
+            and active_total(r["game_id"])["source"] != "market_predictions"]
+           if champions["total"]["engine"] == "market" else [])
 
 
 def _predict_all():
@@ -110,14 +117,27 @@ def _predict_all():
         else:
             n_ok += 1
     _msg("success", f"Predicted and recorded {n_ok} game(s) in the Prediction Tracker.")
+    if mk_todo:   # market champions (e.g. totals) predict their markets too
+        from nba_edge.daily_orchestrator import predict_markets_batch
+        from nba_edge.features import load_team_games
+        try:
+            ids = [r["game_id"] for r in mk_todo]
+            mk = predict_markets_batch(ids, fx.set_index("game_id"), load_team_games())
+            errs = [f"{x['game_id']}: {x['error']}" for x in mk.get("fixtures", []) if x.get("error")]
+            _msg("success" if not errs else "warning",
+                 f"Market champions ({champion_banner(champions)}): {len(ids) - len(errs)} game(s) recorded"
+                 + (f"; skipped {'; '.join(errs)}" if errs else "."))
+        except Exception as exc:
+            _msg("warning", f"Market champion predictions failed: {exc}")
     for e in errors:
         _msg("error", e)
     D.clear_caches()
 
 
-st.button(f"Predict {len(todo)} scheduled game(s) and save to tracker", type="primary",
-          icon=":material/online_prediction:", on_click=_predict_all, key="btn_predict_day",
-          disabled=not version or not todo)
+st.button(f"Predict {len(todo)} scheduled game(s) and save to tracker"
+          + (f" (+{len(mk_todo)} for TOTALS: {short_version(champions['total']['version'])})" if mk_todo else ""),
+          type="primary", icon=":material/online_prediction:", on_click=_predict_all, key="btn_predict_day",
+          disabled=not version or not (todo or mk_todo))
 if done_ids:
     st.caption(f"{len(done_ids)} fixture(s) on this date already have a prediction from {version}; they are not "
                "predicted again.")
@@ -144,18 +164,24 @@ for r in fx.to_dict(orient="records"):
         with c3:
             if r["game_id"] in latest.index:
                 p = latest.loc[r["game_id"]]
+                tot = active_total(r["game_id"], legacy=p.to_dict())
+                tot_iv = (f" ({tot['lo']:.0f}–{tot['hi']:.0f})" if tot["lo"] is not None and pd.notna(tot["lo"])
+                          else "")
                 home_fav = p["home_win_prob"] >= 0.5
                 winner = p["home_team"] if home_fav else p["away_team"]
                 st.markdown(
                     f"Predicted winner **{winner}** · {p['home_team']} {p['home_win_prob']:.0%} / "
                     f"{p['away_team']} {p['away_win_prob']:.0%}  \n"
-                    f"Score {p['away_team']} {p['pred_away_pts']:.0f} ({p['away_pts_lo']:.0f}–{p['away_pts_hi']:.0f}) – "
+                    f"Score ({short_version(p['model_version'])}) {p['away_team']} {p['pred_away_pts']:.0f} ({p['away_pts_lo']:.0f}–{p['away_pts_hi']:.0f}) – "
                     f"{p['home_team']} {p['pred_home_pts']:.0f} ({p['home_pts_lo']:.0f}–{p['home_pts_hi']:.0f})  \n"
-                    f"Total {p['pred_total']:.0f} ({p['total_lo']:.0f}–{p['total_hi']:.0f}) · margin "
-                    f"{p['pred_margin']:+.1f} ({p['margin_lo']:+.0f}–{p['margin_hi']:+.0f}) · 80% intervals  \n"
+                    f"Total **{tot['value']:.0f}**{tot_iv} ({tot['label']}) · margin "
+                    f"{p['pred_margin']:+.1f} ({p['margin_lo']:+.0f}–{p['margin_hi']:+.0f}) "
+                    f"({short_version(p['model_version'])}) · 80% intervals  \n"
                     f"Confidence: {p['uncertainty']} · "
                     + ("lineup complete" if p["lineup_complete"] else ":orange[lineup incomplete]")
                     + f" · #{p['prediction_id']} ({p['model_version']})")
+                if tot["note"]:
+                    st.caption(f"Total: {tot['note']}.")
                 if pd.notna(p["actual_home_pts"]):
                     st.caption(f"Result: {p['actual_winner']} won · pick {'correct' if p['correct'] else 'wrong'}")
             elif status != "scheduled":

@@ -35,6 +35,9 @@ page = st.navigation(
               "them to the tracker."),
             P("app_pages/data_collection.py", "Data Collection Monitor", ":material/fact_check:",
               "Evidence coverage: decision-time and closing odds per prediction, readiness, source health and runs."),
+            P("app_pages/performance_ledger.py", "Performance Ledger", ":material/receipt_long:",
+              "Records, units, ROI and closing-line value per market, daily / weekly / monthly / all-time, from "
+              "one ledger of settled selections at decision-time prices."),
             P("app_pages/ensemble_predictions.py", "Predictions", ":material/online_prediction:",
               "Win probabilities, projected scores with intervals and lineup information for any matchup, plus the "
               "out-of-sample record."),

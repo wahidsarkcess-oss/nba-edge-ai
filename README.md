@@ -282,3 +282,36 @@ scheduled task (`daily status --trigger scheduler`). Logic: `nba_edge/evidence_m
   hangs under Task Scheduler on this machine): missed executions, failure exit codes, repeated lock conflicts
   (2 consecutive or 3 in 24 h), long-running jobs and missing logs. Schedules are never changed.
 * The daily report gains an `evidence_intelligence` section; the Market Evidence page gains an **Evidence health** tab.
+
+## Engine v2: three markets, calibration, selection filter, performance ledger (2026-12)
+
+Background, findings and results: `docs/audit/01_SYSTEM_AUDIT.md` (audit) and `docs/audit/02_RESULTS.md`
+(implementation, walk-forward backtest, live evaluation, limitations).
+
+```powershell
+python -m nba_edge.ml.cli markets walkforward     # legacy vs v2 on identical unseen seasons (~30 min)
+python -m nba_edge.ml.cli markets train           # fit v2 on every completed season; saved, NOT promoted
+python -m nba_edge.ml.cli markets gate            # predefined out-of-sample acceptance criteria (exit 1 = fail)
+python -m nba_edge.ml.cli markets promote         # only succeeds if the gate passes; previous champion kept
+python -m nba_edge.ml.cli markets rollback        # re-point to the previous champion
+python -m nba_edge.ml.cli markets gate --market total     # totals-only gate (MAE, O/U calibration, live artifact)
+python -m nba_edge.ml.cli markets promote --market total  # moves ONLY the totals pointer; moneyline/spread unchanged
+python -m nba_edge.ml.cli markets rollback --market total # undo the totals pointer
+python -m nba_edge.ml.cli markets performance --period weekly   # ledger: record, units, ROI, CLV per market
+python -m nba_edge.ml.cli markets predict --date YYYY-MM-DD     # three-market predictions (needs a champion)
+```
+
+| Area | File | What it does |
+|---|---|---|
+| Input gate | `daily.input_readiness` | Refuses to predict (manual and scheduled paths) when a finished game is not imported or either team still has an earlier unplayed game. |
+| Ratings | `ml/ratings.py` | Sequential opponent-adjusted offence/defence ratings, drifting league scoring level and a home advantage learned from past games. Parameters chosen on training seasons only. |
+| Market models | `ml/market_models.py` | Moneyline: blend of logistic, XGBoost and the margin model's normal probability, calibrated (none / Platt / isotonic chosen by cross-fitting on validation). Spread: predicted margin ± out-of-sample SD, cover/push probabilities for any line. Totals: predicted total ± SD, over/under/push. |
+| Calibration | `ml/calibration.py` | Platt / isotonic / none selection, reliability tables, ECE, calibration by confidence bucket. |
+| Walk-forward | `ml/walkforward.py` | Expanding-window folds; legacy and v2 scored on identical games; paired bootstrap; PIT / interval coverage; proxy-line calibration for spread and totals. |
+| Selection filter | `selection.py` | HIGH / MODERATE / LOW / NO BET per market from model probability, decision-time no-vig price, EV, uncertainty, data completeness and the market's live track record. HIGH requires ≥ 150 settled tracked selections with non-negative mean CLV. |
+| Live v2 | `market_predict.py` | Champion model → three markets → filter → immutable `market_predictions` rows (NO BET rows included). Runs inside `daily predict` when a champion exists. |
+| Ledger | `performance.py`, page *Performance Ledger* | One table behind every statistic: flat 1 unit at the decision-time price, verified finals, CLV vs the same bookmaker's close; daily / weekly / monthly / all-time. |
+| Model governance | `ml/promotion.py` | Market-model registry, retrain rule (≥ 400 new games or a completed season), champion/challenger acceptance gate, live degradation check (report only), rollback. |
+
+There are no bookmaker prices before 2026-11-14 in the database, so ROI and CLV can only be measured on live
+games; historical backtests measure probability quality.

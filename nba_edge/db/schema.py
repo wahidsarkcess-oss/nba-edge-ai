@@ -449,6 +449,45 @@ WHEN NEW.fingerprint IS NOT OLD.fingerprint OR NEW.severity IS NOT OLD.severity 
   OR NEW.subject IS NOT OLD.subject OR OLD.status IN ('resolved','recorded')
 BEGIN SELECT RAISE(ABORT, 'alert identity is immutable; resolved/recorded alerts are final'); END;
 
+-- three-market (v2) predictions: one row per fixture x market x model version, fully immutable.
+-- Outcomes are never written back; the performance ledger settles them from verified final scores.
+CREATE TABLE IF NOT EXISTS market_predictions (
+    mp_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id          TEXT    NOT NULL,
+    created_at       TEXT    NOT NULL,
+    tipoff_utc       TEXT,
+    game_date        TEXT    NOT NULL,
+    home_team_id     INTEGER NOT NULL,
+    away_team_id     INTEGER NOT NULL,
+    home_team        TEXT,
+    away_team        TEXT,
+    model_version    TEXT    NOT NULL,
+    method_version   TEXT    NOT NULL,
+    market           TEXT    NOT NULL CHECK (market IN ('moneyline','spread','total')),
+    pred_value       REAL,            -- P(home) / predicted margin / predicted total
+    sigma            REAL,            -- predictive SD (spread, total)
+    selection        TEXT    CHECK (selection IN ('home','away','over','under')),
+    line             REAL,            -- home spread line or total line at decision time
+    model_prob       REAL,            -- P(selection wins), push excluded
+    push_prob        REAL,
+    bookmaker        TEXT,
+    snapshot_id      INTEGER,
+    decision_observed_utc TEXT,
+    decimal_odds     REAL,
+    other_odds       REAL,
+    fair_prob        REAL,            -- no-vig probability of the selection
+    expected_value   REAL,
+    tier             TEXT    NOT NULL CHECK (tier IN ('HIGH','MODERATE','LOW','NO BET')),
+    reasons_json     TEXT,
+    details_json     TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_market_predictions ON market_predictions(game_id, market, model_version);
+CREATE INDEX IF NOT EXISTS ix_market_predictions_date ON market_predictions(game_date);
+CREATE TRIGGER IF NOT EXISTS trg_market_predictions_immutable BEFORE UPDATE ON market_predictions
+BEGIN SELECT RAISE(ABORT, 'market predictions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_market_predictions_no_delete BEFORE DELETE ON market_predictions
+BEGIN SELECT RAISE(ABORT, 'market predictions cannot be deleted'); END;
+
 CREATE TABLE IF NOT EXISTS team_game_features (
     game_id     TEXT    NOT NULL,
     team_id     INTEGER NOT NULL,
