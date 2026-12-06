@@ -488,6 +488,44 @@ BEGIN SELECT RAISE(ABORT, 'market predictions are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS trg_market_predictions_no_delete BEFORE DELETE ON market_predictions
 BEGIN SELECT RAISE(ABORT, 'market predictions cannot be deleted'); END;
 
+-- live performance monitoring: one settlement per prediction x market, written once after a verified final
+-- (or a void). Append-only: predictions are never rewritten; a settlement is never changed or deleted.
+-- prediction_ref: 'P<prediction_id>' (legacy predictions) or 'M<mp_id>' (market_predictions).
+CREATE TABLE IF NOT EXISTS market_settlements (
+    settlement_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    prediction_ref   TEXT    NOT NULL,
+    source           TEXT    NOT NULL CHECK (source IN ('legacy','v2')),
+    game_id          TEXT    NOT NULL,
+    game_date        TEXT,
+    market           TEXT    NOT NULL CHECK (market IN ('moneyline','spread','total')),
+    model_version    TEXT    NOT NULL,
+    tier             TEXT,
+    prediction_created_at TEXT,
+    status           TEXT    NOT NULL CHECK (status IN ('settled','void')),
+    void_reason      TEXT,
+    predicted_value  REAL,            -- P(home) / predicted margin (home - away) / predicted total
+    actual_value     REAL,            -- home won (1/0) / actual margin / actual total
+    selection        TEXT    CHECK (selection IN ('home','away','over','under')),
+    line             REAL,            -- home spread line or total line at decision time (NULL: no line)
+    model_prob       REAL,            -- P(selection wins), push excluded
+    result           TEXT    CHECK (result IN ('win','loss','push')),
+    decimal_odds     REAL,            -- verified decision-time price (NULL: not priced / not staked)
+    closing_odds     REAL,
+    units            REAL,
+    clv              REAL,
+    home_pts         REAL,
+    away_pts         REAL,
+    result_source    TEXT,
+    settled_at       TEXT    NOT NULL,
+    method_version   TEXT    NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_market_settlements ON market_settlements(prediction_ref, market);
+CREATE INDEX IF NOT EXISTS ix_market_settlements_game ON market_settlements(game_id);
+CREATE TRIGGER IF NOT EXISTS trg_market_settlements_immutable BEFORE UPDATE ON market_settlements
+BEGIN SELECT RAISE(ABORT, 'settlements are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_market_settlements_no_delete BEFORE DELETE ON market_settlements
+BEGIN SELECT RAISE(ABORT, 'settlements cannot be deleted'); END;
+
 -- pregame re-checks: each saved fixture prediction is re-run once shortly before tipoff with fresh injury
 -- reports. Kept apart from predictions so the original (scored) prediction is never replaced. Append-only.
 CREATE TABLE IF NOT EXISTS pregame_updates (

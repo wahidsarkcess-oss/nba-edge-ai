@@ -109,6 +109,8 @@ def main(argv: list[str] | None = None) -> int:
     pdy = sub.add_parser("predict-day")
     pdy.add_argument("--date", default=str(date.today()))
     sub.add_parser("settle")
+    lr = sub.add_parser("live-report", help="live performance per market and model version (settled outcomes)")
+    lr.add_argument("--period", choices=["daily", "weekly", "monthly", "all-time"], default="all-time")
     dl = sub.add_parser("daily", help="daily intelligence pipeline")
     dl.add_argument("action", choices=["status", "prepare", "predict", "run", "monitor", "postgame", "report",
                                        "quality"])
@@ -253,6 +255,22 @@ def main(argv: list[str] | None = None) -> int:
             for d in r["details"].itertuples():
                 extra = f"{d.away_pts:.0f}-{d.home_pts:.0f} ({d.source})" if d.decision == "settle" else d.reason
                 print(f"  #{d.prediction_id} {d.game_id} {d.away_team} @ {d.home_team}: {d.decision} - {extra}")
+            from nba_edge.market_settlement import settle_markets
+            m = settle_markets()
+            print(f"market settlements: written {m['written']} (settled {m['settled']}, void {m['void']}) | "
+                  f"already settled {m['already_settled']} | pending {m['pending']} {m['pending_by_reason']} | "
+                  f"duplicates {m['integrity']['duplicates']} | tracker disagreements "
+                  f"{len(m['integrity']['tracker_disagreements'])} | scores changed after settlement "
+                  f"{len(m['integrity']['score_changed_after_settlement'])}")
+        elif args.cmd == "live-report":
+            from nba_edge.active_models import champion_banner
+            from nba_edge.live_performance import records, summary_table
+            print(f"Active: {champion_banner()} | accuracy uses every settled row; units/ROI/CLV only rows staked "
+                  "at a verified decision-time price")
+            t = summary_table(records(), args.period)
+            import pandas as pd
+            with pd.option_context("display.width", 220, "display.max_columns", 30):
+                print(t.to_string(index=False, float_format=lambda x: f"{x:.3f}") if len(t) else "no settled outcomes yet")
     except InsufficientDataError as exc:
         print(str(exc), file=sys.stderr)
         return 2

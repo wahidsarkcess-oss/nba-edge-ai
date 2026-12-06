@@ -103,7 +103,10 @@ with st.expander("Coverage and exclusions"):
     cov = sub.groupby(["market", "status"]).size().rename("rows").reset_index()
     st.dataframe(cov, hide_index=True)
     st.caption("**unpriced** = no complete decision-time price existed when the prediction was made (excluded "
-               "from units and ROI, never filled with a later price). **pending** = game not final yet.")
+               "from units and ROI, never filled with a later price). **pending** = game not final yet. "
+               "**void** = game cancelled. This ledger is recomputed from the current verified score, so an "
+               "official score correction after settlement shows here while the frozen settlement records (Live "
+               "Performance) keep the original result; Live Performance lists any such game.")
 
 with st.expander("Selection detail"):
     cols = ["game_date", "away_team", "home_team", "market", "model", "active_for_market", "tier", "selection", "line", "model_prob", "bookmaker",

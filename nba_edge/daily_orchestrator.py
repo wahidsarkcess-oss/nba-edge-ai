@@ -439,11 +439,16 @@ def op_assess(db_path=None, now=None) -> dict:
             "details": {**c, "decision_missing_reasons": reasons[-50:]}}
 
 
-def op_settle(db_path=None) -> dict:
+def op_settle(db_path=None, now=None) -> dict:
     from nba_edge.tracker import settle_detailed
     r = settle_detailed(db_path)
-    return {"received": r["evaluated"], "processed": r["settled"], "rejected": r["pending"],
-            "details": {"eligible": r["eligible"], "pending_by_reason": r["pending_by_reason"]}}
+    details = {"eligible": r["eligible"], "pending_by_reason": r["pending_by_reason"]}
+    try:  # live monitoring: freeze moneyline / spread / total outcomes per prediction (idempotent, append-only)
+        from nba_edge.market_settlement import settle_markets
+        details["markets"] = settle_markets(db_path, now)
+    except Exception as exc:  # never blocks the winner settlement above; reported in the run log
+        details["markets"] = {"error": f"{type(exc).__name__}: {exc}"}
+    return {"received": r["evaluated"], "processed": r["settled"], "rejected": r["pending"], "details": details}
 
 
 def op_monitoring(db_path=None, now=None) -> dict:
@@ -543,7 +548,7 @@ def stage_postgame(run: Run, now=None, gate: bool = False) -> None:
             return
     run.op("live_scores", "live_scores", lambda: op_live_scores(db), network=True)
     run.op("results", "results", lambda: op_results(db), network=True)
-    run.op("settle", "settlement", lambda: op_settle(db))
+    run.op("settle", "settlement", lambda: op_settle(db, now))
     run.op("assess", "prediction", lambda: op_assess(db, now))
     run.op("monitoring", "monitoring", lambda: op_monitoring(db, now))
     run.op("evidence_quality", "monitoring", lambda: op_quality(db, now))

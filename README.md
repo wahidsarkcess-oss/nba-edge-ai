@@ -100,6 +100,7 @@ python -m nba_edge.ml.cli players --season 2026-27                # refresh play
 python -m nba_edge.ml.cli fixtures                                # refresh schedule + live scoreboard
 python -m nba_edge.ml.cli predict-day --date 2026-11-14           # predict + record scheduled games
 python -m nba_edge.ml.cli settle                                  # fill outcomes of finished games
+python -m nba_edge.ml.cli live-report --period weekly            # live performance per market and model version
 ```
 
 | Area | Files | Notes |
@@ -314,6 +315,22 @@ python -m nba_edge.ml.cli markets gate --market total     # totals-only gate (MA
 python -m nba_edge.ml.cli markets promote --market total  # moves ONLY the totals pointer; moneyline/spread unchanged
 python -m nba_edge.ml.cli markets rollback --market total # undo the totals pointer
 python -m nba_edge.ml.cli markets performance --period weekly   # ledger: record, units, ROI, CLV per market
+```
+
+### Live performance monitoring
+
+After games finish, the pipeline's settlement step (postgame, `op_settle`) settles the winner as before and then
+writes one immutable outcome per prediction and market to `market_settlements` (`nba_edge/market_settlement.py`):
+moneyline, spread and total, for legacy predictions and market-champion predictions alike, each with the model
+version that made it. Settlement is idempotent (a second run writes nothing), voids only cancelled games
+(a game played on a different date is settled, as in the tracker and the ledger, and flagged by the integrity
+check), and leaves postponed, unfinished, conflicting or incomplete results pending with a reason. Spread and total rows
+without a decision-time line count for forecast error only; units, ROI and CLV use only selections staked at a
+verified decision-time price. The *Live Performance* page and `live-report` show every metric per market and
+model version (`nba_edge/live_performance.py`): accuracy, Brier, log loss, calibration buckets (50–55% … 80%+,
+with sample sizes), margin/total MAE, RMSE and bias, and betting results.
+
+```bash
 python -m nba_edge.ml.cli markets predict --date YYYY-MM-DD     # three-market predictions (needs a champion)
 ```
 

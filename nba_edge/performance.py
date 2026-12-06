@@ -91,12 +91,16 @@ def max_drawdown(pnl: pd.Series) -> float:
 
 # ------------------------------------------------------------------ verified results
 
-def verified_finals(db_path: Path | None = None) -> pd.DataFrame:
-    """game_id, home_pts, away_pts, source - the tracker's settlement rules applied to every game."""
+def verified_finals(db_path: Path | None = None, game_ids=None) -> pd.DataFrame:
+    """game_id, home_pts, away_pts, source - the tracker's settlement rules applied to every game (or only to
+    ``game_ids``)."""
     from nba_edge.tracker import _team_game_result
     tg = read_sql("SELECT game_id, team_id, pts, wl FROM team_games", path=db_path)
     fx = read_sql("SELECT game_id, status, home_team_id, away_team_id, home_score, away_score FROM fixtures",
                   path=db_path).set_index("game_id")
+    if game_ids is not None:
+        ids = set(game_ids)
+        tg, fx = tg[tg["game_id"].isin(ids)], fx[fx.index.isin(ids)]
     rows = {}
     for gid, g in tg.groupby("game_id"):
         res, _ = _team_game_result(g)
@@ -201,13 +205,15 @@ def _finish(row: dict, finals: dict) -> dict:
     return row
 
 
-def legacy_rows(db_path: Path | None, finals: dict, now) -> list[dict]:
+def legacy_rows(db_path: Path | None, finals: dict, now, game_ids=None) -> list[dict]:
     """Original engine: winner pick every game, plus the implied spread and total sides (no filter)."""
     preds = read_sql("""SELECT p.prediction_id, p.game_id, p.game_date, p.created_at, p.model_version, p.home_team,
                                p.away_team, p.home_win_prob, p.pred_margin, p.pred_total,
                                COALESCE(f.tipoff_utc, p.tipoff_utc) tipoff_utc
                         FROM predictions p LEFT JOIN fixtures f ON f.game_id = p.game_id
                         WHERE p.game_id IS NOT NULL ORDER BY p.prediction_id""", path=db_path)
+    if game_ids is not None:
+        preds = preds[preds["game_id"].isin(set(game_ids))]
     rows = []
     for p in preds.to_dict(orient="records"):
         quotes = load_quotes(db_path, p["game_id"])
@@ -243,8 +249,10 @@ def legacy_rows(db_path: Path | None, finals: dict, now) -> list[dict]:
     return rows
 
 
-def v2_rows(db_path: Path | None, finals: dict, now) -> list[dict]:
+def v2_rows(db_path: Path | None, finals: dict, now, game_ids=None) -> list[dict]:
     mp = read_sql("SELECT * FROM market_predictions ORDER BY mp_id", path=db_path)
+    if game_ids is not None:
+        mp = mp[mp["game_id"].isin(set(game_ids))]
     rows = []
     for r in mp.to_dict(orient="records"):
         row = {"source": "v2", "tier": r["tier"], "prediction_ref": f"M{r['mp_id']}", "game_id": r["game_id"],
@@ -271,17 +279,21 @@ def v2_rows(db_path: Path | None, finals: dict, now) -> list[dict]:
     return rows
 
 
-def build_ledger(db_path: Path | None = None, now=None, sources=("legacy", "v2")) -> pd.DataFrame:
+def build_ledger(db_path: Path | None = None, now=None, sources=("legacy", "v2"), game_ids=None) -> pd.DataFrame:
+    """``game_ids``: only these games (None = every game)."""
     init_db(db_path)
     now = now or datetime.now(UTC)
     finals = {r.game_id: (float(r.home_pts), float(r.away_pts)) for r in verified_finals(db_path).itertuples()}
     rows = []
     if "legacy" in sources:
-        rows += legacy_rows(db_path, finals, now)
+        rows += legacy_rows(db_path, finals, now, game_ids)
     if "v2" in sources:
-        rows += v2_rows(db_path, finals, now)
+        rows += v2_rows(db_path, finals, now, game_ids)
     df = pd.DataFrame(rows).reindex(columns=LEDGER_COLS)
     if len(df):
+        # cancelled games are void (never settled, never staked) - the same rule as market_settlements
+        cancelled = set(read_sql("SELECT game_id FROM fixtures WHERE status = 'cancelled'", path=db_path)["game_id"])
+        df.loc[df["game_id"].isin(cancelled) & (df["status"] != "settled"), "status"] = "void"
         df["game_date"] = pd.to_datetime(df["game_date"])
         df = df.sort_values(["game_date", "tipoff_utc", "prediction_ref"]).reset_index(drop=True)
     return df

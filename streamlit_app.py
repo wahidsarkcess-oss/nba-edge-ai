@@ -49,6 +49,9 @@ page = st.navigation(
             P("app_pages/performance_ledger.py", "Performance Ledger", ":material/receipt_long:",
               "Records, units, ROI and closing-line value per market, daily / weekly / monthly / all-time, from "
               "one ledger of settled selections at decision-time prices."),
+            P("app_pages/live_performance.py", "Live Performance", ":material/monitoring:",
+              "Settled outcomes per market and model version: accuracy, Brier, log loss, calibration buckets, "
+              "forecast error, and units / ROI / CLV at verified prices only."),
             P("app_pages/leagues.py", "More Leagues", ":material/sports:",
               "College basketball, NHL, NFL and soccer: daily predictions from the team-rating models, saved with "
               "the market price (tracking mode)."),
