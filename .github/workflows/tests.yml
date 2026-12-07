@@ -47,4 +47,4 @@ jobs:
           .venv/bin/pip install --quiet -r requirements.txt
 
       - name: Run tests
-        run: .venv/bin/python -m pytest -p no:cacheprovider -q --durations=10
+        run: .venv/bin/python -m pytest -p no:cacheprovider --durations=10   # pyproject adds -q
