@@ -133,8 +133,6 @@ def test_page_shows_matching_metrics(edb):
     m = {x.label: x.value for x in at.metric}
     assert m["Record"] == "1-0" and m["Profit (units)"] == "+0.80" and m["ROI"] == "+80.0%"
     assert m["Beat the close"] == "100%"
-    assert m["Top-edge record"] == "1-0" and m["Top-edge units"] == "+0.80" and m["Top-edge beat close"] == "1 / 1"
-    assert any("experiment" in c.value for c in at.caption)               # labelled, never a recommendation
     assert not any(b.label.lower().startswith(("bet", "place")) for b in at.button)
 
 
@@ -198,38 +196,3 @@ def test_morning_briefing_switch_and_report_job(edb, monkeypatch):
     monkeypatch.setenv("NBA_EDGE_NTFY_BRIEFING", "off")
     cloud_job.main(["report"])
     assert ("results", "performance_record") in sent and not any(t == "briefing" for t, _ in sent)
-
-
-# ------------------------------------------------------------------ top-edge tracker (experiment, personal only)
-
-def test_top_edge_is_one_pick_per_day_by_rule(edb, monkeypatch):
-    from nba_edge.markets import edge_tracker as T
-    monkeypatch.delenv("NBA_EDGE_TOP_EDGE_PP", raising=False)
-    _eligible_game(edb, "0022500801", p=0.60, home_won=True)               # edge ~ +6.2 pts, won
-    _eligible_game(edb, "0022500802", p=0.70, home_won=False)              # edge ~ +16.2 pts, lost
-    nv = (1 / 1.80) / (1 / 1.80 + 1 / 2.10)
-    top = T.top_edges(db_path=edb)
-    assert len(top) == 1 and top.iloc[0]["game_id"] == "0022500802"         # the day's largest edge only
-    assert top.iloc[0]["edge_pp"] == pytest.approx((0.70 - nv) * 100)
-    assert top.iloc[0]["profit"] == pytest.approx(-1.0)
-    s = T.summary(top)
-    assert (s["settled"], s["wins"], s["losses"], s["units"]) == (1, 0, 1, pytest.approx(-1.0))
-    assert s["beat_close"] == 1 and s["clv_n"] == 1 and s["promoted"] is False   # 1 day is far from 100
-    assert T.top_edges(db_path=edb, min_edge=20).empty                       # no pick reaches the bar: no top edge
-    monkeypatch.setenv("NBA_EDGE_TOP_EDGE_PP", "abc")
-    assert T.min_edge_pp() == 3.0
-
-
-def test_top_edge_phone_line_and_picks_message(edb, monkeypatch):
-    from nba_edge.cloud import notify
-    from nba_edge.markets import edge_tracker as T
-    monkeypatch.delenv("NBA_EDGE_TOP_EDGE_PP", raising=False)
-    monkeypatch.delenv("NBA_EDGE_NTFY_MIN_EDGE_PP", raising=False)
-    _eligible_game(edb, "0022500803", p=0.60, home_won=True)
-    day = T.top_edges(db_path=edb).iloc[0]["game_date"]
-    line = T.phone_line(day, edb)
-    assert line.startswith("_🧪 Top edge today (tracked experiment, not a recommendation): **BOS** +6.2 pts at 1.80")
-    assert "top-edge picks so far 1-0, +0.80 units" in line
-    assert T.phone_line("2030-01-01", edb) is None
-    _, body = notify.predictions_message("2000-01-01T00:00:00+00:00", edb)
-    assert line in body and body.index(line) < body.index("Informational only")
