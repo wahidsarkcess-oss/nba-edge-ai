@@ -109,6 +109,38 @@ if len(sim):
 else:
     st.caption("No settled games yet: the record and bankroll curve start once these games finish.")
 
+st.subheader("Top-edge tracker", help="An experiment, not a recommendation.")
+from nba_edge.markets import edge_tracker as T
+
+_top = T.top_edges(ev=ev)
+_ts = T.summary(_top)
+st.caption(f"Each day's single largest moneyline edge (model pick at the decision-time price, edge "
+           f"{T.min_edge_pp():g}+ points), fixed by rule so the record cannot be cherry-picked. It stays a labelled "
+           f"experiment until it has {T.PROMOTE_DAYS}+ settled days, a profit and beats the closing price more "
+           "often than not.")
+_today = T.for_day(_top, pd.Timestamp.now(tz="America/New_York").strftime("%Y-%m-%d"))
+with st.container(horizontal=True, gap="small"):
+    st.metric("Top edge today", f"{_today['team']} +{_today['edge_pp']:.1f} pts" if _today else "none", border=True,
+              help="Today's top edge (empty when no pick reaches the bar or prices are missing).")
+    st.metric("Top-edge record", f"{_ts['wins']}-{_ts['losses']}" if _ts["settled"] else "–", border=True,
+              help="Settled top-edge days.")
+    st.metric("Top-edge units", f"{_ts['units']:+.2f}" if _ts["settled"] else "–", border=True)
+    st.metric("Top-edge ROI", f"{_ts['roi_pct']:+.1f}%" if _ts["roi_pct"] is not None else "–", border=True)
+    st.metric("Top-edge beat close", f"{_ts['beat_close']} / {_ts['clv_n']}" if _ts["clv_n"] else "–", border=True)
+st.caption(f"Status: **{'meets the promotion bar' if _ts['promoted'] else 'experiment'}** · "
+           f"{_ts['settled']} of {T.PROMOTE_DAYS} settled days needed.")
+if len(_top):
+    st.dataframe(_top.sort_values("game_date", ascending=False).head(15)[
+        ["game_date", "matchup", "team", "model_prob", "decision_odds", "edge_pp", "beat_close", "won", "profit"]],
+        hide_index=True, width="stretch", column_config={
+            "game_date": "Date", "matchup": "Game", "team": "Pick",
+            "model_prob": st.column_config.NumberColumn("Model", format="percent"),
+            "decision_odds": st.column_config.NumberColumn("Price", format="%.2f"),
+            "edge_pp": st.column_config.NumberColumn("Edge (pts)", format="%+.1f"),
+            "beat_close": st.column_config.CheckboxColumn("Beat close"),
+            "won": st.column_config.NumberColumn("Won", format="%d"),
+            "profit": st.column_config.NumberColumn("Units", format="%+.2f")})
+
 st.subheader("Games")
 table = bets.merge(sim[["prediction_id", "stake", "profit", "bankroll"]], on="prediction_id", how="left") \
     if len(sim) else bets.assign(stake=None, profit=None, bankroll=None)

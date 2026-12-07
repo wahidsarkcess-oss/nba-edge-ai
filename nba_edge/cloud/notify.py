@@ -215,6 +215,13 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
     if ou_lines:
         body += ("\n\n**🎯 Over / Under**" + (" _(tracking only)_" if mode == "track" else "") + "\n\n"
                  + "  \n".join(ou_lines))
+    try:   # the day's top edge, tracked as an experiment (nba_edge.markets.edge_tracker)
+        from nba_edge.markets.edge_tracker import phone_line
+        tracker = phone_line(str(day), db_path)
+        if tracker:
+            body += "\n\n" + tracker
+    except Exception:  # noqa: BLE001 - context only
+        pass
     return title, body + foot
 
 
