@@ -25,6 +25,12 @@ def _no_other_leagues(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_quiet_hours(monkeypatch):
+    """Quiet hours depend on the wall clock; tests opt in explicitly (NBA_EDGE_QUIET_HOURS) so they never flake."""
+    monkeypatch.setenv("NBA_EDGE_QUIET_HOURS", "off")
+
+
+@pytest.fixture(autouse=True)
 def _isolated_market_registry(tmp_path, monkeypatch):
     """Tests never see the machine's real market registry (artifacts/market_models): an empty folder means no
     market champion, i.e. every market is served by the legacy deployment. Tests that need one set it up."""

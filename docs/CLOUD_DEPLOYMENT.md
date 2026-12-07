@@ -145,6 +145,12 @@ the cap off) is shown as ⚠️ *Big disagreement* instead of 🔥, is not count
 value-only filter. In the December 2026 review of live 2026-27 picks, edges of 10+ points went 4-10 (-7.1 units):
 when the model and the bookmakers disagree that much, the model has mostly been wrong.
 
+**Quiet hours.** Between 11 PM and 8 AM US Eastern (`NBA_EDGE_QUIET_HOURS`, whole hours as `START-END`, default
+`23-8`; `off` turns it off) the phone stays quiet: pre-game updates and line-move alerts are skipped, since they are
+stale by morning; settled-accumulator results and league data-health warnings are held (not marked as sent), so the
+first run after quiet hours sends them. Job-failure alerts always go straight through, and the daily picks,
+briefing, Goals and weekly messages are scheduled outside quiet hours anyway.
+
 **Line-move alerts.** After each cycle job, games starting within 12 hours are checked: when the median no-vig
 moneyline probability of the model's pick has moved at least 4 percentage points since the prediction (same
 bookmakers, like for like), an alert says which way (📈 toward the pick, 📉 against it), the price change and the

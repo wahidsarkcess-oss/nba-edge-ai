@@ -50,6 +50,7 @@ jobs:
       NBA_EDGE_APP_URL: ${{ vars.NBA_EDGE_APP_URL }}           # optional: tapping a phone message opens this app
       NBA_EDGE_NTFY_MIN_EDGE_PP: ${{ vars.NBA_EDGE_NTFY_MIN_EDGE_PP || secrets.NBA_EDGE_NTFY_MIN_EDGE_PP }}  # optional: only picks with this edge (pp)
       NBA_EDGE_NTFY_MAX_EDGE_PP: ${{ vars.NBA_EDGE_NTFY_MAX_EDGE_PP }}  # optional: edges above this are "big disagreement", not 🔥 (default 10, 0 = off)
+      NBA_EDGE_QUIET_HOURS: ${{ vars.NBA_EDGE_QUIET_HOURS }}  # optional: hold non-urgent alerts START-END ET (default 23-8, off = never)
       NBA_EDGE_NTFY_LINE_MOVE_PP: ${{ vars.NBA_EDGE_NTFY_LINE_MOVE_PP || secrets.NBA_EDGE_NTFY_LINE_MOVE_PP }}  # optional: line-move alert threshold (default 4, 0 = off)
       NBA_EDGE_NTFY_PREGAME_PP: ${{ vars.NBA_EDGE_NTFY_PREGAME_PP || secrets.NBA_EDGE_NTFY_PREGAME_PP }}  # optional: pregame update threshold (default 3, 0 = off)
       NBA_EDGE_NTFY_SPREAD_TOTAL: ${{ vars.NBA_EDGE_NTFY_SPREAD_TOTAL || secrets.NBA_EDGE_NTFY_SPREAD_TOTAL }}  # optional: track (default) | value | off

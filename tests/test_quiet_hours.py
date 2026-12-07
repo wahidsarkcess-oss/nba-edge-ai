@@ -1,0 +1,85 @@
+"""Quiet hours: late-night phone alerts that go stale are skipped, ones that stay useful are held until morning,
+and job-failure alerts always go straight through."""
+import pytest
+
+from nba_edge.cloud import job as cloud_job
+from nba_edge.cloud import notify, storage
+
+# 2026-12-08 in US Eastern (UTC-5): 03:59 UTC = 22:59 ET, 04:00 UTC = 23:00 ET, 13:00 UTC = 08:00 ET
+BEFORE, START, LATE, END = ("2026-12-08T03:59:00Z", "2026-12-08T04:00:00Z", "2026-12-08T09:30:00Z",
+                            "2026-12-08T13:00:00Z")
+
+
+@pytest.mark.parametrize("raw, want", [("", (23, 8)), ("23-8", (23, 8)), (" 22-7 ", (22, 7)), ("1-5", (1, 5)),
+                                       ("off", None), ("0", None), ("OFF", None), ("junk", (23, 8)),
+                                       ("25-8", (23, 8)), ("8-8", (23, 8)), ("-3", (23, 8))])
+def test_window_parsing(monkeypatch, raw, want):
+    monkeypatch.setenv("NBA_EDGE_QUIET_HOURS", raw)
+    assert notify.quiet_hours() == want
+
+
+def test_default_window_edges(monkeypatch):
+    monkeypatch.setenv("NBA_EDGE_QUIET_HOURS", "")
+    assert [notify.quiet_now(t) for t in (BEFORE, START, LATE, END)] == [False, True, True, False]
+    assert notify.quiet_now("2026-12-08T12:59:00Z")          # 07:59 ET
+
+
+def test_same_day_window_and_off(monkeypatch):
+    monkeypatch.setenv("NBA_EDGE_QUIET_HOURS", "1-5")       # 01:00-05:00 ET, no midnight wrap
+    assert [notify.quiet_now(t) for t in (START, "2026-12-08T06:00:00Z", LATE, "2026-12-08T10:00:00Z")] \
+        == [False, True, True, False]
+    monkeypatch.setenv("NBA_EDGE_QUIET_HOURS", "off")
+    assert not notify.quiet_now(LATE)
+
+
+@pytest.fixture
+def pipeline(monkeypatch):
+    """The cycle job's notification step with every alert source stubbed; returns what was sent and marked."""
+    from nba_edge import accumulator
+    from nba_edge.cloud import line_alerts
+    from nba_edge.leagues import health
+    monkeypatch.setenv("NBA_EDGE_NTFY_TOPIC", "t")
+    out = {"sent": [], "marked": []}
+    monkeypatch.setattr(notify, "send", lambda title, msg, **k: out["sent"].append(title) or True)
+    monkeypatch.setattr(notify, "pregame_message", lambda since: ("pregame", "b"))
+    monkeypatch.setattr(line_alerts, "line_move_message", lambda: ("line move", "b", ["k1"]))
+    monkeypatch.setattr(line_alerts, "mark_sent", lambda keys: out["marked"].append(("line", keys)))
+    monkeypatch.setattr(accumulator, "settled_messages", lambda: [("acca won", "b", "acc:1")])
+    monkeypatch.setattr(health, "mark_sent", lambda keys: out["marked"].append(("health", keys)))
+    monkeypatch.setattr(storage, "push", lambda *a, **k: {})
+    return out
+
+
+def test_quiet_hours_skip_and_hold(monkeypatch, pipeline):
+    monkeypatch.setattr(notify, "quiet_now", lambda now=None: True)
+    cloud_job._notify("cycle", ("monitor",), {}, True, "2026-12-08T09:00:00Z")
+    assert pipeline == {"sent": [], "marked": []}           # nothing sent, nothing marked -> held, not lost
+
+
+def test_failures_still_sent_in_quiet_hours(monkeypatch, pipeline):
+    monkeypatch.setattr(notify, "quiet_now", lambda now=None: True)
+    cloud_job._notify("cycle", ("monitor",), {"monitor": 1}, False, "2026-12-08T09:00:00Z")
+    assert pipeline["sent"] == ["NBA EDGE: cycle job failed"]
+
+
+def test_outside_quiet_hours_everything_goes(monkeypatch, pipeline):
+    monkeypatch.setattr(notify, "quiet_now", lambda now=None: False)
+    cloud_job._notify("cycle", ("monitor",), {}, True, "2026-12-08T14:00:00Z")
+    assert pipeline["sent"] == ["pregame", "line move", "acca won"]
+    assert pipeline["marked"] == [("line", ["k1"]), ("health", ["acc:1"])]
+
+
+def test_league_health_alert_held(monkeypatch):
+    from nba_edge.leagues import daily, health
+    monkeypatch.setenv("NBA_EDGE_NTFY_TOPIC", "t")
+    sent, marked = [], []
+    monkeypatch.setattr(daily, "enabled_leagues", lambda: [])
+    monkeypatch.setattr(health, "alert_message", lambda leagues, failures: ("health", "b", ["h1"]))
+    monkeypatch.setattr(health, "mark_sent", lambda keys: marked.append(keys))
+    monkeypatch.setattr(notify, "send", lambda title, msg, **k: sent.append(title) or True)
+    monkeypatch.setattr(notify, "quiet_now", lambda now=None: True)
+    cloud_job._leagues_cycle()
+    assert sent == [] and marked == []
+    monkeypatch.setattr(notify, "quiet_now", lambda now=None: False)
+    cloud_job._leagues_cycle()
+    assert sent == ["health"] and marked == [["h1"]]

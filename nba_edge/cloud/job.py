@@ -151,7 +151,9 @@ def _leagues_cycle() -> None:
     try:   # data health: overdue games or failed refreshes -> one phone alert per league per day
         from nba_edge.leagues import health
         msg = health.alert_message(daily.enabled_leagues(), failures)
-        if msg and notify.send(msg[0], msg[1], priority="high", tags="warning", page="data_collection"):
+        # quiet hours: held, not marked sent, so the first run after quiet hours sends it
+        if msg and not notify.quiet_now() and notify.send(msg[0], msg[1], priority="high", tags="warning",
+                                                          page="data_collection"):
             health.mark_sent(msg[2])
     except Exception as exc:  # noqa: BLE001 - monitoring never breaks the pipeline
         _annotate("warning", f"league health check: {type(exc).__name__}: {exc}")
@@ -168,7 +170,8 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
             msg = notify.predictions_message(started)
             if msg:
                 notify.send(*msg, page="match_centre")
-        if "monitor" in jobs:
+        quiet = notify.quiet_now()   # late night: skip alerts that are stale by morning, hold the rest
+        if "monitor" in jobs and not quiet:
             msg = notify.pregame_message(started)
             if msg:
                 notify.send(*msg, tags="hourglass", page="match_centre")
@@ -177,11 +180,11 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
             if msg and notify.send(*msg[:2], tags="chart_with_upwards_trend", page="market_movement"):
                 line_alerts.mark_sent(msg[2])
                 storage.push(("db",))  # keep the sent-alert record so the next cycle does not repeat it
-        try:   # saved accumulators that have settled since the last run -> one message each
+        try:   # saved accumulators that have settled since the last run -> one message each (held in quiet hours)
             from nba_edge import accumulator
             from nba_edge.leagues import health
-            sent = [key for title, body, key in accumulator.settled_messages()
-                    if notify.send(title, body, tags="receipt", page="accumulator")]
+            sent = [] if quiet else [key for title, body, key in accumulator.settled_messages()
+                                     if notify.send(title, body, tags="receipt", page="accumulator")]
             if sent:
                 health.mark_sent(sent)
                 storage.push(("db",))   # keep the sent record so the next run does not repeat it

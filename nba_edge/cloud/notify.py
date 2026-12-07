@@ -285,6 +285,32 @@ def briefing_enabled() -> bool:
     return os.environ.get("NBA_EDGE_NTFY_BRIEFING", "").strip().lower() not in ("off", "0", "false", "no")
 
 
+def quiet_hours() -> tuple[int, int] | None:
+    """NBA_EDGE_QUIET_HOURS: 'START-END' in whole US Eastern hours (default '23-8' = 11 PM to 8 AM). 'off' or '0'
+    turns quiet hours off; anything unreadable falls back to the default."""
+    raw = os.environ.get("NBA_EDGE_QUIET_HOURS", "").strip().lower()
+    if raw in ("off", "0", "false", "no", "none"):
+        return None
+    try:
+        start, end = (int(x) for x in raw.split("-"))
+        if 0 <= start <= 23 and 0 <= end <= 23 and start != end:
+            return start, end
+    except ValueError:
+        pass
+    return 23, 8
+
+
+def quiet_now(now=None) -> bool:
+    """True inside quiet hours (start inclusive, end exclusive; the window may wrap past midnight). During quiet
+    hours the pipeline skips alerts that would be stale by morning and holds the ones that stay useful."""
+    window = quiet_hours()
+    if window is None:
+        return False
+    hour = (_ts_utc(now) if now is not None else pd.Timestamp.now(tz="UTC")).tz_convert(ET).hour
+    start, end = window
+    return start <= hour < end if start < end else (hour >= start or hour < end)
+
+
 def _ts_utc(x):
     t = pd.Timestamp(str(x).replace("Z", "+00:00"))
     return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
