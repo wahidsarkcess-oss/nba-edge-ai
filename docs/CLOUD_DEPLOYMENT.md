@@ -140,6 +140,11 @@ totals 29-34 at about 57% stated confidence), so by default they are *tracked*: 
 counted by `NBA_EDGE_NTFY_MIN_EDGE_PP`. Set `NBA_EDGE_NTFY_SPREAD_TOTAL` to `value` to rate them like moneyline
 picks or `off` to hide them.
 
+**Big disagreements are not value.** An edge above `NBA_EDGE_NTFY_MAX_EDGE_PP` points (default 10; `0` turns
+the cap off) is shown as ⚠️ *Big disagreement* instead of 🔥, is not counted as a value bet and does not pass the
+value-only filter. In the December 2026 review of live 2026-27 picks, edges of 10+ points went 4-10 (-7.1 units):
+when the model and the bookmakers disagree that much, the model has mostly been wrong.
+
 **Line-move alerts.** After each cycle job, games starting within 12 hours are checked: when the median no-vig
 moneyline probability of the model's pick has moved at least 4 percentage points since the prediction (same
 bookmakers, like for like), an alert says which way (📈 toward the pick, 📉 against it), the price change and the

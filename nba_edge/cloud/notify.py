@@ -67,6 +67,21 @@ def min_edge_pp() -> float:
         return 0.0
 
 
+def max_edge_pp() -> float:
+    """NBA_EDGE_NTFY_MAX_EDGE_PP (default 10, 0 = no cap): an edge above this is shown as a big disagreement
+    (⚠️), never as value (🔥). In the 2026-27 review, edges of 10+ points went 4-10: when the model and the
+    bookmakers differ that much, the model has mostly been the one that is wrong."""
+    try:
+        return max(0.0, float(os.environ.get("NBA_EDGE_NTFY_MAX_EDGE_PP", "") or 10))
+    except ValueError:
+        return 10.0
+
+
+def is_big_disagreement(edge_pp: float) -> bool:
+    cap = max_edge_pp()
+    return cap > 0 and edge_pp > cap
+
+
 def moneyline_edges(p, db_path=None) -> dict:
     """{prediction_id: {"team", "side", "edge_pp", "odds", "ev", "books"}} for the side with the larger edge,
     from the latest complete pre-tipoff moneyline of each bookmaker. Predictions without odds are absent."""
@@ -151,7 +166,8 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
         return e + ([x["edge_pp"] for x in (picks.get(pid) or {}).values()] if mode == "value" else [])
 
     if threshold > 0:
-        p = p[[max(game_edges(pid), default=float("-inf")) >= threshold for pid in p["prediction_id"]]]
+        p = p[[any(x >= threshold and not is_big_disagreement(x) for x in game_edges(pid))
+               for pid in p["prediction_id"]]]
         if p.empty:
             what = "moneyline, spread or total" if mode == "value" else "moneyline"
             return (f"NBA picks · {_nice_day(day)}: no value bets",
@@ -159,7 +175,7 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
                     f"{threshold:g}+ percentage points today.\n\n_Informational only - not betting advice._")
     hot = 3.0 if threshold <= 0 else threshold
     nice = _nice_day(day)
-    blocks, ou_lines, n_value = [], [], 0
+    blocks, ou_lines, n_value, n_big = [], [], 0, 0
     for r in p.itertuples():
         pick, prob = (r.home_team, r.home_win_prob) if r.home_win_prob >= 0.5 else (r.away_team, 1 - r.home_win_prob)
         rows = [f"**{matchup(r.away_team, r.home_team)}**"]
@@ -174,20 +190,25 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
             rows.append(f"Total points: about {a_total:.0f} (model {short_version(a_model)})")
         e = edges.get(r.prediction_id)
         if e is not None:
-            fire = e["edge_pp"] >= hot
+            big = is_big_disagreement(e["edge_pp"])
+            fire = e["edge_pp"] >= hot and not big
             n_value += fire
-            rows.append(f"{'🔥 Value: ' if fire else 'Price: '}{e['team']} to win at {e['odds']:.2f} · "
+            n_big += big
+            label = "⚠️ Big disagreement: " if big else ("🔥 Value: " if fire else "Price: ")
+            rows.append(f"{label}{e['team']} to win at {e['odds']:.2f} · "
                         f"edge {e['edge_pp']:+.1f}% (EV {e['ev']:+.0%})")
         for market in ("spread", "total") if mode != "off" else ():
             m = (picks.get(r.prediction_id) or {}).get(market)
             if m is None:
                 continue
             if mode == "value":
-                fire = m["edge_pp"] >= hot
+                big = is_big_disagreement(m["edge_pp"])
+                fire = m["edge_pp"] >= hot and not big
                 n_value += fire
+                n_big += big
                 text = (f"**{m['label']}** at {m['odds']:.2f} · {m['prob']:.0%} likely, "
                         f"edge {m['edge_pp']:+.1f}%")
-                prefix = "🔥 " if fire else ""
+                prefix = "⚠️ " if big else ("🔥 " if fire else "")
             else:
                 text, prefix = f"**{m['label']}** at {m['odds']:.2f} _(tracking only)_", ""
             if market == "spread":
@@ -211,6 +232,9 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
     body = "\n\n".join(blocks)
     tracked = mode == "track" and (ou_lines or "_(tracking only)_" in body)
     foot += (" Tracking only = shown to build a record, not rated yet." if tracked else "")
+    if n_big:
+        foot += (f" ⚠️ Big disagreement = our chance and the bookmakers' differ by more than {max_edge_pp():g} "
+                 "points; so far the model has mostly been wrong in these games, so they are not marked as value.")
     foot += " Informational only - not betting advice._"
     if ou_lines:
         body += ("\n\n**🎯 Over / Under**" + (" _(tracking only)_" if mode == "track" else "") + "\n\n"
@@ -367,7 +391,8 @@ def morning_message(db_path=None, now=None, best: int = 3) -> tuple[str, str] | 
         blocks.append("**Today's most likely pick**" if len(top) == 1 else f"**Today's {len(top)} most likely picks**")
         lines = []
         for i, c in enumerate(top, 1):
-            fire = f" · 🔥 edge {c['edge']:+.1f}%" if c["edge"] is not None and c["edge"] >= 3 else ""
+            fire = (f" · 🔥 edge {c['edge']:+.1f}%" if c["edge"] is not None and c["edge"] >= 3
+                    and not is_big_disagreement(c["edge"]) else "")
             lines.append(f"{i}. {c['sport']} **{c['pick']}** · {c['prob']:.0%} likely{fire}  \n"
                          f"{c['game']} · {c['tip']}")
         blocks.append("\n\n".join(lines))
