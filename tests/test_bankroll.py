@@ -196,3 +196,31 @@ def test_morning_briefing_switch_and_report_job(edb, monkeypatch):
     monkeypatch.setenv("NBA_EDGE_NTFY_BRIEFING", "off")
     cloud_job.main(["report"])
     assert ("results", "performance_record") in sent and not any(t == "briefing" for t, _ in sent)
+
+
+def test_morning_briefing_ai_note(edb, monkeypatch):
+    from datetime import UTC, datetime
+
+    from nba_edge import ai_explain
+    from nba_edge.cloud import notify
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "none")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    later = TIP + timedelta(days=1, minutes=30)
+    _fixture(edb, "0022500701", NYK, MIA, tip=later)
+    _predict(edb, "0022500701", NYK, MIA, TIP, 0.70, tip=later)
+    now = datetime(2026, 1, 10, 13, 7, tzinfo=UTC)
+    _, plain = notify.morning_message(edb, now=now)
+    assert "💬" not in plain                                               # no key: briefing unchanged
+    seen = []
+    monkeypatch.setattr(ai_explain, "configured", lambda: True)
+    monkeypatch.setattr(ai_explain, "explain", lambda picks, post=None: seen.extend(picks) or
+                        {"1": "The model gives New York 70% at home."})
+    _, body = notify.morning_message(edb, now=now)
+    assert "MIA @ NYK · 7:30 PM ET  \n💬 _The model gives New York 70% at home._" in body
+    assert "AI summary of the model's own numbers" in body
+    f = seen[0]["facts"]
+    assert f["pick"] == "New York Knicks to win" and f["model win chance"] == "70%"
+    assert f["home"] == "New York Knicks" and f["away"] == "Miami Heat"
+    assert set(f) <= {"match", "home", "away", "pick", "model win chance", "predicted score", "models agreeing",
+                      "similar past picks", "Elo rating", "net rating, last 10 games", "players out", "days of rest",
+                      "playing the second night of a back-to-back", "bookmakers"}

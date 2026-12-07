@@ -270,6 +270,7 @@ def _nba_today(db_path, now, today) -> list[dict]:
     """Today's upcoming NBA picks (US Eastern date): the earliest prediction per game - the scored record, the
     same rule as the app's spotlight - with the moneyline edge when it is on the pick."""
     p = read_sql("SELECT p.prediction_id, p.game_id, p.created_at, p.home_team, p.away_team, p.home_win_prob, "
+                 "p.pred_home_pts, p.pred_away_pts, p.details_json, "
                  "COALESCE(f.tipoff_utc, p.tipoff_utc) AS tip, f.status FROM predictions p "
                  "LEFT JOIN fixtures f ON f.game_id = p.game_id WHERE p.game_id IS NOT NULL "
                  "ORDER BY p.created_at, p.prediction_id", path=db_path)
@@ -285,17 +286,64 @@ def _nba_today(db_path, now, today) -> list[dict]:
         edges = moneyline_edges(p, db_path)
     except Exception:  # noqa: BLE001 - odds are optional context
         edges = {}
+    try:   # rest days / back-to-backs from the schedule (context for the AI note only)
+        from nba_edge.intelligence import game_context
+        ctx = game_context(db_path, game_ids=set(p["game_id"])).set_index("game_id")
+    except Exception:  # noqa: BLE001
+        ctx = pd.DataFrame()
     out = []
     for r in p.itertuples():
         home = r.home_win_prob >= 0.5
         pick = r.home_team if home else r.away_team
         e = edges.get(r.prediction_id)
-        out.append({"sport": "🏀", "pick": f"{full_name(pick)} to win",
-                    "prob": float(r.home_win_prob if home else 1 - r.home_win_prob),
+        edge = e["edge_pp"] if e and e["team"] == pick else None
+        prob = float(r.home_win_prob if home else 1 - r.home_win_prob)
+        out.append({"sport": "🏀", "pick": f"{full_name(pick)} to win", "prob": prob,
                     "game": f"{r.away_team} @ {r.home_team}",
-                    "tip": r.t.tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET",
-                    "edge": e["edge_pp"] if e and e["team"] == pick else None})
+                    "tip": r.t.tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET", "edge": edge,
+                    "facts": _nba_facts(r, pick, prob, e if edge is not None else None,
+                                        ctx.loc[r.game_id] if r.game_id in ctx.index else None)})
     return out
+
+
+def _nba_facts(r, pick, prob, edge, ctx) -> dict:
+    """What the AI note may say about one NBA pick, formatted exactly as it may be quoted. Only stored numbers."""
+    import json as _json
+    home, away = full_name(r.home_team), full_name(r.away_team)
+    f = {"match": f"{away} at {home}", "home": home, "away": away, "pick": f"{full_name(pick)} to win",
+         "model win chance": f"{prob:.0%}"}
+    if pd.notna(r.pred_home_pts) and pd.notna(r.pred_away_pts):
+        f["predicted score"] = f"{home} {r.pred_home_pts:.0f}, {away} {r.pred_away_pts:.0f}"
+    try:
+        d = _json.loads(r.details_json or "{}")
+    except (TypeError, ValueError):
+        d = {}
+    if d.get("models_total"):
+        f["models agreeing"] = f"{d.get('models_agreeing')} of {d['models_total']}"
+    rel = d.get("reliability") or {}
+    if rel.get("games"):
+        f["similar past picks"] = f"{rel['correct']} of {rel['games']} right ({rel['correct'] / rel['games']:.0%})"
+    inp = d.get("inputs") or {}
+    if inp.get("home_elo") and inp.get("away_elo"):
+        f["Elo rating"] = {home: round(inp["home_elo"]), away: round(inp["away_elo"])}
+    if inp.get("home_net_rtg_l10") is not None and inp.get("away_net_rtg_l10") is not None:
+        f["net rating, last 10 games"] = {home: f"{inp['home_net_rtg_l10']:+.1f}",
+                                          away: f"{inp['away_net_rtg_l10']:+.1f}"}
+    out = (d.get("lineup") or {}).get("out") or {}
+    if out.get("home") or out.get("away"):
+        f["players out"] = {home: out.get("home") or [], away: out.get("away") or []}
+    if ctx is not None:
+        rest = {t: int(ctx[f"{side}_rest"]) for t, side in ((home, "home"), (away, "away"))
+                if pd.notna(ctx.get(f"{side}_rest"))}
+        if rest:
+            f["days of rest"] = rest
+        b2b = [t for t, side in ((home, "home"), (away, "away")) if ctx.get(f"{side}_b2b") in (True,)]   # numpy or Python bool
+        if b2b:
+            f["playing the second night of a back-to-back"] = b2b
+    if edge is not None:
+        f["bookmakers"] = {"best price for the pick": f"{edge['odds']:.2f}",
+                           "model chance minus bookmakers' chance": f"{edge['edge_pp']:+.1f} percentage points"}
+    return f
 
 
 def morning_message(db_path=None, now=None, best: int = 3) -> tuple[str, str] | None:
@@ -348,9 +396,14 @@ def morning_message(db_path=None, now=None, best: int = 3) -> tuple[str, str] | 
     if not soccer.empty:
         try:
             for r in goals.top_picks(soccer, [today], now=now).to_dict(orient="records"):
+                facts = {"match": f"{r['home_name']} v {r['away_name']}", "home": r["home_name"],
+                         "away": r["away_name"], "pick": goals.PLAIN[r["best"]],
+                         "estimated chance": f"{float(r['best_prob']):.0%}",
+                         "screening checks passed": f"{int(r['passes'])} of 6"}
                 cands.append({"sport": "⚽", "pick": goals.PLAIN[r["best"]], "prob": float(r["best_prob"]),
                               "game": f"{r['home_name']} v {r['away_name']}",
-                              "tip": r["t"].tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET", "edge": None})
+                              "tip": r["t"].tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET", "edge": None,
+                              "facts": facts})
         except Exception:  # noqa: BLE001
             pass
     top = sorted(cands, key=lambda c: -c["prob"])[:best]
@@ -365,12 +418,24 @@ def morning_message(db_path=None, now=None, best: int = 3) -> tuple[str, str] | 
                                running_record_line(db_path)) if x]
     if top:
         blocks.append("**Today's most likely pick**" if len(top) == 1 else f"**Today's {len(top)} most likely picks**")
+        notes = {}
+        try:   # optional plain-English reasons, checked against the facts (nba_edge.ai_explain)
+            from nba_edge import ai_explain
+            if ai_explain.configured():
+                notes = ai_explain.explain([{"id": str(i), "facts": c["facts"]} for i, c in enumerate(top, 1)
+                                            if c.get("facts")])
+        except Exception:  # noqa: BLE001 - the briefing never depends on the AI
+            notes = {}
         lines = []
         for i, c in enumerate(top, 1):
             fire = f" · 🔥 edge {c['edge']:+.1f}%" if c["edge"] is not None and c["edge"] >= 3 else ""
+            why = f"  \n💬 _{notes[str(i)]}_" if str(i) in notes else ""
             lines.append(f"{i}. {c['sport']} **{c['pick']}** · {c['prob']:.0%} likely{fire}  \n"
-                         f"{c['game']} · {c['tip']}")
+                         f"{c['game']} · {c['tip']}{why}")
         blocks.append("\n\n".join(lines))
+        if notes:
+            blocks.append("_💬 AI summary of the model's own numbers, checked for invented figures. "
+                          "The picks and percentages come from the models, not the AI._")
         blocks.append("_Full lists: the NBA picks and Goals messages, or the app._")
     blocks.append("_Likelihoods are estimates, not guarantees. Informational only - not betting advice._")
     title = f"Morning briefing · {today:%a %b} {today.day}"

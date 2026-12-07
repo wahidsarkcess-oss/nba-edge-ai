@@ -161,6 +161,16 @@ by stated likelihood; NBA winner and soccer goals probabilities are different ma
 not a value ranking. The detailed NBA picks and Goals messages are unchanged. Set the repository variable
 `NBA_EDGE_NTFY_BRIEFING` to `off` to get the NBA results message instead.
 
+**AI "why this pick" notes (optional).** With the repository secret `GROQ_API_KEY` (free key from
+console.groq.com), each of the briefing's top picks gets one or two plain-English sentences (💬) explaining the
+model's reasons: win chance, models agreeing, similar past picks, Elo, recent net rating, rest, players out and the
+bookmaker price. The language model only rewords those stored facts - it never makes a pick or a probability - and
+every note is checked before it is sent: a note is dropped if it contains a number that is not in the pick's facts,
+names an NBA team that is not playing, uses betting-tip language or runs long. One request per day (well inside
+Groq's free limits); no key, a failed request or a dropped note simply means no 💬 line. Only game facts are sent
+(no passwords or personal data). Variables: `NBA_EDGE_AI_PROVIDER` (`groq` default, `xai` with secret
+`XAI_API_KEY`, or `off`) and `NBA_EDGE_AI_MODEL` (default `openai/gpt-oss-20b` on Groq).
+
 **Tap to open the app.** Set the repository variable `NBA_EDGE_APP_URL` to the Streamlit app's address (e.g.
 `https://your-app.streamlit.app`, Settings → Secrets and variables → Actions → Variables). Each phone message
 then opens its page when tapped and shows an "Open in app" button: picks and pre-game updates → Match Centre,
