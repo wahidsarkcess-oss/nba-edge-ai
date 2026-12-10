@@ -154,6 +154,21 @@ def _retry(what: str, fn):
             time.sleep(RETRY_DELAY * attempt)
 
 
+def _call(what: str, fn) -> requests.Response:
+    """Run a small API call (delete, rename), retrying when GitHub drops the connection or answers 5xx."""
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            r = fn()
+        except RequestException as exc:
+            if attempt == ATTEMPTS:
+                raise StorageError(f"{what} failed after {ATTEMPTS} attempts: {type(exc).__name__}: {exc}") from exc
+        else:
+            if r.status_code < 500 or attempt == ATTEMPTS:
+                return _check(r, what)
+        time.sleep(RETRY_DELAY * attempt)
+    raise AssertionError("unreachable")
+
+
 def _download(asset: dict, dest: Path) -> None:
     _retry(f"download {asset['name']}", lambda: _download_once(asset, dest))
 
@@ -192,10 +207,11 @@ def _upload(release: dict, name: str, src: Path) -> None:
     new = _retry(f"upload {name}", lambda: _upload_once(release, tmp_name, src))
     for a in _assets(release):  # remove the previous file and any leftovers from interrupted uploads
         if a["id"] != new["id"] and (a["name"] == name or a["name"].startswith(name + ".")):
-            _check(requests.delete(f"{API}/repos/{_repo()}/releases/assets/{a['id']}", headers=_headers(),
-                                   timeout=30), f"delete old {a['name']}")
-    _check(requests.patch(f"{API}/repos/{_repo()}/releases/assets/{new['id']}", headers=_headers(),
-                          json={"name": name}, timeout=30), f"rename {name}")
+            _call(f"delete old {a['name']}",
+                  lambda a=a: requests.delete(f"{API}/repos/{_repo()}/releases/assets/{a['id']}",
+                                              headers=_headers(), timeout=30))
+    _call(f"rename {name}", lambda: requests.patch(f"{API}/repos/{_repo()}/releases/assets/{new['id']}",
+                                                   headers=_headers(), json={"name": name}, timeout=30))
 
 
 # ---------------------------------------------------------------- bundles
@@ -402,8 +418,9 @@ def _daily_backup(release: dict, db_gz: Path) -> str:
         except ValueError:
             continue
         if day < cutoff:
-            _check(requests.delete(f"{API}/repos/{_repo()}/releases/assets/{a['id']}", headers=_headers(),
-                                   timeout=30), f"delete old backup {a['name']}")
+            _call(f"delete old backup {a['name']}",
+                  lambda a=a: requests.delete(f"{API}/repos/{_repo()}/releases/assets/{a['id']}",
+                                              headers=_headers(), timeout=30))
             pruned += 1
     return f"{name} {note}" + (f", {pruned} old backup(s) removed" if pruned else "")
 
