@@ -413,6 +413,22 @@ def test_upload_survives_dropped_connection_after_store(db_path, fake_github, mo
     assert [a["name"] for a in fake_github.assets.values()] == ["nba_edge.db.gz"]
 
 
+def test_cleanup_after_upload_survives_a_github_5xx(db_path, fake_github, monkeypatch):
+    monkeypatch.setattr(storage, "RETRY_DELAY", 0)
+    storage.push(("db",), create_release=True)
+    real_delete, failures = fake_github.delete, [502]
+
+    def flaky_delete(url, headers=None, timeout=None):
+        if failures:  # GitHub answers "Server Error" once while removing the previous file
+            return FakeResponse(failures.pop(), {"message": "Server Error"})
+        return real_delete(url, headers=headers, timeout=timeout)
+
+    monkeypatch.setattr(fake_github, "delete", flaky_delete)
+    storage.push(("db",))
+    assert not failures
+    assert [a["name"] for a in fake_github.assets.values()] == ["nba_edge.db.gz"]
+
+
 def test_network_errors_become_storage_errors(db_path, fake_github, monkeypatch):
     def boom(*a, **k):
         raise storage.requests_exceptions.ConnectionError("down")
