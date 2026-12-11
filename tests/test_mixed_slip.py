@@ -120,10 +120,14 @@ def test_empty_selection():
 
 
 def test_booking_codes_are_only_checked_never_made():
-    assert M.normalize_booking_code(" bcx4 pas ") == "BCX4PAS"
-    for bad in ("", None, "AB1", "ABC-123", "TOOLONGCODE1234"):
+    # SportyBet's code format is not documented: the code is kept as pasted, only obvious paste mistakes are refused
+    assert M.normalize_booking_code("  BCX4PAS\n") == "BCX4PAS"
+    for kept in ("bcx4pas", "AB1", "ABC-123", "TOOLONGCODE1234"):
+        assert M.normalize_booking_code(kept) == kept
+    for bad in ("", "   ", None, 123, "BCX4 PAS", "AB\u200b12", "A" * 65):
         with pytest.raises(ValueError):
             M.normalize_booking_code(bad)
+    assert M.BOOKING_CODE_FORMAT_VERIFIED is False
     p = SportyBetGhanaManual()
     assert not any(vars(p.capabilities).values())          # verifies nothing, creates no codes
     with pytest.raises(BookingUnsupported, match="unsupported"):
@@ -148,7 +152,8 @@ def test_record_keeps_prices_apart_and_refuses_blocked_slips():
     slip, _ = M.build([NBA["key"], LIGA["key"]], _pool(NBA, LIGA))
     v = M.validate(slip, {NBA["key"]: 1.50, LIGA["key"]: 1.28}, now=NOW)
     rec = M.new_record(v, "abc123", stake=20, now=NOW)
-    assert rec["booking_code"] == "ABC123" and rec["bookmaker"] == "SportyBet Ghana" and rec["stake"] == 20
+    assert rec["booking_code"] == "abc123" and rec["bookmaker"] == "SportyBet Ghana" and rec["stake"] == 20
+    assert rec["booking_code_verified"] is False and "Not checked with SportyBet" in rec["booking_code_note"]
     assert rec["reference_price"] == pytest.approx(1.45 * 1.30) and rec["sportybet_odds"] == pytest.approx(1.5 * 1.28)
     assert rec["legs"][0]["reference_price"] == 1.45 and rec["legs"][0]["sportybet_odds"] == 1.50
     assert rec["created_at"] == "2026-12-11T12:00:00+00:00" and rec["actual_return"] is None
@@ -208,3 +213,146 @@ def test_accumulation_output_shape_is_unchanged():
     """The slip reads the Accumulator Builder's columns as they are; this guards that contract."""
     assert A.COLS == ["key", "match_key", "sport", "competition", "match", "t", "market", "side", "prob", "price",
                       "source"]
+
+
+# ---------------------------------------------------------------- correction pass: fail-safe handling
+
+
+def _slip(*rows):
+    return M.build([r["key"] for r in rows], _pool(*rows))[0]
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan"), "inf", "-inf", "nan", "Infinity",
+                                 0, -1.5, 1.0, "1", "abc", True, False, [1.5], object()])
+def test_non_finite_and_invalid_odds_are_rejected(bad):
+    v = M.validate(_slip(NBA), {NBA["key"]: bad}, now=NOW)
+    assert v.iloc[0]["status"] == "invalid_odds" and v.iloc[0]["blocking"]
+    assert pd.isna(v.iloc[0]["sportybet_odds"])
+    s = M.summary(v)
+    assert not s["ready"] and s["sportybet_odds"] is None
+
+
+@pytest.mark.parametrize("empty", [None, "", "   "])
+def test_blank_odds_are_missing_not_ready(empty):
+    v = M.validate(_slip(NBA), {NBA["key"]: empty}, now=NOW)
+    assert v.iloc[0]["status"] == "odds_missing" and not M.summary(v)["ready"]
+
+
+@pytest.mark.parametrize("t", [None, pd.NaT, float("nan"), "", "not a date"])
+def test_missing_kickoff_is_never_ready(t):
+    leg = {**NBA, "t": t}
+    slip = _slip(leg)
+    assert pd.isna(slip.iloc[0]["t"])
+    v = M.validate(slip, {NBA["key"]: 1.45}, now=NOW)
+    assert v.iloc[0]["status"] == "kickoff_unknown" and v.iloc[0]["blocking"]
+    assert "Kick-off time is missing" in v.iloc[0]["message"] and not M.summary(v)["ready"]
+    assert M.kickoff_gh(t) == "Kick-off time unknown"
+    with pytest.raises(ValueError, match="Fix or remove"):
+        M.new_record(v, "ABC123", now=NOW)
+
+
+def test_timezone_naive_times_are_read_as_utc_without_crashing():
+    naive_future = {**NBA, "t": pd.Timestamp("2026-12-12 19:00")}           # no time zone: read as UTC
+    naive_past = {**LIGA, "t": datetime(2026, 12, 11, 11, 0)}  # noqa: DTZ001 - deliberately naive
+    slip = _slip(naive_future, naive_past)
+    assert str(slip.iloc[0]["t"].tz) == "UTC" and slip.iloc[0]["t"] == LATER
+    naive_now = datetime(2026, 12, 11, 12, 0)  # noqa: DTZ001 - a naive "now" is read as UTC too
+    v = M.validate(slip, {NBA["key"]: 1.45, LIGA["key"]: 1.3}, now=naive_now).set_index("key")
+    assert v.loc[NBA["key"], "status"] == "ok" and v.loc[LIGA["key"], "status"] == "expired"
+    assert M.kickoff_gh(pd.Timestamp("2026-12-12 19:00")) == "Sat Dec 12 19:00"     # Ghana is UTC+0
+    other_zone = {**EPL, "t": pd.Timestamp("2026-12-12 14:00", tz="America/New_York")}
+    assert M.kickoff_gh(_slip(other_zone).iloc[0]["t"]) == "Sat Dec 12 19:00"
+    with pytest.raises(ValueError):
+        M.validate(slip, {}, now=pd.NaT)
+
+
+@pytest.mark.parametrize("ref", [0, 0.0, -1.5, 1.0, 0.5, float("inf"), float("nan"), "abc", None, True])
+def test_unusable_reference_prices_are_ignored_without_crashing(ref):
+    slip = _slip({**NBA, "price": ref})
+    assert slip.iloc[0]["reference_price"] is None or pd.isna(slip.iloc[0]["reference_price"])
+    v = M.validate(slip, {NBA["key"]: 1.6}, now=NOW)
+    assert v.iloc[0]["status"] == "ok"            # no usable reference, so nothing to compare against
+    s = M.summary(v)
+    assert s["ready"] and s["reference_price"] is None and s["sportybet_odds"] == pytest.approx(1.6)
+    # an unusable reference held in an already-built slip is ignored too
+    v2 = M.validate(_slip(NBA).assign(reference_price=ref), {NBA["key"]: 1.6}, now=NOW)
+    assert v2.iloc[0]["status"] == "ok"
+
+
+@pytest.mark.parametrize("field,value", [("prob", None), ("prob", float("nan")), ("prob", 1.5), ("prob", "x"),
+                                         ("match", float("nan")), ("match", ""), ("side", None), ("sport", None),
+                                         ("match_key", None), ("match_key", "  ")])
+def test_malformed_legs_are_flagged_not_crashing(field, value):
+    pool = _pool({**NBA, field: value}, LIGA)
+    slip, missing = M.build([NBA["key"], LIGA["key"]], pool)
+    assert missing == [] and slip["key"].tolist() == [NBA["key"], LIGA["key"]]
+    v = M.validate(slip, {NBA["key"]: 1.45, LIGA["key"]: 1.3}, now=NOW).set_index("key")
+    assert v.loc[NBA["key"], "status"] == "malformed_leg" and v.loc[NBA["key"], "blocking"]
+    assert field in v.loc[NBA["key"], "message"]
+    assert v.loc[LIGA["key"], "status"] == "ok"
+    s = M.summary(v.reset_index())
+    assert not s["ready"] and s["usable"] == 1
+    with pytest.raises(ValueError, match="Fix or remove"):
+        M.new_record(v.reset_index(), "ABC123", now=NOW)
+
+
+def test_incomplete_pool_and_selection_do_not_crash():
+    no_side = _pool(NBA).drop(columns=["side", "price"])
+    v = M.validate(M.build([NBA["key"]], no_side)[0], {NBA["key"]: 1.5}, now=NOW)
+    assert v.iloc[0]["status"] == "malformed_leg" and "side" in v.iloc[0]["message"]
+    assert M.build([NBA["key"]], _pool(NBA).drop(columns=["key"])) [1] == [NBA["key"]]
+    assert M.build(None, None)[0].empty and M.build([NBA["key"]], None)[1] == [NBA["key"]]
+    assert list(M.build([], pd.DataFrame())[0].columns) == M.MIXED_COLS
+
+
+def test_soccer_pick_without_draw_estimate_is_flagged_clearly():
+    two_way = _row("epl:9:pick", "EPL", "Everton @ Arsenal", "Arsenal to win", "home", 0.7, 1.5)
+    v = M.validate(_slip(two_way), {two_way["key"]: 1.5}, now=NOW)
+    assert v.iloc[0]["status"] == "unsupported_soccer_pick" and v.iloc[0]["blocking"]
+    assert "no draw estimate" in v.iloc[0]["message"]
+    assert M.validate(_slip(NHL), {}, now=NOW).iloc[0]["status"] == "unsupported_sport"
+
+
+def test_slip_cannot_be_saved_while_sportybet_odds_are_missing():
+    slip = _slip(NBA, LIGA)
+    partial = M.validate(slip, {NBA["key"]: 1.5}, now=NOW)
+    assert not M.summary(partial)["ready"] and not partial["blocking"].any()
+    with pytest.raises(ValueError, match="SportyBet's odds for every leg"):
+        M.new_record(partial, "ABC123", now=NOW)
+    for stake in (float("nan"), float("inf"), -5, "ten", True):
+        with pytest.raises(ValueError, match="stake"):
+            M.new_record(M.validate(slip, {NBA["key"]: 1.5, LIGA["key"]: 1.3}, now=NOW), "ABC123", stake, now=NOW)
+
+
+def test_records_save_and_read_back(db_path):
+    rec = _record(stake=15)
+    other = M.new_record(M.validate(_slip(EPL), {EPL["key"]: "1.25"}, now=NOW), "  X9k-2  ", now=NOW)
+    text = M.dumps_records([rec, other])
+    back = M.loads_records(text)
+    assert back == [rec, other]
+    assert back[1]["booking_code"] == "X9k-2" and back[1]["booking_code_verified"] is False
+    assert back[1]["reference_price"] is None and back[1]["sportybet_odds"] == 1.25 and back[1]["stake"] is None
+    leg = back[0]["legs"][0]
+    assert leg["reference_price"] == 1.45 and leg["sportybet_odds"] == 1.5 and leg["t"] == "2026-12-12T19:00:00+00:00"
+    assert M.loads_records(M.dumps_records(back)) == back                    # stable on a second round trip
+    # read-back records settle exactly like fresh ones
+    store.upsert_games([_game("laliga", "9", "final", 2, 0)], db_path)
+    _nba_final(db_path, 112, 104)
+    assert M.settle(back[:1], db_path)[0]["return"] == pytest.approx(15 * 1.5 * 1.3)
+    assert M.loads_records("") == [] and M.loads_records(None) == []
+
+
+_HEAD = '"id": "a", "bookmaker": "b", "booking_code": "c", "created_at": "d"'
+
+
+@pytest.mark.parametrize("text", ["{}", "[1]", '[{"id": "a"}]', f'[{{{_HEAD}, "legs": [{{"key": "nba:1:pick"}}]}}]',
+                                  f'[{{{_HEAD}, "legs": [], "stake": NaN}}]', "not json"])
+def test_damaged_saved_records_are_refused(text):
+    with pytest.raises(ValueError):
+        M.loads_records(text)
+
+
+def test_non_finite_values_cannot_be_saved():
+    rec = {**_record(), "stake": float("inf")}
+    with pytest.raises(ValueError):
+        M.dumps_records([rec])
