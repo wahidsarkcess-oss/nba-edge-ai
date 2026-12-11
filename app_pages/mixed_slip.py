@@ -42,7 +42,15 @@ PICKS, CHANGED = "mix_pick_sides", "mix_pick_changes"
 # Saving: the booking code and stake fields, a note for the next run (clear the fields, show what happened) and the
 # slip that was just saved (a second tap of Save after the fields were cleared is ignored, not an error).
 CODE, STAKE, CLEAR, NOTICE, JUST_SAVED = "mix_booking_code", "mix_stake", "mix_clear_fields", "mix_notice", "mix_just_saved"
-RESULT = {"won": ("green", "Won"), "lost": ("red", "Lost"), "void": ("gray", "Void"), "pending": ("blue", "No result yet")}
+# Results are the app's own grading from its stored final scores, never SportyBet's settlement, so every settled result
+# is labelled provisional. A void leg (e.g. a cup game decided in extra time, which voids the app's 90-minute markets)
+# may be settled differently by SportyBet: such a slip is never shown as won and gets no estimated return.
+RESULT = {"won": ("green", "Won (provisional)"), "lost": ("red", "Lost (provisional)"),
+          "void": ("gray", "Void (provisional)"), "pending": ("blue", "No result yet")}
+VOID_LEG = ("orange", "Provisional: a leg is void")
+VOID_NOTE = ("A leg on this slip is void in the app's grading (for example a cup game decided in extra time). SportyBet "
+             "may settle it differently, so this result is provisional and no return is estimated. Check the slip on "
+             "SportyBet.")
 
 NOT_VERIFIED = ("**Not verified with SportyBet.** This app has no official SportyBet connection, so it cannot "
                 "confirm SportyBet's events, markets, odds or booking codes, and it never creates a booking code. "
@@ -271,19 +279,24 @@ def _save_section(v: pd.DataFrame, blocked_reason: str | None) -> None:
 
 def _saved_card(r: dict, can_remove: bool) -> None:
     with st.container(border=True, key=f"mix_saved_{r['id']}"):
+        void_leg = any(x.get("status") == "void" for x in r["legs"])
         color, label = RESULT.get(r.get("status"), ("gray", "Result not available"))
-        st.markdown(f"**Booking code** · :{color}[**{label}**]")
+        if void_leg and r.get("status") in ("won", "pending"):
+            color, label = VOID_LEG
+        st.markdown(f"**Booking code** · App result: :{color}[**{label}**]")
         st.code(r["booking_code"], language=None)
         st.caption(f"Not checked with SportyBet. Saved {M.kickoff_gh(r.get('created_at'))} (Ghana time) · "
                    f"{len(r['legs'])} legs")
+        if void_leg:
+            st.warning(VOID_NOTE, icon=":material/hourglass_top:")
         with st.container(horizontal=True):
             st.metric("SportyBet odds (you entered)", _fmt(r.get("sportybet_odds")))
             st.metric("Model probability", _fmt(r.get("model_prob"), "{:.1%}"))
             st.metric("Reference price (app)", _fmt(r.get("reference_price")))
             if r.get("stake"):
                 st.metric("Stake", _fmt(r.get("stake")))
-                if r.get("return") is not None:
-                    note = "entered" if r.get("return_source") == "entered" else "estimated"
+                if r.get("return") is not None and (not void_leg or r.get("return_source") == "entered"):
+                    note = "entered" if r.get("return_source") == "entered" else "estimated, provisional"
                     st.metric(f"Return ({note})", _fmt(r["return"]))
                     st.metric("Profit/loss", _fmt(r.get("profit"), "{:+.2f}"))
         st.dataframe(pd.DataFrame({
@@ -295,7 +308,8 @@ def _saved_card(r: dict, can_remove: bool) -> None:
             "Model probability": [x.get("model_prob") for x in r["legs"]],
             "Reference price (app)": [x.get("reference_price") for x in r["legs"]],
             "SportyBet odds (you entered)": [x.get("sportybet_odds") for x in r["legs"]],
-            "Result": [RESULT.get(x.get("status"), ("", "Result not available"))[1] for x in r["legs"]]}),
+            "App result (provisional)": [RESULT.get(x.get("status"), ("", "Result not available"))[1]
+                                         for x in r["legs"]]}),
             hide_index=True, width="stretch", key=f"mix_saved_legs_{r['id']}",
             column_config={"Model probability": st.column_config.NumberColumn(format="percent"),
                            "Reference price (app)": st.column_config.NumberColumn(format="%.2f"),
@@ -324,8 +338,10 @@ def _saved_section(records: list[dict] | None, error: str | None) -> None:
     shown, have_results = _settled(records)
     if not have_results:
         st.warning("Results can't be read right now, so they are not shown.", icon=":material/warning:")
-    st.caption("Results come from the app's stored final scores, not from SportyBet. A slip shows a result only "
-               "when every leg is settled; returns marked estimated assume SportyBet paid at the odds you entered.")
+    st.caption("Every result here is provisional: it is the app's own grading from its stored final scores, not "
+               "SportyBet's settlement, which decides the real result. A slip shows a result only when every leg is "
+               "settled. An estimated return assumes SportyBet paid at the odds you entered and is never shown for a "
+               "slip with a void leg.")
     for r in shown:
         _saved_card(r, S.can_save())
 

@@ -519,8 +519,8 @@ def test_saving_a_ready_slip_stores_the_code_and_lists_it(monkeypatch, db_path, 
     assert "SB7Q2K" in [c.value for c in at.code]
     text = _text(at)
     assert "Not checked with SportyBet" in text and "No result yet" in text
-    legs = next(d.value for d in at.dataframe if "Result" in d.value.columns)
-    assert legs["Result"].tolist() == ["No result yet", "No result yet"]
+    legs = next(d.value for d in at.dataframe if "App result (provisional)" in d.value.columns)
+    assert legs["App result (provisional)"].tolist() == ["No result yet", "No result yet"]
     assert legs["Sport"].tolist() == ["Basketball", "Football"]
     assert at.session_state["acc_legs"] == [NBA["key"], EPL["key"]]   # the Accumulator selection is unchanged
     at.button(key="mix_save").click().run()                             # a second tap after saving does nothing
@@ -566,8 +566,35 @@ def test_settled_slip_shows_result_and_estimated_return(monkeypatch, db_path):
         {**r, "status": "won", "legs": [{**x, "status": "won"} for x in r["legs"]], "legs_won": 2,
          "return": 27.0, "return_source": "estimated", "profit": 17.0} for r in records])
     at, _ = _page(monkeypatch, [NBA, EPL], [])
-    assert "Won" in _text(at)
-    assert _metric(at, "Return (estimated)") == "27.00" and _metric(at, "Profit/loss") == "+17.00"
+    assert "Won (provisional)" in _text(at) and "Every result here is provisional" in _text(at)
+    assert _metric(at, "Return (estimated, provisional)") == "27.00" and _metric(at, "Profit/loss") == "+17.00"
+
+
+@pytest.mark.parametrize("slip_status", ["won", "pending"])
+def test_a_void_leg_keeps_the_result_provisional_with_no_return(monkeypatch, db_path, slip_status):
+    """The app voids some markets SportyBet may settle (e.g. a cup game decided in extra time): never "Won", no
+    estimated return, and a clear note to check the slip on SportyBet."""
+    _save(_ready(monkeypatch), "SB7Q2K", 10)
+    monkeypatch.setattr(M, "settle", lambda records, db_path=None: [
+        {**r, "status": slip_status, "legs_won": 1, "return": 27.0, "return_source": "estimated", "profit": 17.0,
+         "legs": [{**r["legs"][0], "status": "won"}, {**r["legs"][1], "status": "void"}]} for r in records])
+    at, _ = _page(monkeypatch, [NBA, EPL], [])
+    text = _text(at)
+    assert "Provisional: a leg is void" in text and "Won (provisional)" not in text
+    assert any("SportyBet may settle it differently" in w.value for w in at.warning)
+    assert not [m for m in at.metric if m.label.startswith("Return") or m.label == "Profit/loss"]
+    legs = next(d.value for d in at.dataframe if "App result (provisional)" in d.value.columns)
+    assert legs["App result (provisional)"].tolist() == ["Won (provisional)", "Void (provisional)"]
+
+
+def test_lost_slip_with_a_void_leg_stays_lost_and_provisional(monkeypatch, db_path):
+    _save(_ready(monkeypatch), "SB7Q2K", 10)
+    monkeypatch.setattr(M, "settle", lambda records, db_path=None: [
+        {**r, "status": "lost", "legs_won": 0, "return": 0.0, "return_source": "estimated", "profit": -10.0,
+         "legs": [{**r["legs"][0], "status": "lost"}, {**r["legs"][1], "status": "void"}]} for r in records])
+    at, _ = _page(monkeypatch, [NBA, EPL], [])
+    assert "Lost (provisional)" in _text(at)
+    assert any("SportyBet may settle it differently" in w.value for w in at.warning)
 
 
 def test_unreadable_saved_slips_pause_saving_and_overwrite_nothing(monkeypatch, _slips_file):
