@@ -1,9 +1,15 @@
-"""Mixed SportyBet slip (phase 2): one combined NBA + football slip from the legs picked in the Accumulator Builder.
+"""Mixed SportyBet slip: one combined NBA + football slip from the legs picked in the Accumulator Builder (phase 2),
+and the booking codes the user saves for slips they booked on SportyBet (phase 3).
 
 The legs come from the Accumulator Builder's selection (``st.session_state["acc_legs"]``) and its pool; this page
 does not scan, select or predict anything, and it never changes the selection. The user checks each leg on
 SportyBet, types SportyBet's odds here, and books and places the bet on SportyBet themselves. Nothing here talks to
 SportyBet, creates a booking code, stakes money or places a bet. All checks are in ``nba_edge.mixed_slip``.
+
+Once a slip is ready the user can paste the booking code SportyBet gave them and save the slip; saved slips are listed
+below with their legs and the result read from the app's stored final scores. Saving is in
+``nba_edge.mixed_slip_store`` (its own file, never the saved accumulators or notes); the code is kept exactly as
+pasted and is never checked with SportyBet.
 """
 
 import pandas as pd
@@ -12,6 +18,7 @@ import streamlit as st
 from nba_edge import access
 from nba_edge import accumulator as A
 from nba_edge import mixed_slip as M
+from nba_edge import mixed_slip_store as S
 
 access.require("internal_pages")
 
@@ -32,6 +39,10 @@ if "acc_days" in st.session_state and DAYS == _days:
 # refreshed prediction can switch it to the other team under the same key. That is caught here (see _check_picks).
 ODDS_SAVED, NF_SAVED, SEEN = "mix_saved_odds", "mix_saved_nf", "mix_seen_legs"
 PICKS, CHANGED = "mix_pick_sides", "mix_pick_changes"
+# Saving: the booking code and stake fields, a note for the next run (clear the fields, show what happened) and the
+# slip that was just saved (a second tap of Save after the fields were cleared is ignored, not an error).
+CODE, STAKE, CLEAR, NOTICE, JUST_SAVED = "mix_booking_code", "mix_stake", "mix_clear_fields", "mix_notice", "mix_just_saved"
+RESULT = {"won": ("green", "Won"), "lost": ("red", "Lost"), "void": ("gray", "Void"), "pending": ("blue", "No result yet")}
 
 NOT_VERIFIED = ("**Not verified with SportyBet.** This app has no official SportyBet connection, so it cannot "
                 "confirm SportyBet's events, markets, odds or booking codes, and it never creates a booking code. "
@@ -199,7 +210,147 @@ def _leg_card(r: dict) -> None:
         st.markdown(_status_line(r))
 
 
+@st.cache_data(ttl=60, show_spinner="Loading saved slips...")
+def _saved_slips() -> list[dict]:
+    return S.load()
+
+
+def _settled(records: list[dict]) -> tuple[list[dict], bool]:
+    """Records with leg and slip results from the stored final scores; unchanged (no results) if they cannot be read."""
+    try:
+        return M.settle(records), True
+    except Exception:  # noqa: BLE001 - results are extra: the saved slips are still listed without them
+        return [{**r, "status": None, "legs": [{**leg, "status": None} for leg in r["legs"]]} for r in records], False
+
+
+def _save_section(v: pd.DataFrame, blocked_reason: str | None) -> None:
+    st.subheader("Save this slip")
+    st.caption("After you book this slip on SportyBet, paste the booking code SportyBet gives you to keep track of "
+               "the slip here. The code is saved exactly as you paste it. The app does not check it with SportyBet "
+               "and never creates one.")
+    if st.session_state.pop(CLEAR, False):        # after a save: empty fields (popped, so they draw blank)
+        st.session_state.pop(CODE, None)
+        st.session_state.pop(STAKE, None)
+    if st.session_state.get(CODE, "").strip():
+        st.session_state.pop(JUST_SAVED, None)
+    can = S.can_save() and blocked_reason is None
+    if blocked_reason:
+        st.error(blocked_reason, icon=":material/block:")
+    elif not S.can_save():
+        st.info("Saving is switched off here: it needs the NBA_EDGE_STORAGE_WRITE_TOKEN secret. Nothing is saved "
+                "without it.", icon=":material/lock:")
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        st.text_input("SportyBet booking code", key=CODE, placeholder="Paste the code from SportyBet", width=260,
+                      disabled=not can)
+        st.number_input("Stake (optional)", key=STAKE, value=None, min_value=0.0, step=1.0, format="%.2f",
+                        width=160, disabled=not can, help="What you staked on SportyBet, to estimate the return.")
+        clicked = st.button("Save slip", key="mix_save", type="primary", disabled=not can)
+    if not clicked:
+        return
+    code = st.session_state.get(CODE) or ""
+    if not code.strip() and st.session_state.get(JUST_SAVED):
+        return                                    # a second tap right after a save: already saved
+    stake = st.session_state.get(STAKE)
+    try:
+        record = M.new_record(v, code, stake if stake else None)
+        out = S.save(record)
+    except S.DuplicateSlip as exc:
+        st.error(str(exc), icon=":material/content_copy:")
+        return
+    except S.StoreError as exc:
+        st.error(f"Nothing was saved. {exc}", icon=":material/error:")
+        return
+    except ValueError as exc:
+        st.error(str(exc), icon=":material/error:")
+        return
+    st.session_state[CLEAR], st.session_state[JUST_SAVED] = True, record["id"]
+    st.session_state[NOTICE] = ("success", f"Saved booking code {record['booking_code']}.", out["warning"])
+    _saved_slips.clear()
+    st.rerun()
+
+
+def _saved_card(r: dict, can_remove: bool) -> None:
+    with st.container(border=True, key=f"mix_saved_{r['id']}"):
+        color, label = RESULT.get(r.get("status"), ("gray", "Result not available"))
+        st.markdown(f"**Booking code** · :{color}[**{label}**]")
+        st.code(r["booking_code"], language=None)
+        st.caption(f"Not checked with SportyBet. Saved {M.kickoff_gh(r.get('created_at'))} (Ghana time) · "
+                   f"{len(r['legs'])} legs")
+        with st.container(horizontal=True):
+            st.metric("SportyBet odds (you entered)", _fmt(r.get("sportybet_odds")))
+            st.metric("Model probability", _fmt(r.get("model_prob"), "{:.1%}"))
+            st.metric("Reference price (app)", _fmt(r.get("reference_price")))
+            if r.get("stake"):
+                st.metric("Stake", _fmt(r.get("stake")))
+                if r.get("return") is not None:
+                    note = "entered" if r.get("return_source") == "entered" else "estimated"
+                    st.metric(f"Return ({note})", _fmt(r["return"]))
+                    st.metric("Profit/loss", _fmt(r.get("profit"), "{:+.2f}"))
+        st.dataframe(pd.DataFrame({
+            "Kick-off (Ghana)": [M.kickoff_gh(x.get("t")) for x in r["legs"]],
+            "Sport": [M.SPORTS.get(x.get("sport"), x.get("sport")) for x in r["legs"]],
+            "Event": [x.get("match") for x in r["legs"]],
+            "Market": [x.get("slip_market") for x in r["legs"]],
+            "Selection": [x.get("slip_outcome") for x in r["legs"]],
+            "Model probability": [x.get("model_prob") for x in r["legs"]],
+            "Reference price (app)": [x.get("reference_price") for x in r["legs"]],
+            "SportyBet odds (you entered)": [x.get("sportybet_odds") for x in r["legs"]],
+            "Result": [RESULT.get(x.get("status"), ("", "Result not available"))[1] for x in r["legs"]]}),
+            hide_index=True, width="stretch", key=f"mix_saved_legs_{r['id']}",
+            column_config={"Model probability": st.column_config.NumberColumn(format="percent"),
+                           "Reference price (app)": st.column_config.NumberColumn(format="%.2f"),
+                           "SportyBet odds (you entered)": st.column_config.NumberColumn(format="%.2f")})
+        if st.button("Remove", key=f"mix_remove_{r['id']}", disabled=not can_remove,
+                     help="Hides this slip from the list. It is kept in the saved file, marked removed."):
+            try:
+                S.remove(r["id"])
+            except S.StoreError as exc:
+                st.error(f"Nothing was removed. {exc}", icon=":material/error:")
+                return
+            st.session_state[NOTICE] = ("info", f"Removed booking code {r['booking_code']} from the list.", None)
+            _saved_slips.clear()
+            st.rerun()
+
+
+def _saved_section(records: list[dict] | None, error: str | None) -> None:
+    st.subheader("Saved slips")
+    if error:
+        st.error(f"Saved slips can't be read right now, so saving and removing are paused and nothing is "
+                 f"overwritten. {error}", icon=":material/error:")
+        return
+    if not records:
+        st.caption("No saved slips yet. Once a slip is ready, paste its SportyBet booking code above to save it.")
+        return
+    shown, have_results = _settled(records)
+    if not have_results:
+        st.warning("Results can't be read right now, so they are not shown.", icon=":material/warning:")
+    st.caption("Results come from the app's stored final scores, not from SportyBet. A slip shows a result only "
+               "when every leg is settled; returns marked estimated assume SportyBet paid at the odds you entered.")
+    for r in shown:
+        _saved_card(r, S.can_save())
+
+
+def _notice() -> None:
+    kind, text, warning = st.session_state.pop(NOTICE, (None, None, None))
+    if kind == "success":
+        st.success(text, icon=":material/task_alt:")
+    elif kind:
+        st.info(text, icon=":material/delete:")
+    if warning:
+        st.warning(warning, icon=":material/content_copy:")
+
+
 def page() -> None:
+    try:
+        records, error = _saved_slips(), None
+    except S.StoreError as exc:
+        records, error = None, str(exc)
+    _notice()
+    _builder(error)
+    _saved_section(records, error)
+
+
+def _builder(load_error: str | None) -> None:
     if not LEGS:
         st.info("No legs picked yet. Open **Accumulator Builder** in the sidebar, add NBA and football legs, then "
                 "come back here.", icon=":material/playlist_add:")
@@ -283,5 +434,7 @@ def page() -> None:
     st.caption(f"{s['limitation']} Market names above are plain descriptions; SportyBet's own wording can differ. "
                "Reference prices come from the app's odds source, not SportyBet. Nothing on this page places a bet "
                "or moves money.")
+    if ready:
+        _save_section(v, "Saved slips can't be read right now, so saving is paused." if load_error else None)
 
 page()
