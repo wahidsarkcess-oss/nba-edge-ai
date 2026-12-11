@@ -372,3 +372,98 @@ def test_personal_session_opens_the_slip_and_pro_keeps_its_own_pages(gated):
     page.run()
     assert [e.value for e in page.error] == ["This section is part of the personal workspace."]
     assert not page.metric and not page.text_input
+
+
+# ------------------------------------------------------------------ an NBA pick that switches teams
+
+KNICKS = {**NBA, "market": "New York Knicks to win", "side": "away", "prob": 0.55, "price": 2.10}
+
+
+def _switchable(monkeypatch, rows):
+    monkeypatch.setattr(A, "pool", lambda days=5, **k: pd.DataFrame(list(rows), columns=A.COLS))
+    at = AppTest.from_file(PAGE, default_timeout=60)
+    at.session_state["acc_legs"] = [NBA["key"], EPL["key"]]
+    at.run()
+    assert not at.exception, at.exception
+    return at
+
+
+def _refresh(at, rows, new_rows):
+    rows[:] = new_rows                                                  # a refreshed prediction
+    st.cache_data.clear()
+    at.run()
+    assert not at.exception, at.exception
+
+
+def test_celtics_pick_switching_to_knicks_clears_odds_and_blocks_ready(monkeypatch):
+    rows = [NBA, EPL]
+    at = _switchable(monkeypatch, rows)
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()
+    at.text_input(key=f"mix_odds_{EPL['key']}").input("1.80").run()
+    assert at.success                                                   # Celtics + Over 2.5 ready
+    _refresh(at, rows, [KNICKS, EPL])
+    text = _text(at)
+    assert not at.success and not _combined_shown(at)
+    assert "The app's pick changed from Home: Boston Celtics to Away: New York Knicks" in text
+    assert "The old SportyBet odds were cleared" in text and "Selection: Away: New York Knicks" in text
+    assert at.text_input(key=f"mix_odds_{NBA['key']}").value == ""      # Celtics odds never move to the Knicks
+    assert at.session_state["mix_saved_odds"].get(NBA["key"], {}).get("value", "") == ""
+    assert at.dataframe[0].value["Status"].tolist() == ["Blocked: pick changed", "Ready"]
+    assert at.text_input(key=f"mix_odds_{EPL['key']}").value == "1.80"  # the football leg is untouched
+    at.run()                                                            # a plain rerun keeps it blocked
+    assert not at.success and "Blocked: pick changed" in _text(at)
+
+
+def test_fresh_odds_for_the_new_team_are_needed_before_ready_returns(monkeypatch):
+    rows = [NBA, EPL]
+    at = _switchable(monkeypatch, rows)
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()
+    at.text_input(key=f"mix_odds_{EPL['key']}").input("1.80").run()
+    _refresh(at, rows, [KNICKS, EPL])
+    assert not at.success
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("2.10").run()      # fresh odds typed for the Knicks
+    assert not at.exception and at.success and _combined_shown(at)
+    assert "The SportyBet odds now entered are for Away: New York Knicks" in _text(at)
+    assert _metric(at, "Combined SportyBet odds (you entered)") == f"{2.10 * 1.80:.2f}"
+
+
+def test_switch_while_away_never_restores_the_old_teams_odds(db_path, monkeypatch):
+    rows = [NBA, EPL]
+    monkeypatch.setattr(A, "pool", lambda days=5, **k: pd.DataFrame(list(rows), columns=A.COLS))
+    monkeypatch.setattr(A, "history_check", lambda *a, **k: None)
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.run()
+    at.switch_page("app_pages/accumulator.py").run()
+    at.button(key=f"acc_add_{NBA['key']}").click().run()
+    at.switch_page("app_pages/mixed_slip.py").run()
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()
+    at.switch_page("app_pages/accumulator.py").run()
+    rows[:] = [KNICKS, EPL]                                             # the pick switches while away
+    st.cache_data.clear()
+    at.switch_page("app_pages/mixed_slip.py").run()
+    assert not at.exception, at.exception
+    assert at.text_input(key=f"mix_odds_{NBA['key']}").value == ""
+    assert "changed from Home: Boston Celtics to Away: New York Knicks" in _text(at) and not at.success
+
+
+def test_unchanged_nba_pick_keeps_its_odds(monkeypatch):
+    rows = [NBA, EPL]
+    at = _switchable(monkeypatch, rows)
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()
+    at.text_input(key=f"mix_odds_{EPL['key']}").input("1.80").run()
+    _refresh(at, rows, [{**NBA, "prob": 0.68, "price": 1.50}, EPL])      # refreshed, still the Celtics
+    assert not at.exception and at.success
+    assert at.text_input(key=f"mix_odds_{NBA['key']}").value == "1.45"
+    assert "pick changed" not in _text(at)
+
+
+def test_football_selections_are_unaffected_by_refreshes(monkeypatch):
+    rows = [NBA, EPL]
+    at = _switchable(monkeypatch, rows)
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()
+    at.text_input(key=f"mix_odds_{EPL['key']}").input("1.80").run()
+    _refresh(at, rows, [NBA, {**EPL, "prob": 0.64, "price": 1.78}])      # football leg refreshed (same pick)
+    assert not at.exception and at.success
+    assert at.text_input(key=f"mix_odds_{EPL['key']}").value == "1.80"
+    assert "pick changed" not in _text(at)
+    assert at.dataframe[0].value["Status"].tolist() == ["Ready", "Ready"]
