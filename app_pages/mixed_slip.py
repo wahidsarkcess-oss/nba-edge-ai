@@ -15,11 +15,19 @@ from nba_edge import mixed_slip as M
 
 access.require("internal_pages")
 
-# The Accumulator Builder keeps its picked legs in "acc_legs". Streamlit forgets a widget's value on pages that do
-# not draw that widget, so the selection is re-stored here unchanged (same keys, same order) to survive this page.
+# The Accumulator Builder keeps its picked legs in "acc_legs" and its day window in "acc_days". Streamlit forgets a
+# widget's value on pages that do not draw that widget, so both are re-stored here unchanged (same keys, same order,
+# same window) to survive this page's reruns and the way back. No other Accumulator setting is touched.
 st.session_state["acc_legs"] = list(st.session_state.get("acc_legs") or [])
 LEGS = st.session_state["acc_legs"]
-DAYS = st.session_state.get("acc_days", 5)
+_days = st.session_state.get("acc_days", 5)
+DAYS = _days if isinstance(_days, int) and not isinstance(_days, bool) and 1 <= _days <= 5 else 5
+if "acc_days" in st.session_state and DAYS == _days:
+    st.session_state["acc_days"] = DAYS
+
+# The SportyBet odds and "not found" ticks the user entered, kept by leg key in plain session state (never sent
+# anywhere) so they survive leaving this page, and what was last seen of each picked leg, to name a leg that drops out.
+ODDS_SAVED, NF_SAVED, SEEN = "mix_saved_odds", "mix_saved_nf", "mix_seen_legs"
 
 NOT_VERIFIED = ("**Not verified with SportyBet.** This app has no official SportyBet connection, so it cannot "
                 "confirm SportyBet's events, markets, odds or booking codes, and it never creates a booking code. "
@@ -47,6 +55,70 @@ def _nf_key(key: str) -> str:
 
 def _fmt(x, pattern: str = "{:.2f}") -> str:
     return "-" if x is None or pd.isna(x) else pattern.format(x)
+
+
+def _restore_entries(keys) -> None:
+    """Put back what the user typed for these legs before their widgets are drawn (after a visit elsewhere)."""
+    odds, nf = st.session_state.get(ODDS_SAVED, {}), st.session_state.get(NF_SAVED, {})
+    for k in keys:
+        if _odds_key(k) not in st.session_state and odds.get(k):
+            st.session_state[_odds_key(k)] = odds[k]
+        if _nf_key(k) not in st.session_state and nf.get(k):
+            st.session_state[_nf_key(k)] = True
+
+
+def _save_entries(keys) -> tuple[dict, list]:
+    """The odds and ticks entered for these legs, also kept for the next visit (only for legs still picked)."""
+    odds = {k: v for k, v in st.session_state.get(ODDS_SAVED, {}).items() if k in LEGS}
+    nf = {k: v for k, v in st.session_state.get(NF_SAVED, {}).items() if k in LEGS}
+    for k in keys:
+        odds[k] = st.session_state.get(_odds_key(k)) or ""
+        nf[k] = bool(st.session_state.get(_nf_key(k)))
+    st.session_state[ODDS_SAVED], st.session_state[NF_SAVED] = odds, nf
+    return {k: odds[k] for k in keys}, [k for k in keys if nf[k]]
+
+
+def _remember(slip: pd.DataFrame) -> None:
+    seen = {k: v for k, v in st.session_state.get(SEEN, {}).items() if k in LEGS}
+    for r in slip.to_dict(orient="records"):
+        seen[r["key"]] = {"match": r["match"], "competition": r["competition"],
+                          "selection": r["slip_outcome"] or r["market"], "t": r["t"]}
+    st.session_state[SEEN] = seen
+
+
+def _missing_rows(missing: list) -> list[dict]:
+    """One blocked row per picked leg that is not on the slip, with the leg's name and why it cannot be included."""
+    seen, now, rows = st.session_state.get(SEEN, {}), pd.Timestamp.now(tz="UTC"), []
+    for k in missing:
+        if not isinstance(k, str) or not k.strip():
+            rows.append({"key": repr(k), "match": None, "competition": None, "selection": None, "t": pd.NaT,
+                         "why": "The saved selection is unreadable, so the app cannot check it."})
+            continue
+        last = seen.get(k, {})
+        t = last.get("t")
+        if t is not None and not pd.isna(t) and pd.Timestamp(t) <= now:
+            why = f"It kicked off at {M.kickoff_gh(t)} (Ghana time), so it can no longer be checked or booked."
+        elif last:
+            why = "It is no longer in the app's list of upcoming games, so the app cannot check it."
+        else:
+            why = ("It is not in the app's list of upcoming games any more (it has most likely kicked off, or its "
+                   "game or price was removed), so the app cannot check it.")
+        rows.append({"key": k, "match": last.get("match"), "competition": last.get("competition"),
+                     "selection": last.get("selection"), "t": t if t is not None else pd.NaT, "why": why})
+    return rows
+
+
+def _missing_card(i: int, r: dict) -> None:
+    with st.container(border=True, key=f"mix_missing_{i}"):
+        event = r["match"] or "Picked leg no longer available"
+        if r["competition"]:
+            event = f"{event} · {r['competition']}"
+        st.markdown(f"**{event}**  \n"
+                    f"Picked leg: `{r['key']}`  \n"
+                    f"Selection: {r['selection'] or '-'}  \n"
+                    f"Kick-off (Ghana time): {M.kickoff_gh(r['t'])}")
+        st.markdown(f":red[**Blocked: missing leg**] - {r['why']} Remove it in the Accumulator Builder or pick "
+                    "another leg.")
 
 
 def _status_line(r: dict) -> str:
@@ -81,62 +153,75 @@ def page() -> None:
         st.info("No legs picked yet. Open **Accumulator Builder** in the sidebar, add NBA and football legs, then "
                 "come back here.", icon=":material/playlist_add:")
         return
-    slip, missing = M.build(LEGS, _pool(DAYS))
-    if missing:
-        st.warning(f"{len(missing)} picked leg(s) are no longer available (kicked off or outside the "
-                   f"{DAYS}-day window) and are left off this slip.", icon=":material/schedule:")
-    if slip.empty:
-        st.info("None of your picked legs are available any more. Pick new legs in the Accumulator Builder.",
-                icon=":material/info:")
-        return
-    entered = {k: st.session_state.get(_odds_key(k)) for k in slip["key"]}
-    not_found = [k for k in slip["key"] if st.session_state.get(_nf_key(k))]
+    readable = [k for k in LEGS if isinstance(k, str) and k.strip()]
+    slip, missing = M.build(readable, _pool(DAYS))
+    _remember(slip)
+    missing = [k for k in LEGS if k not in readable] + missing
+    gone = _missing_rows(missing)
+    keys = list(slip["key"])
+    _restore_entries(keys)
+    entered, not_found = _save_entries(keys)
     v = M.validate(slip, entered, not_found=not_found)
     s = M.summary(v)
+    total = len(v) + len(gone)
+    # Every picked leg counts: a leg missing from the slip blocks it just like a leg that fails a check.
+    ready = bool(s["ready"]) and not gone
 
     with st.container(horizontal=True):
-        st.metric("Legs", s["legs"], border=True)
-        st.metric("Ready legs", f"{int((v['status'].isin(['ok', 'odds_changed'])).sum())} of {s['legs']}",
-                  border=True)
-        st.metric("Combined model probability", _fmt(s["model_prob"], "{:.1%}"), border=True,
-                  help="Product of the usable legs' model probabilities (assumes independent legs).")
-        st.metric("Combined reference price (app)", _fmt(s["reference_price"]), border=True,
-                  help="Product of the stored reference prices. Not SportyBet's odds.")
-        st.metric("Combined SportyBet odds (you entered)", _fmt(s["sportybet_odds"]), border=True,
-                  help="Product of the SportyBet odds you typed for the usable legs.")
-    if s["ready"]:
-        st.success("Every leg passed the app's checks and has SportyBet odds. Recreate this slip on SportyBet and "
-                   "compare SportyBet's total before you book. The app has not checked it with SportyBet.",
+        st.metric("Picked legs", total, border=True)
+        st.metric("Ready legs", f"{int((v['status'].isin(['ok', 'odds_changed'])).sum())} of {total}", border=True)
+        if ready:
+            st.metric("Combined model probability", _fmt(s["model_prob"], "{:.1%}"), border=True,
+                      help="Product of every leg's model probability (assumes independent legs).")
+            st.metric("Combined reference price (app)", _fmt(s["reference_price"]), border=True,
+                      help="Product of the stored reference prices. Not SportyBet's odds.")
+            st.metric("Combined SportyBet odds (you entered)", _fmt(s["sportybet_odds"]), border=True,
+                      help="Product of the SportyBet odds you typed for every leg.")
+    if ready:
+        st.success("Every picked leg passed the app's checks and has SportyBet odds. Recreate this slip on SportyBet "
+                   "and compare SportyBet's total before you book. The app has not checked it with SportyBet.",
                    icon=":material/task_alt:")
     else:
         parts = []
+        if gone:
+            parts.append(f"{len(gone)} picked leg(s) are missing from the slip")
         if s["blocked"]:
-            parts.append(f"{s['blocked']} leg(s) are blocked (see each leg)")
+            parts.append(f"{s['blocked']} leg(s) are blocked")
         if s["odds_missing"]:
             parts.append(f"{s['odds_missing']} leg(s) still need SportyBet odds")
-        st.error(f"Not ready: {' and '.join(parts) or 'no usable legs'}. Remove blocked legs in the Accumulator "
-                 "Builder.", icon=":material/block:")
+        st.error(f"Not ready: {', '.join(parts) or 'no usable legs'} (see each leg). Remove blocked or missing legs "
+                 "in the Accumulator Builder.", icon=":material/block:")
+        st.caption("Combined probability and odds are shown only once every picked leg is ready, so part of the "
+                   "slip is never shown as the whole slip.")
 
+    for i, r in enumerate(gone):
+        _missing_card(i, r)
     for r in v.to_dict(orient="records"):
         _leg_card(r)
 
     st.subheader("Slip summary")
-    st.dataframe(pd.DataFrame({
+    table = pd.DataFrame({
         "Sport": v["sportybet_sport"].fillna(v["sport"]), "Event": v["match"], "Market": v["slip_market"],
         "Selection": v["slip_outcome"], "Kick-off (Ghana)": [M.kickoff_gh(t) for t in v["t"]],
         "Reference price (app)": v["reference_price"], "SportyBet odds (you entered)": v["sportybet_odds"],
-        "Status": [STATUS_STYLE.get(x, ("", "Blocked"))[1] for x in v["status"]]}),
-        hide_index=True, width="stretch", key="mix_table",
-        column_config={"Reference price (app)": st.column_config.NumberColumn(format="%.2f"),
-                       "SportyBet odds (you entered)": st.column_config.NumberColumn(format="%.2f")})
+        "Status": [STATUS_STYLE.get(x, ("", "Blocked"))[1] for x in v["status"]]})
+    if gone:
+        table = pd.concat([pd.DataFrame({
+            "Sport": [None] * len(gone), "Event": [r["match"] or r["key"] for r in gone], "Market": None,
+            "Selection": [r["selection"] for r in gone], "Kick-off (Ghana)": [M.kickoff_gh(r["t"]) for r in gone],
+            "Reference price (app)": float("nan"), "SportyBet odds (you entered)": float("nan"),
+            "Status": "Blocked: missing leg"}), table], ignore_index=True)
+    st.dataframe(table, hide_index=True, width="stretch", key="mix_table",
+                 column_config={"Reference price (app)": st.column_config.NumberColumn(format="%.2f"),
+                                "SportyBet odds (you entered)": st.column_config.NumberColumn(format="%.2f")})
     usable = v[~v["blocking"]]
     if not usable.empty:
-        st.caption("Legs to add on SportyBet (copy to your phone):")
+        st.caption("Legs to add on SportyBet (copy to your phone):" if ready else
+                   "Legs that have passed so far. The slip is not ready, so this is not the whole slip:")
         st.code("\n".join(f"{M.kickoff_gh(r['t'])} | {r['match']} | {r['slip_market']} -> {r['slip_outcome']}"
                           for r in usable.to_dict(orient="records")), language=None)
     st.caption(f"{s['limitation']} Market names above are plain descriptions; SportyBet's own wording can differ. "
                "Reference prices come from the app's odds source, not SportyBet. Nothing on this page places a bet "
                "or moves money.")
-
 
 page()

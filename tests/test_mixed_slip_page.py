@@ -65,6 +65,10 @@ def _metric(at, label):
     return next(m.value for m in at.metric if m.label == label)
 
 
+def _combined_shown(at) -> bool:
+    return any(m.label.startswith("Combined") for m in at.metric)
+
+
 def test_no_legs_points_to_the_accumulator_builder(monkeypatch):
     at, calls = _page(monkeypatch, [NBA], [])
     assert "No legs picked yet" in _text(at) and calls == []           # nothing is scanned without a selection
@@ -82,7 +86,8 @@ def test_every_leg_shows_sport_event_market_selection_kickoff_and_status(monkeyp
                      "Selection: Home: Boston Celtics", "Sport: Football (Soccer)", "Arsenal vs Everton",
                      "Total goals over/under 2.5 (90 minutes)", "Selection: Over 2.5",
                      "Selection: 1X: Hearts of Oak or draw", f"Kick-off (Ghana time): {M.kickoff_gh(T)}",
-                     "NHL is not supported", "SportyBet odds needed", "1 picked leg(s) are no longer available",
+                     "NHL is not supported", "SportyBet odds needed", "1 picked leg(s) are missing from the slip",
+                     "Picked leg: `epl:99:o15`", "Blocked: missing leg",
                      "Not ready", "Not verified with SportyBet", "never creates a booking code"):
         assert expected in text, expected
     assert len([k for k in at.text_input if k.key.startswith("mix_odds_")]) == 4
@@ -92,11 +97,10 @@ def test_every_leg_shows_sport_event_market_selection_kickoff_and_status(monkeyp
 
 def test_reference_and_sportybet_odds_stay_separate_and_slip_becomes_ready(monkeypatch):
     at, _ = _page(monkeypatch, [NBA, EPL, GHA], [NBA["key"], EPL["key"], GHA["key"]])
-    assert _metric(at, "Combined reference price (app)") == "-"            # GHA has no stored price
-    assert _metric(at, "Combined SportyBet odds (you entered)") == "-"
+    assert not _combined_shown(at)                                         # not ready: no combined figures
     at.text_input(key=f"mix_odds_{NBA['key']}").input("1.50").run()
     at.text_input(key=f"mix_odds_{EPL['key']}").input("1.60").run()   # 11% under the reference
-    assert not at.success and "1 leg(s) still need SportyBet odds" in _text(at)
+    assert not at.success and "1 leg(s) still need SportyBet odds" in _text(at) and not _combined_shown(at)
     at.text_input(key=f"mix_odds_{GHA['key']}").input("1.30").run()
     assert not at.exception and at.success and "has not checked it with SportyBet" in at.success[0].value
     assert _metric(at, "Combined SportyBet odds (you entered)") == f"{1.50 * 1.60 * 1.30:.2f}"
@@ -116,7 +120,7 @@ def test_invalid_odds_block_the_slip(monkeypatch, bad):
     at.text_input(key=f"mix_odds_{NBA['key']}").input(bad).run()
     assert not at.exception and not at.success
     assert "finite number above 1.00" in _text(at) and "1 leg(s) are blocked" in _text(at)
-    assert _metric(at, "Combined SportyBet odds (you entered)") == "-"
+    assert not _combined_shown(at)
 
 
 def test_not_found_and_missing_kickoff_block_the_slip(monkeypatch):
@@ -168,3 +172,203 @@ def test_picked_legs_flow_from_the_accumulator_builder_and_back(db_path, monkeyp
     assert not at.exception, at.exception
     assert at.session_state["acc_legs"] == [NBA["key"], EPL["key"]]
     assert any(m.label == "Combined probability" and m.value == f"{0.72 * 0.71:.1%}" for m in at.metric)
+
+
+# ------------------------------------------------------------------ Phase 2 correction pass
+
+GONE = "epl:99:o15"                                                    # picked, but no longer in the pool
+
+
+def test_one_missing_leg_blocks_ready_and_is_named(monkeypatch):
+    at, _ = _page(monkeypatch, [NBA, EPL], [NBA["key"], EPL["key"], GONE])
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()
+    at.text_input(key=f"mix_odds_{EPL['key']}").input("1.80").run()     # every leg that is present is fine
+    text = _text(at)
+    assert not at.exception and not at.success and not _combined_shown(at)
+    assert "Not ready: 1 picked leg(s) are missing from the slip" in text
+    assert f"Picked leg: `{GONE}`" in text and "not in the app's list of upcoming games" in text
+    assert _metric(at, "Picked legs") == "3" and _metric(at, "Ready legs") == "2 of 3"
+    assert at.dataframe[0].value["Status"].tolist() == ["Blocked: missing leg", "Ready", "Ready"]
+    assert at.session_state["acc_legs"] == [NBA["key"], EPL["key"], GONE]   # the selection is never changed
+
+
+def test_leg_that_kicked_off_says_so_with_its_name(monkeypatch):
+    past = pd.Timestamp.now(tz="UTC") - pd.Timedelta(minutes=5)
+    calls = []
+    monkeypatch.setattr(A, "pool", lambda days=5, **k: calls.append(days) or pd.DataFrame([NBA], columns=A.COLS))
+    at = AppTest.from_file(PAGE, default_timeout=60)
+    at.session_state["acc_legs"] = [NBA["key"], EPL["key"]]
+    at.session_state["mix_seen_legs"] = {EPL["key"]: {"match": "Arsenal vs Everton", "competition": "Premier League",
+                                                      "selection": "Over 2.5", "t": past}}
+    at.run()
+    text = _text(at)
+    assert not at.exception and not at.success
+    assert "Arsenal vs Everton · Premier League" in text and "Selection: Over 2.5" in text
+    assert f"It kicked off at {M.kickoff_gh(past)} (Ghana time)" in text and "Blocked: missing leg" in text
+
+
+def test_leg_that_drops_out_after_being_seen_is_still_named(monkeypatch):
+    rows = [NBA, EPL]
+    monkeypatch.setattr(A, "pool", lambda days=5, **k: pd.DataFrame(rows, columns=A.COLS))
+    at = AppTest.from_file(PAGE, default_timeout=60)
+    at.session_state["acc_legs"] = [NBA["key"], EPL["key"]]
+    at.run()
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()
+    at.text_input(key=f"mix_odds_{EPL['key']}").input("1.80").run()
+    assert at.success
+    rows.remove(EPL)                                                    # the leg leaves the upcoming list
+    st.cache_data.clear()
+    at.run()
+    assert not at.exception and not at.success and not _combined_shown(at)
+    assert "Arsenal vs Everton · Premier League" in _text(at)
+    assert "no longer in the app's list of upcoming games" in _text(at)
+
+
+def test_naive_kickoff_is_shown_in_ghana_time(monkeypatch):
+    naive = {**EPL, "t": pd.Timestamp("2030-01-05 20:00:00")}            # no timezone: read as UTC
+    at, _ = _page(monkeypatch, [naive], [EPL["key"]])
+    assert f"Kick-off (Ghana time): {M.kickoff_gh(T)}" in _text(at)
+    assert at.dataframe[0].value["Kick-off (Ghana)"].tolist() == [M.kickoff_gh(T)]
+    at.text_input(key=f"mix_odds_{EPL['key']}").input("1.80").run()
+    assert at.success                                                    # a naive time is still a valid time
+
+
+def test_malformed_leg_data_blocks_the_slip_without_crashing(monkeypatch):
+    broken = {**_row("seriea:7:home", "Soccer", None, "Home win", "home", 0.8, 1.5), "prob": "abc"}
+    legs = [NBA["key"], broken["key"], None, ""]
+    at, _ = _page(monkeypatch, [NBA, broken], legs)
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()
+    text = _text(at)
+    assert not at.exception and not at.success and not _combined_shown(at)
+    assert "2 picked leg(s) are missing from the slip" in text and "1 leg(s) are blocked" in text
+    assert text.count("The saved selection is unreadable") == 2
+    assert at.text_input(key=f"mix_odds_{broken['key']}").disabled
+    assert at.session_state["acc_legs"] == legs
+
+
+@pytest.mark.parametrize("problem", ["missing", "unsupported", "not_found", "no_kickoff", "invalid_odds",
+                                     "no_odds", "malformed"])
+def test_ready_stays_blocked_whenever_any_picked_leg_fails(monkeypatch, problem):
+    bad = {"missing": None, "unsupported": NHL, "not_found": EPL, "no_kickoff": NO_TIME, "invalid_odds": EPL,
+           "no_odds": EPL, "malformed": {**EPL, "side": None}}[problem]
+    rows = [NBA] + ([bad] if bad is not None else [])
+    legs = [NBA["key"], bad["key"] if bad is not None else GONE]
+    at, _ = _page(monkeypatch, rows, legs)
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()
+    if bad is not None and problem != "no_odds" and not at.text_input(key=f"mix_odds_{bad['key']}").disabled:
+        at.text_input(key=f"mix_odds_{bad['key']}").input("0" if problem == "invalid_odds" else "1.80").run()
+    if problem == "not_found":
+        at.checkbox(key=f"mix_nf_{EPL['key']}").check().run()
+    assert not at.exception and not at.success and not _combined_shown(at) and "Not ready" in _text(at)
+
+
+def test_partial_totals_are_never_shown_as_the_whole_slip(monkeypatch):
+    at, _ = _page(monkeypatch, [NBA, EPL], [NBA["key"], EPL["key"]])
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()
+    assert not _combined_shown(at)
+    assert "shown only once every picked leg is ready" in _text(at)
+    assert "The slip is not ready, so this is not the whole slip" in _text(at)
+    at.text_input(key=f"mix_odds_{EPL['key']}").input("1.80").run()
+    assert at.success and _combined_shown(at)
+    assert _metric(at, "Combined SportyBet odds (you entered)") == f"{1.45 * 1.80:.2f}"
+    assert "Legs to add on SportyBet" in _text(at) and "not the whole slip" not in _text(at)
+
+
+def _app_with_legs(monkeypatch, calls):
+    pool = pd.DataFrame([NBA, EPL, NHL], columns=A.COLS)
+
+    def fake_pool(days=5, **k):
+        calls.append(days)
+        return pool
+    monkeypatch.setattr(A, "pool", fake_pool)
+    monkeypatch.setattr(A, "history_check", lambda *a, **k: None)
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.run()
+    at.switch_page("app_pages/accumulator.py").run()
+    assert not at.exception, at.exception
+    return at
+
+
+def test_typed_sportybet_odds_survive_leaving_the_page(db_path, monkeypatch):
+    at = _app_with_legs(monkeypatch, [])
+    at.button(key=f"acc_add_{NBA['key']}").click().run()
+    at.button(key=f"acc_add_{EPL['key']}").click().run()
+    at.switch_page("app_pages/mixed_slip.py").run()
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()
+    at.checkbox(key=f"mix_nf_{EPL['key']}").check().run()
+    at.switch_page("app_pages/accumulator.py").run()
+    assert not at.exception, at.exception
+    at.switch_page("app_pages/mixed_slip.py").run()
+    assert not at.exception, at.exception
+    assert at.text_input(key=f"mix_odds_{NBA['key']}").value == "1.45"
+    assert at.checkbox(key=f"mix_nf_{EPL['key']}").value is True
+    assert "Marked as not found on SportyBet" in _text(at)
+    assert not any(w.value.startswith("The widget with key") for w in at.warning)   # no Streamlit state warning
+
+
+def test_day_window_is_kept_and_other_accumulator_settings_reset_as_before(db_path, monkeypatch):
+    calls = []
+    at = _app_with_legs(monkeypatch, calls)
+    at.select_slider(key="acc_days").set_value(2).run()
+    at.slider(key="acc_min").set_value(0.72).run()          # NBA (0.72) still listed
+    at.button(key=f"acc_add_{NBA['key']}").click().run()
+    calls.clear()
+    at.switch_page("app_pages/mixed_slip.py").run()
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()      # reruns on this page keep the window
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.50").run()
+    assert not at.exception and calls and set(calls) == {2}
+    assert at.session_state["acc_days"] == 2
+    at.switch_page("app_pages/accumulator.py").run()
+    assert not at.exception, at.exception
+    assert at.select_slider(key="acc_days").value == 2                  # the approved change
+    assert at.slider(key="acc_min").value == 0.70                       # unchanged: still resets, as before
+    assert at.session_state["acc_legs"] == [NBA["key"]]
+    assert not any(w.value.startswith("The widget with key") for w in at.warning)
+
+
+@pytest.fixture
+def gated(db_path, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from nba_edge import access
+    from nba_edge.ui import password_gate
+    monkeypatch.setattr(password_gate, "time", SimpleNamespace(sleep=lambda s: None))
+    monkeypatch.setenv(password_gate.SECRET, "owner-pass-1")
+    monkeypatch.setenv(access.PRO_SECRET, "pro-pass-2")
+    monkeypatch.setenv("NBA_EDGE_NOTES_PATH", str(tmp_path / "notes.json"))
+    monkeypatch.delenv("NBA_EDGE_STORAGE_REPO", raising=False)
+    monkeypatch.setattr(A, "pool", lambda days=5, **k: pd.DataFrame([NBA], columns=A.COLS))
+    return db_path
+
+
+def _login(password: str) -> AppTest:
+    at = AppTest.from_file(APP, default_timeout=120)
+    at.run()
+    at.text_input[0].input(password)
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    return at
+
+
+def test_personal_session_opens_the_slip_and_pro_keeps_its_own_pages(gated):
+    """The slip is a personal-workspace page, like the Accumulator Builder whose legs it uses. A personal session is
+    never blocked from it; a Pro session keeps every Pro page and gets no slip, exactly as with the Accumulator."""
+    from nba_edge import access
+    owner = _login("owner-pass-1")
+    owner.session_state["acc_legs"] = [NBA["key"]]
+    owner.switch_page("app_pages/mixed_slip.py").run()
+    assert not owner.exception and not any("personal workspace" in e.value for e in owner.error)
+    assert "Home: Boston Celtics" in _text(owner)
+    pro = _login("pro-pass-2")
+    for p in access.PRO_PAGES:                                          # Pro pages are not blocked by this change
+        pro.switch_page(f"app_pages/{p}.py").run()
+        assert not pro.exception and not pro.error, (p, [e.value for e in pro.error])
+    for p in ("accumulator", "mixed_slip"):                             # personal-only, same as before
+        with pytest.raises(ValueError, match="Could not find a navigation page"):
+            pro.switch_page(f"app_pages/{p}.py")
+    page = AppTest.from_file(PAGE, default_timeout=60)
+    page.session_state[access.ROLE_KEY] = access.PRO
+    page.session_state["acc_legs"] = [NBA["key"]]
+    page.run()
+    assert [e.value for e in page.error] == ["This section is part of the personal workspace."]
+    assert not page.metric and not page.text_input
