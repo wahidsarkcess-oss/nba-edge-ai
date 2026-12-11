@@ -1,0 +1,392 @@
+"""Mixed SportyBet slip, phase 1 core: one combined NBA + football slip from the legs picked in the Accumulator Builder.
+
+Input is the Accumulation output exactly as it exists: the keys in ``st.session_state["acc_legs"]`` and the rows of
+``accumulator.pool(days)`` they point to (columns ``accumulator.COLS``). Nothing is scanned, predicted or selected
+here; the days window and the minimum probability stay where they are (the Accumulator Builder page). Combined
+figures come from ``accumulator.combine`` and results from ``accumulator.grade``, which are reused, not copied.
+
+Two kinds of price, never mixed up:
+  reference_price  the price the app stored with the leg (ESPN's odds provider, a US bookmaker, or the best stored
+                   NBA moneyline). A REFERENCE only - never SportyBet's odds.
+  sportybet_odds   odds the user read on SportyBet and typed in. Only these count as SportyBet odds.
+
+Each leg is described in plain words (market to find, outcome to pick). SportyBet's exact market wording and its
+event / market / outcome ids are not verified (there is no official interface), so nothing here claims them, and a
+leg whose market has no description is flagged, never swapped for another market. Booking codes are never generated
+or simulated: ``normalize_booking_code`` only catches obvious paste mistakes in a code the user copied from SportyBet;
+SportyBet's code format is not documented, so a stored code is always marked as not verified. No network requests.
+
+Fail-safe rules: a leg that is incomplete, has no readable kick-off time, or has odds that are not a finite decimal
+price above 1.00 is flagged and blocks the slip; it is never marked ready. Kick-off times without a time zone are
+read as UTC (as the pipeline stores them). A reference price that is not a finite price above 1.00 is ignored.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import uuid
+from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+
+from nba_edge import accumulator as A
+from nba_edge.bookmaker import SportyBetGhanaManual
+from nba_edge.leagues import LEAGUES
+
+GH = ZoneInfo("Africa/Accra")
+PROVIDER = SportyBetGhanaManual()
+
+# Accumulation sport -> SportyBet sport. Other sports in the pool (NFL, NHL, college basketball) are kept on the
+# slip but flagged as unsupported, so nothing disappears silently.
+SPORTS = {"NBA": "Basketball", "Soccer": "Football"}
+# soccer competitions' short names: a soccer prediction stored without a draw probability arrives under one of these
+_SOCCER_SHORTS = frozenset(c.get("short") for c in LEAGUES.values() if c.get("three_way"))
+
+_RESULT, _DC = "Match result 1X2 (90 minutes)", "Double chance (90 minutes)"
+# side -> (market to find, outcome to pick); {home} / {away} are filled with the team names
+SOCCER_MARKETS = {
+    "home": (_RESULT, "Home: {home}"),
+    "draw": (_RESULT, "Draw"),
+    "away": (_RESULT, "Away: {away}"),
+    "dc1x": (_DC, "1X: {home} or draw"),
+    "dc12": (_DC, "12: {home} or {away}"),
+    "dcx2": (_DC, "X2: draw or {away}"),
+    "o05": ("Total goals over/under 0.5 (90 minutes)", "Over 0.5"),
+    "o15": ("Total goals over/under 1.5 (90 minutes)", "Over 1.5"),
+    "o25": ("Total goals over/under 2.5 (90 minutes)", "Over 2.5"),
+    "u35": ("Total goals over/under 3.5 (90 minutes)", "Under 3.5"),
+    "u45": ("Total goals over/under 4.5 (90 minutes)", "Under 4.5"),
+    "u55": ("Total goals over/under 5.5 (90 minutes)", "Under 5.5"),
+    "btts": ("Both teams to score (90 minutes)", "Yes"),
+    "h1o05": ("1st half total goals over/under 0.5", "Over 0.5"),
+}
+# the NBA model picks the game winner including overtime (graded on the final score)
+NBA_MARKETS = {
+    "home": ("Winner, including overtime", "Home: {home}"),
+    "away": ("Winner, including overtime", "Away: {away}"),
+}
+
+MIXED_COLS = ["key", "match_key", "sport", "sportybet_sport", "competition", "match", "t", "market", "side",
+              "model_prob", "reference_price", "slip_market", "slip_outcome", "supported", "unsupported_reason",
+              "malformed_fields"]
+
+# validation statuses, in order of precedence; the first that applies is the leg's status
+MESSAGES = {
+    "malformed_leg": "This leg is incomplete (missing or invalid: {fields}). Remove it and pick it again.",
+    "unsupported_sport": "{sport} is not supported on the mixed slip yet (NBA and football only).",
+    "unsupported_soccer_pick": "This {sport} match has no draw estimate, so it can't go on the slip. Remove it.",
+    "unsupported_market": "This market has no SportyBet description yet. It is not replaced by another market.",
+    "duplicate_match": "Another leg is from the same match. Keep only one.",
+    "kickoff_unknown": "Kick-off time is missing or unreadable, so this leg can't be marked ready. Remove it.",
+    "expired": "Kick-off has passed. Remove this leg.",
+    "not_found": "Marked as not found on SportyBet. Remove this leg.",
+    "invalid_odds": "SportyBet odds must be a finite number above 1.00.",
+    "odds_missing": "Enter SportyBet's odds for this leg.",
+    "odds_changed": "SportyBet odds {sportybet:.2f} differ from the reference price {reference:.2f} ({change:+.1%}).",
+    "ok": "Ready.",
+}
+BLOCKING = frozenset({"malformed_leg", "unsupported_sport", "unsupported_soccer_pick", "unsupported_market",
+                      "duplicate_match", "kickoff_unknown", "expired", "not_found", "invalid_odds"})
+ODDS_TOLERANCE = 0.05   # relative difference between SportyBet odds and the reference price before it is flagged
+
+# booking codes: SportyBet does not document its format, so only obvious paste mistakes are refused
+BOOKING_CODE_FORMAT_VERIFIED = False
+BOOKING_CODE_NOTE = ("Entered by you from SportyBet. Not checked with SportyBet: its booking-code format is not "
+                     "documented, so only obvious paste mistakes are caught.")
+BOOKING_CODE_MAX = 64
+
+
+def _text(v) -> str | None:
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+
+def _number(v) -> float | None:
+    """A finite float, or None for missing / non-numeric / NaN / infinite / boolean input."""
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _prob(v) -> float | None:
+    x = _number(v)
+    return x if x is not None and 0.0 <= x <= 1.0 else None
+
+
+def _reference(v) -> float | None:
+    """The stored reference price if it is a usable decimal price (finite, above 1.00); otherwise None."""
+    x = _number(v)
+    return x if x is not None and x > 1.0 else None
+
+
+def _kickoff(t) -> pd.Timestamp | None:
+    """Kick-off as a UTC timestamp; None when missing or unreadable. Times without a time zone are read as UTC."""
+    if t is None:
+        return None
+    try:
+        ts = pd.Timestamp(t)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if pd.isna(ts):
+        return None
+    return ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+
+
+def _teams(sport: str, match: str) -> tuple[str, str]:
+    """(home, away) from the pool's match label: soccer "Home vs Away", other sports "Away @ Home"."""
+    if sport == "Soccer" and " vs " in match:
+        home, away = match.split(" vs ", 1)
+        return home, away
+    if " @ " in match:
+        away, home = match.split(" @ ", 1)
+        return home, away
+    return "home team", "away team"
+
+
+def describe(sport: str, side: str, match: str) -> tuple[str | None, str | None, str | None]:
+    """(market to find, outcome to pick, unsupported reason) for one leg. Unknown combinations are not guessed."""
+    if sport not in SPORTS:
+        return None, None, "unsupported_soccer_pick" if sport in _SOCCER_SHORTS else "unsupported_sport"
+    table = SOCCER_MARKETS if sport == "Soccer" else NBA_MARKETS
+    if side not in table:
+        return None, None, "unsupported_market"
+    home, away = _teams(sport, match)
+    market, outcome = table[side]
+    return market, outcome.format(home=home, away=away), None
+
+
+def build(acc_legs: Iterable[str] | None, pool: pd.DataFrame | None) -> tuple[pd.DataFrame, list[str]]:
+    """The mixed slip for the legs picked in the Accumulator Builder.
+
+    ``acc_legs`` is the list of keys the page keeps in ``st.session_state["acc_legs"]``; ``pool`` is the matching
+    ``accumulator.pool(days)`` table. Neither is modified. Returns the slip legs (columns ``MIXED_COLS``, in the order
+    picked) and the picked keys that are no longer in the pool (kicked off or out of the window). An incomplete leg
+    is kept and flagged ``malformed_leg``; it never raises and is never dropped silently.
+    """
+    picked = list(dict.fromkeys(acc_legs or []))
+    by_key: dict = {}
+    if pool is not None and not pool.empty and "key" in pool.columns:
+        for r in pool.to_dict(orient="records"):
+            by_key.setdefault(r.get("key"), r)
+    missing = [k for k in picked if k not in by_key]
+    rows = []
+    for k in (k for k in picked if k in by_key):
+        r = by_key[k]
+        fields = {c: _text(r.get(c)) for c in ("match_key", "sport", "match", "side")}
+        fields["prob"] = _prob(r.get("prob"))
+        bad = [c for c, v in fields.items() if v is None]
+        if bad:
+            market, outcome, reason = None, None, "malformed_leg"
+        else:
+            market, outcome, reason = describe(fields["sport"], fields["side"], fields["match"])
+        t = _kickoff(r.get("t"))
+        rows.append({"key": k, "match_key": fields["match_key"], "sport": fields["sport"],
+                     "sportybet_sport": SPORTS.get(fields["sport"]), "competition": _text(r.get("competition")),
+                     "match": fields["match"], "t": pd.NaT if t is None else t, "market": _text(r.get("market")),
+                     "side": fields["side"], "model_prob": fields["prob"],
+                     "reference_price": _reference(r.get("price")), "slip_market": market, "slip_outcome": outcome,
+                     "supported": reason is None, "unsupported_reason": reason,
+                     "malformed_fields": ", ".join(bad) if bad else None})
+    return pd.DataFrame(rows, columns=MIXED_COLS), missing
+
+
+def kickoff_gh(t) -> str:
+    """Kick-off in Ghana time, e.g. 'Sat Dec 12 20:00'; 'Kick-off time unknown' when missing or unreadable."""
+    ts = _kickoff(t)
+    if ts is None:
+        return "Kick-off time unknown"
+    return ts.tz_convert(GH).strftime("%a %b %d %H:%M").replace(" 0", " ")
+
+
+def _odds(value) -> tuple[float | None, bool]:
+    """(odds, valid). No input (None or blank text) is (None, True). Anything else that is not a finite decimal
+    price above 1.00 - text, zero, negative, 1.00, NaN, infinity, a boolean - is invalid."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None, True
+    x = _number(value)
+    return (x, True) if x is not None and x > 1.0 else (None, False)
+
+
+def validate(legs: pd.DataFrame, sportybet_odds: Mapping[str, object] | None = None, now: datetime | None = None,
+             not_found: Iterable[str] = (), tolerance: float = ODDS_TOLERANCE) -> pd.DataFrame:
+    """Each slip leg with the SportyBet odds the user entered, a status, a message and whether it blocks the slip.
+
+    ``sportybet_odds`` maps leg key -> odds typed from SportyBet; ``not_found`` holds keys the user could not find
+    on SportyBet. Nothing is looked up at SportyBet and no market or outcome is ever substituted. The stored
+    ``reference_price`` is never changed. ``now`` without a time zone is read as UTC.
+    """
+    now_utc = _kickoff(now if now is not None else datetime.now(UTC))
+    if now_utc is None:
+        raise ValueError("now must be a valid date and time.")
+    entered = dict(sportybet_odds or {})
+    missing_on_site = set(not_found)
+    out = legs.copy()
+    dup = out["match_key"].duplicated(keep=False) if len(out) else pd.Series(dtype=bool)
+    odds_col, status_col, msg_col = [], [], []
+    for i, r in enumerate(out.to_dict(orient="records")):
+        odds, valid = _odds(entered.get(r["key"]))
+        ref = _reference(r.get("reference_price"))
+        kick = _kickoff(r.get("t"))
+        fill = {"sport": r.get("sport"), "fields": r.get("malformed_fields") or "unknown"}
+        if not r.get("supported"):
+            status = r.get("unsupported_reason") if r.get("unsupported_reason") in MESSAGES else "malformed_leg"
+        elif bool(dup.iloc[i]):
+            status = "duplicate_match"
+        elif kick is None:
+            status = "kickoff_unknown"
+        elif kick <= now_utc:
+            status = "expired"
+        elif r["key"] in missing_on_site:
+            status = "not_found"
+        elif not valid:
+            status = "invalid_odds"
+        elif odds is None:
+            status = "odds_missing"
+        elif ref is not None and abs(odds - ref) / ref > tolerance:
+            status = "odds_changed"
+            fill |= {"sportybet": odds, "reference": ref, "change": odds / ref - 1}
+        else:
+            status = "ok"
+        odds_col.append(odds)
+        status_col.append(status)
+        msg_col.append(MESSAGES[status].format(**fill))
+    out["sportybet_odds"] = pd.Series(odds_col, index=out.index, dtype="float64")
+    out["status"] = pd.Series(status_col, index=out.index, dtype="object")
+    out["message"] = pd.Series(msg_col, index=out.index, dtype="object")
+    out["blocking"] = out["status"].isin(BLOCKING)
+    return out
+
+
+def _combined(legs: pd.DataFrame, price_col: str) -> dict:
+    return A.combine(pd.DataFrame({"match_key": legs["match_key"], "prob": legs["model_prob"],
+                                   "price": pd.to_numeric(legs[price_col], errors="coerce")}))
+
+
+def summary(validated: pd.DataFrame) -> dict:
+    """Counts and combined figures over the legs that do not block the slip.
+
+    model_prob        product of the model probabilities (assumes independent legs, as the Accumulator Builder does)
+    reference_price   product of the stored reference prices, when every usable leg has one (not SportyBet's)
+    sportybet_odds    product of the SportyBet odds the user entered, when every usable leg has them
+    ready             at least one leg, no leg blocks the slip and every leg has SportyBet odds
+    """
+    usable = validated[~validated["blocking"]]
+    out = {"legs": len(validated), "usable": len(usable), "blocked": int(validated["blocking"].sum()),
+           "odds_missing": int((validated["status"] == "odds_missing").sum()),
+           "odds_changed": int((validated["status"] == "odds_changed").sum()),
+           "model_prob": None, "reference_price": None, "sportybet_odds": None,
+           "booking_supported": PROVIDER.capabilities.creates_booking_codes, "limitation": PROVIDER.limitation}
+    if usable.empty:
+        out["ready"] = False
+        return out
+    ref, sb = _combined(usable, "reference_price"), _combined(usable, "sportybet_odds")
+    out |= {"model_prob": ref["prob"], "reference_price": ref["price"], "sportybet_odds": sb["price"]}
+    out["ready"] = out["blocked"] == 0 and out["odds_missing"] == 0
+    return out
+
+
+def normalize_booking_code(code: str | None) -> str:
+    """A booking code the user pasted from SportyBet, with surrounding spaces removed. Never generates one.
+
+    SportyBet's code format is not documented, so the code is otherwise kept exactly as pasted; only obvious paste
+    mistakes are refused (nothing pasted, spaces or line breaks inside, hidden characters, or a very long text).
+    Passing this check does not mean SportyBet knows the code."""
+    s = code.strip() if isinstance(code, str) else ""
+    if not s:
+        raise ValueError("Paste the booking code from SportyBet.")
+    if len(s) > BOOKING_CODE_MAX or any(ch.isspace() or not ch.isprintable() for ch in s):
+        raise ValueError("That doesn't look like one booking code. Paste it exactly as SportyBet shows it.")
+    return s
+
+
+def new_record(validated: pd.DataFrame, booking_code: str, stake: float | None = None,
+               now: datetime | None = None) -> dict:
+    """A mixed-slip tracking record (kept apart from the NBA and soccer prediction histories and from saved
+    accumulators). Refuses a slip with blocking legs or with legs missing SportyBet odds; stores the reference and
+    SportyBet prices separately and marks the booking code as not verified with SportyBet."""
+    if validated.empty:
+        raise ValueError("The slip has no legs.")
+    if validated["blocking"].any():
+        bad = validated.loc[validated["blocking"], "match"].fillna("an incomplete leg").tolist()
+        raise ValueError(f"Fix or remove these legs first: {', '.join(bad)}.")
+    s = summary(validated)
+    if not s["ready"]:
+        raise ValueError("Enter SportyBet's odds for every leg before saving the slip.")
+    code = normalize_booking_code(booking_code)
+    if stake is not None:
+        stake = _number(stake)
+        if stake is None or stake <= 0:
+            raise ValueError("The stake must be a positive amount.")
+    now = now or datetime.now(UTC)
+
+    legs = [{"key": r["key"], "match_key": r["match_key"], "sport": r["sport"], "competition": r["competition"],
+             "match": r["match"], "t": _kickoff(r["t"]).isoformat(), "market": r["market"], "side": r["side"],
+             "slip_market": r["slip_market"], "slip_outcome": r["slip_outcome"], "model_prob": float(r["model_prob"]),
+             "reference_price": _reference(r["reference_price"]), "sportybet_odds": _number(r["sportybet_odds"])}
+            for r in validated.to_dict(orient="records")]
+    return {"id": uuid.uuid4().hex[:12], "bookmaker": PROVIDER.name, "booking_code": code,
+            "booking_code_verified": BOOKING_CODE_FORMAT_VERIFIED, "booking_code_note": BOOKING_CODE_NOTE,
+            "created_at": now.isoformat(timespec="seconds"), "stake": stake, "legs": legs,
+            "model_prob": s["model_prob"], "reference_price": s["reference_price"],
+            "sportybet_odds": s["sportybet_odds"], "actual_return": None}
+
+
+# ---------------------------------------------------------------- saving and reading records back
+_RECORD_KEYS = ("id", "bookmaker", "booking_code", "created_at", "legs")
+_LEG_KEYS = ("key", "match_key", "side")
+
+
+def dumps_records(records: Iterable[dict]) -> str:
+    """Records as strict JSON (no NaN or infinity), ready to store."""
+    return json.dumps(list(records), allow_nan=False, ensure_ascii=False)
+
+
+def _reject_constant(name: str):
+    raise ValueError(f"Saved mixed slips contain an invalid number ({name}).")
+
+
+def loads_records(text: str | None) -> list[dict]:
+    """Records read back from ``dumps_records`` output. Refuses non-JSON numbers (NaN, infinity) and records or
+    legs missing the fields that results and tracking need, rather than loading them half-formed."""
+    if text is None or not str(text).strip():
+        return []
+    data = json.loads(text, parse_constant=_reject_constant)
+    if not isinstance(data, list):
+        raise ValueError("Saved mixed slips must be a list.")  # noqa: TRY004 - one error type for bad saved data
+    for i, rec in enumerate(data, 1):
+        if not isinstance(rec, dict) or any(k not in rec for k in _RECORD_KEYS) or not isinstance(rec["legs"], list):
+            raise ValueError(f"Saved mixed slip {i} is incomplete.")
+        if any(not isinstance(leg, dict) or any(not _text(leg.get(k)) for k in _LEG_KEYS) for leg in rec["legs"]):
+            raise ValueError(f"Saved mixed slip {i} has an incomplete leg.")
+    return data
+
+
+def settle(records: list[dict], db_path: Path | None = None) -> list[dict]:
+    """Each record with leg and slip status from ``accumulator.grade`` (stored final scores), plus return and
+    profit/loss.
+
+    return_source: "entered" when the user recorded the actual return; "estimated" = stake x SportyBet odds for a slip
+    whose every leg won; a lost slip returns 0. Slips with void legs, void slips and pending slips get no estimate
+    (the bookmaker's void rules are not verified): enter the actual return.
+    """
+    out = []
+    for s in A.grade(records, db_path):
+        stake, actual = _number(s.get("stake")), s.get("actual_return")
+        ret, source = None, None
+        if actual is not None and _number(actual) is not None:
+            ret, source = _number(actual), "entered"
+        elif s["status"] == "lost" and stake:
+            ret, source = 0.0, "estimated"
+        elif (s["status"] == "won" and stake and _number(s.get("sportybet_odds"))
+              and all(x["status"] == "won" for x in s["legs"])):
+            ret, source = stake * _number(s["sportybet_odds"]), "estimated"
+        profit = ret - stake if ret is not None and stake else None
+        out.append({**s, "return": ret, "return_source": source, "profit": profit})
+    return out
