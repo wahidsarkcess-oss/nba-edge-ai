@@ -356,3 +356,48 @@ def test_non_finite_values_cannot_be_saved():
     rec = {**_record(), "stake": float("inf")}
     with pytest.raises(ValueError):
         M.dumps_records([rec])
+
+
+# ---------------------------------------------------------------- phase 4: results to the phone
+def test_settled_slip_gives_one_provisional_message_without_the_booking_code(db_path):
+    from nba_edge.leagues import health
+    rec = _record()
+    assert M.settled_messages([rec], db_path) == []                     # no results yet: nothing to send
+    store.upsert_games([_game("laliga", "9", "final", 2, 0)], db_path)
+    assert M.settled_messages([rec], db_path) == []                     # one leg still pending
+    _nba_final(db_path, 112, 104)
+    ((title, body, key),) = M.settled_messages([rec], db_path)
+    assert title == "🧾 Mixed SportyBet slip WON (provisional), 2/2 legs won @ 1.95"
+    assert key == f"mixed_slip:{rec['id']}"
+    assert "✅ New York Knicks @ Boston Celtics - Home: Boston Celtics" in body
+    assert "✅ Barcelona vs Getafe - Home: Barcelona" in body
+    assert M.PROVISIONAL_MESSAGE in body and M.VOID_MESSAGE not in body
+    assert rec["booking_code"] not in body and rec["booking_code"] not in title
+    assert "19.5" not in body and "stake" not in body.lower()            # no money amounts in the message
+    health.mark_sent([key], db_path)
+    assert M.settled_messages([rec], db_path) == []                     # sent once
+
+
+def test_lost_void_and_removed_slips(db_path):
+    lost, voided, removed = _record(), _record(), {**_record(), "removed_at": "2026-12-12T09:00:00+00:00"}
+    store.upsert_games([_game("laliga", "9", "final", 0, 1)], db_path)
+    _nba_final(db_path, 112, 104)
+    msgs = {k: (t, b) for t, b, k in M.settled_messages([lost, removed], db_path)}
+    assert list(msgs) == [M.message_key(lost)]                          # a removed slip is never announced
+    title, body = msgs[M.message_key(lost)]
+    assert title.startswith("🧾 Mixed SportyBet slip LOST (provisional), 1/2 legs won") and "❌ Barcelona" in body
+    store.upsert_games([_game("laliga", "9", "postponed")], db_path)
+    ((title, body, _),) = M.settled_messages([voided], db_path)
+    assert title.startswith("🧾 Mixed SportyBet slip WON (provisional), 1/2 legs won")
+    assert M.VOID_MESSAGE in body and "↩️ Barcelona vs Getafe" in body
+
+
+def test_settled_messages_change_nothing(db_path):
+    rec = _record()
+    before = M.dumps_records([rec])
+    store.upsert_games([_game("laliga", "9", "final", 2, 0)], db_path)
+    _nba_final(db_path, 112, 104)
+    M.settled_messages([rec], db_path)
+    M.settled_messages([rec], db_path)
+    assert M.dumps_records([rec]) == before
+    assert len(M.settled_messages([rec], db_path)) == 1                # not marked as sent by reading

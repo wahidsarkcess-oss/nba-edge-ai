@@ -399,3 +399,83 @@ def test_cloud_remove_marks_the_slip(gh):
     S.save(rec)
     S.remove(rec["id"])
     assert S.load() == [] and gh.slips()[0]["removed_at"]
+
+
+# ---------------------------------------------------------------- phase 4: actual return from SportyBet
+
+def test_set_return_changes_only_that_slip(local):
+    a, b = _record("AAA111"), _record("BBB222", rows=(EPL,), minutes=1)
+    S.save(a)
+    S.save(b)
+    before = {r["id"]: r for r in S.load()}
+    out = S.set_return(a["id"], "51.604")
+    assert out["actual_return"] == 51.6
+    after = {r["id"]: r for r in S.load()}
+    assert after[a["id"]] == {**before[a["id"]], "actual_return": 51.6}
+    assert after[b["id"]] == before[b["id"]]                           # the other slip is untouched
+    assert S.set_return(a["id"], 0)["actual_return"] == 0               # a lost slip pays 0
+    assert S.set_return(a["id"], None)["actual_return"] is None         # cleared
+    assert {r["id"]: r for r in S.load()}[a["id"]] == before[a["id"]]
+
+
+@pytest.mark.parametrize("bad", [-1, "abc", float("nan"), float("inf"), True, ""])
+def test_set_return_refuses_bad_amounts_and_changes_nothing(local, bad):
+    rec = _record()
+    S.save(rec)
+    before = local.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="0 or more"):
+        S.set_return(rec["id"], bad)
+    assert local.read_text(encoding="utf-8") == before
+
+
+def test_set_return_on_a_removed_or_unknown_slip_is_refused(local):
+    rec = _record()
+    S.save(rec)
+    S.remove(rec["id"])
+    before = local.read_text(encoding="utf-8")
+    for slip_id in (rec["id"], "nope"):
+        with pytest.raises(S.StoreError, match="no longer saved"):
+            S.set_return(slip_id, 10)
+    assert local.read_text(encoding="utf-8") == before
+
+
+def test_set_return_keeps_a_slip_saved_meanwhile(local, monkeypatch):
+    rec, other = _record("AAA111"), _record("BBB222", rows=(EPL,), minutes=1)
+    S.save(rec)
+    real = S._local_replace
+    state = {"done": False}
+
+    def racing(records, version):
+        if not state["done"]:                      # another save lands between this read and this replace
+            state["done"] = True
+            S.save(other)
+        real(records, version)
+    monkeypatch.setattr(S, "_local_replace", racing)
+    S.set_return(rec["id"], 12.5)
+    got = {r["booking_code"]: r for r in S.load()}
+    assert set(got) == {"AAA111", "BBB222"} and got["AAA111"]["actual_return"] == 12.5
+
+
+def test_cloud_set_return_needs_the_write_token(gh, monkeypatch):
+    rec = _record("ABC123")
+    S.save(rec)
+    assert S.set_return(rec["id"], 20)["actual_return"] == 20 and gh.slips()[0]["actual_return"] == 20
+    monkeypatch.delenv("NBA_EDGE_STORAGE_WRITE_TOKEN")
+    n = len(gh.writes())
+    with pytest.raises(S.StoreError, match="NBA_EDGE_STORAGE_WRITE_TOKEN"):
+        S.set_return(rec["id"], 30)
+    assert len(gh.writes()) == n and gh.slips()[0]["actual_return"] == 20
+
+
+def test_pipeline_token_reads_slips_but_cannot_change_them(gh, monkeypatch):
+    """The pipeline has only its own token as NBA_EDGE_STORAGE_TOKEN and no write token: it reads, never writes."""
+    rec = _record("ABC123")
+    S.save(rec)
+    monkeypatch.delenv("NBA_EDGE_STORAGE_WRITE_TOKEN")
+    monkeypatch.setenv("NBA_EDGE_STORAGE_TOKEN", "pipeline-token")
+    n = len(gh.writes())
+    assert [r["id"] for r in S.load()] == [rec["id"]]
+    for change in (lambda: S.set_return(rec["id"], 1), lambda: S.remove(rec["id"]), lambda: S.save(_record("X1"))):
+        with pytest.raises(S.StoreError):
+            change()
+    assert len(gh.writes()) == n

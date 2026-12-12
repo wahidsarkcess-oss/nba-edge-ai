@@ -604,3 +604,72 @@ def test_unreadable_saved_slips_pause_saving_and_overwrite_nothing(monkeypatch, 
     assert at.button(key="mix_save").disabled
     assert _slips_file.read_text(encoding="utf-8") == "{broken"
 
+
+
+# ---------------------------------------------------------------- phase 4: actual return from SportyBet
+
+def test_entering_the_actual_return_replaces_the_estimate(monkeypatch, db_path):
+    _save(_ready(monkeypatch), "SB7Q2K", 10)
+    (rec,) = S.load()
+    real = M.settle
+    monkeypatch.setattr(M, "settle", lambda records, db_path=None: [
+        {**s, "status": "won", "legs_won": 2, "legs": [{**x, "status": "won"} for x in s["legs"]],
+         **({} if s["return_source"] == "entered" else
+            {"return": 27.0, "return_source": "estimated", "profit": 17.0})}
+        for s in real(records, db_path)])
+    at, _ = _page(monkeypatch, [NBA, EPL], [])
+    assert _metric(at, "Return (estimated, provisional)") == "27.00"
+    at.number_input(key=f"mix_return_{rec['id']}").set_value(25.5)
+    at.button(key=f"mix_return_save_{rec['id']}").click().run()
+    assert not at.exception and "Saved a return of 25.50 for booking code SB7Q2K." in _text(at)
+    assert S.load()[0]["actual_return"] == 25.5
+    assert _metric(at, "Return (from SportyBet, you entered)") == "25.50" and _metric(at, "Profit/loss") == "+15.50"
+    at.button(key=f"mix_return_clear_{rec['id']}").click().run()
+    assert not at.exception and S.load()[0]["actual_return"] is None
+    assert _metric(at, "Return (estimated, provisional)") == "27.00"
+
+
+def test_entered_return_shows_even_with_a_void_leg_or_no_stake(monkeypatch, db_path):
+    _save(_ready(monkeypatch), "SB7Q2K")                                  # no stake
+    (rec,) = S.load()
+    S.set_return(rec["id"], 12)
+    monkeypatch.setattr(M, "settle", lambda records, db_path=None: [
+        {**r, "status": "won", "legs_won": 1, "return": 12.0, "return_source": "entered", "profit": None,
+         "legs": [{**r["legs"][0], "status": "won"}, {**r["legs"][1], "status": "void"}]} for r in records])
+    at, _ = _page(monkeypatch, [NBA, EPL], [])
+    assert _metric(at, "Return (from SportyBet, you entered)") == "12.00"
+    assert not [m for m in at.metric if m.label == "Profit/loss"]
+
+
+def test_save_return_without_an_amount_changes_nothing(monkeypatch, db_path, _slips_file):
+    _save(_ready(monkeypatch), "SB7Q2K", 10)
+    (rec,) = S.load()
+    before = _slips_file.read_text(encoding="utf-8")
+    at, _ = _page(monkeypatch, [NBA, EPL], [])
+    assert not [b for b in at.button if b.key == f"mix_return_clear_{rec['id']}"]
+    at.button(key=f"mix_return_save_{rec['id']}").click().run()
+    assert any("Type the amount SportyBet paid first" in e.value for e in at.error)
+    assert _slips_file.read_text(encoding="utf-8") == before
+
+
+def test_return_entry_is_off_without_the_write_token(monkeypatch, db_path):
+    _save(_ready(monkeypatch), "SB7Q2K", 10)
+    (rec,) = S.load()
+    monkeypatch.setattr(S, "can_save", lambda: False)
+    at, _ = _page(monkeypatch, [NBA, EPL], [])
+    assert at.number_input(key=f"mix_return_{rec['id']}").disabled
+    assert at.button(key=f"mix_return_save_{rec['id']}").disabled
+
+
+def test_failed_return_save_says_nothing_was_saved(monkeypatch, db_path):
+    _save(_ready(monkeypatch), "SB7Q2K", 10)
+    (rec,) = S.load()
+
+    def fail(slip_id, amount):
+        raise S.StoreError("network error")
+    at, _ = _page(monkeypatch, [NBA, EPL], [])
+    monkeypatch.setattr(S, "set_return", fail)
+    at.number_input(key=f"mix_return_{rec['id']}").set_value(5)
+    at.button(key=f"mix_return_save_{rec['id']}").click().run()
+    assert any("Nothing was saved. network error" in e.value for e in at.error)
+    assert S.load()[0]["actual_return"] is None

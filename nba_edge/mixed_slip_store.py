@@ -23,6 +23,10 @@ still the version that was read:
 A change that keeps meeting other saves is refused ("nothing was saved"), never forced, and after writing the file is
 read back to confirm the change is there. A file that cannot be read is never replaced.
 
+Actual return (phase 4): ``set_return`` records what SportyBet paid for one saved slip with the same read -> change ->
+replace, changing only that slip's ``actual_return``. The pipeline reads this file (``load``) to send one phone
+message when a slip's result comes in; it never writes it.
+
 Duplicates: a booking code that is already saved (exactly the same text, removed slips aside) is refused. The same
 selections saved under another code are allowed (re-booking is normal) and reported as a warning.
 No network requests other than the data store; nothing here talks to SportyBet or creates a booking code.
@@ -383,3 +387,25 @@ def remove(slip_id: str) -> None:
         return records
 
     _change(change, lambda back: all(r.get("removed_at") for r in back if r.get("id") == slip_id))
+
+
+def set_return(slip_id: str, amount: float | None) -> dict:
+    """Record what SportyBet actually paid for a saved slip (0 for a lost slip), or clear it with ``None``. Only that
+    slip's ``actual_return`` changes; every other field and slip is kept as it is. Returns the updated slip."""
+    if amount is not None:
+        value = M._number(amount)
+        if value is None or value < 0:
+            raise ValueError("The return must be an amount of 0 or more.")
+        amount = round(value, 2)
+
+    def change(records: list[dict]) -> list[dict]:
+        hit = [r for r in _active(records) if r.get("id") == slip_id]
+        if not hit:
+            raise StoreError("That slip is no longer saved.")
+        for r in hit:
+            r["actual_return"] = amount
+        return records
+
+    back = _change(change, lambda back: any(r.get("id") == slip_id and r.get("actual_return") == amount
+                                            for r in _active(back)))
+    return next(r for r in back if r.get("id") == slip_id and not r.get("removed_at"))
