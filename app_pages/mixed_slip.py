@@ -277,6 +277,39 @@ def _save_section(v: pd.DataFrame, blocked_reason: str | None) -> None:
     st.rerun()
 
 
+def _return_entry(r: dict, can_change: bool) -> None:
+    """Record what SportyBet actually paid for this slip (0 for a lost slip). Only this slip's return changes."""
+    key = f"mix_return_{r['id']}"
+    current = M._number(r.get("actual_return"))
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        st.number_input("Actual return from SportyBet", key=key, value=current, min_value=0.0, step=1.0,
+                        format="%.2f", width=220, disabled=not can_change, placeholder="e.g. 51.60",
+                        help="What SportyBet paid out for this slip, 0 if it lost. Replaces the app's estimate.")
+        save = st.button("Save return", key=f"mix_return_save_{r['id']}", disabled=not can_change)
+        clear = current is not None and st.button("Clear return", key=f"mix_return_clear_{r['id']}",
+                                                  disabled=not can_change)
+    if not (save or clear):
+        return
+    amount = None if clear else st.session_state.get(key)
+    if save and amount is None:
+        st.error("Type the amount SportyBet paid first.", icon=":material/error:")
+        return
+    try:
+        S.set_return(r["id"], amount)
+    except S.StoreError as exc:
+        st.error(f"Nothing was saved. {exc}", icon=":material/error:")
+        return
+    except ValueError as exc:
+        st.error(str(exc), icon=":material/error:")
+        return
+    st.session_state.pop(key, None)
+    text = (f"Cleared the return for booking code {r['booking_code']}." if amount is None else
+            f"Saved a return of {amount:.2f} for booking code {r['booking_code']}.")
+    st.session_state[NOTICE] = ("success", text, None)
+    _saved_slips.clear()
+    st.rerun()
+
+
 def _saved_card(r: dict, can_remove: bool) -> None:
     with st.container(border=True, key=f"mix_saved_{r['id']}"):
         void_leg = any(x.get("status") == "void" for x in r["legs"])
@@ -293,12 +326,15 @@ def _saved_card(r: dict, can_remove: bool) -> None:
             st.metric("SportyBet odds (you entered)", _fmt(r.get("sportybet_odds")))
             st.metric("Model probability", _fmt(r.get("model_prob"), "{:.1%}"))
             st.metric("Reference price (app)", _fmt(r.get("reference_price")))
+            entered = r.get("return_source") == "entered"
             if r.get("stake"):
                 st.metric("Stake", _fmt(r.get("stake")))
-                if r.get("return") is not None and (not void_leg or r.get("return_source") == "entered"):
-                    note = "entered" if r.get("return_source") == "entered" else "estimated, provisional"
-                    st.metric(f"Return ({note})", _fmt(r["return"]))
+            if r.get("return") is not None and (entered or (r.get("stake") and not void_leg)):
+                note = "from SportyBet, you entered" if entered else "estimated, provisional"
+                st.metric(f"Return ({note})", _fmt(r["return"]))
+                if r.get("profit") is not None:
                     st.metric("Profit/loss", _fmt(r.get("profit"), "{:+.2f}"))
+        _return_entry(r, can_remove)
         st.dataframe(pd.DataFrame({
             "Kick-off (Ghana)": [M.kickoff_gh(x.get("t")) for x in r["legs"]],
             "Sport": [M.SPORTS.get(x.get("sport"), x.get("sport")) for x in r["legs"]],
@@ -341,7 +377,7 @@ def _saved_section(records: list[dict] | None, error: str | None) -> None:
     st.caption("Every result here is provisional: it is the app's own grading from its stored final scores, not "
                "SportyBet's settlement, which decides the real result. A slip shows a result only when every leg is "
                "settled. An estimated return assumes SportyBet paid at the odds you entered and is never shown for a "
-               "slip with a void leg.")
+               "slip with a void leg. Type what SportyBet actually paid to replace the estimate.")
     for r in shown:
         _saved_card(r, S.can_save())
 

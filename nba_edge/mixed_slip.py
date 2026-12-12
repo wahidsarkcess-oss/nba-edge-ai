@@ -35,6 +35,7 @@ import pandas as pd
 
 from nba_edge import accumulator as A
 from nba_edge.bookmaker import SportyBetGhanaManual
+from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES
 
 GH = ZoneInfo("Africa/Accra")
@@ -389,4 +390,46 @@ def settle(records: list[dict], db_path: Path | None = None) -> list[dict]:
             ret, source = stake * _number(s["sportybet_odds"]), "estimated"
         profit = ret - stake if ret is not None and stake else None
         out.append({**s, "return": ret, "return_source": source, "profit": profit})
+    return out
+
+
+# ---------------------------------------------------------------- results to the phone (phase 4)
+# One message per saved slip once every leg has a result, sent by the pipeline (nba_edge.cloud.job) and recorded in
+# notification_log under "mixed_slip:<id>" so it is sent once. The result is the app's own provisional grading; the
+# booking code and money amounts stay out of the message.
+_ICON = {"won": "✅", "lost": "❌", "void": "↩️"}
+VOID_MESSAGE = ("A leg is void (for example a cup game decided in extra time), so SportyBet may settle this slip "
+                "differently.")
+PROVISIONAL_MESSAGE = ("Provisional: this is the app's own grading from its stored final scores. SportyBet's "
+                       "settlement decides the real result, so check the slip there.")
+
+
+def message_key(record: dict) -> str:
+    return f"mixed_slip:{record['id']}"
+
+
+def settled_messages(records: list[dict], db_path: Path | None = None) -> list[tuple[str, str, str]]:
+    """(title, body, notification key) for saved mixed slips whose every leg has a result and that were not reported
+    yet. Removed slips are skipped. Nothing is written here; the caller records what it sent."""
+    live = [r for r in records if not r.get("removed_at")]
+    done = [s for s in settle(live, db_path) if s["status"] in _ICON]
+    if not done:
+        return []
+    keys = [message_key(s) for s in done]
+    sent = set(read_sql(f"SELECT key FROM notification_log WHERE key IN ({','.join('?' * len(keys))})",
+                        tuple(keys), path=db_path)["key"])
+    out = []
+    for s, k in zip(done, keys):
+        if k in sent:
+            continue
+        odds = _number(s.get("sportybet_odds"))
+        price = f" @ {odds:.2f}" if odds else ""
+        void_leg = any(x["status"] == "void" for x in s["legs"])
+        title = (f"🧾 Mixed SportyBet slip {s['status'].upper()} (provisional), "
+                 f"{s['legs_won']}/{len(s['legs'])} legs won{price}")
+        lines = [f"{_ICON.get(x['status'], '·')} {x.get('match')} - {x.get('slip_outcome') or x.get('market')}"
+                 for x in s["legs"]]
+        notes = ([VOID_MESSAGE] if void_leg else []) + [
+            f"Saved {kickoff_gh(s.get('created_at'))} Ghana time. {PROVISIONAL_MESSAGE}", "_Informational only._"]
+        out.append((title, "\n".join(lines) + "\n\n" + "\n\n".join(notes), k))
     return out

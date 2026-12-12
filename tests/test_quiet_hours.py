@@ -45,6 +45,15 @@ def pipeline(monkeypatch):
     monkeypatch.setattr(line_alerts, "line_move_message", lambda: ("line move", "b", ["k1"]))
     monkeypatch.setattr(line_alerts, "mark_sent", lambda keys: out["marked"].append(("line", keys)))
     monkeypatch.setattr(accumulator, "settled_messages", lambda: [("acca won", "b", "acc:1")])
+    from nba_edge import mixed_slip, mixed_slip_store
+    out["loads"] = 0
+
+    def fake_load():
+        out["loads"] += 1
+        return [{"id": "1"}]
+    monkeypatch.setattr(mixed_slip_store, "load", fake_load)
+    monkeypatch.setattr(mixed_slip, "settled_messages",
+                        lambda records: [("mixed slip won", "b", f"mixed_slip:{r['id']}") for r in records])
     monkeypatch.setattr(health, "mark_sent", lambda keys: out["marked"].append(("health", keys)))
     monkeypatch.setattr(storage, "push", lambda *a, **k: {})
     return out
@@ -53,7 +62,7 @@ def pipeline(monkeypatch):
 def test_quiet_hours_skip_and_hold(monkeypatch, pipeline):
     monkeypatch.setattr(notify, "quiet_now", lambda now=None: True)
     cloud_job._notify("cycle", ("monitor",), {}, True, "2026-12-08T09:00:00Z")
-    assert pipeline == {"sent": [], "marked": []}           # nothing sent, nothing marked -> held, not lost
+    assert pipeline == {"sent": [], "marked": [], "loads": 0}   # nothing sent or marked -> held, not lost
 
 
 def test_failures_still_sent_in_quiet_hours(monkeypatch, pipeline):
@@ -65,8 +74,27 @@ def test_failures_still_sent_in_quiet_hours(monkeypatch, pipeline):
 def test_outside_quiet_hours_everything_goes(monkeypatch, pipeline):
     monkeypatch.setattr(notify, "quiet_now", lambda now=None: False)
     cloud_job._notify("cycle", ("monitor",), {}, True, "2026-12-08T14:00:00Z")
+    assert pipeline["sent"] == ["pregame", "line move", "acca won", "mixed slip won"]
+    assert pipeline["marked"] == [("line", ["k1"]), ("health", ["acc:1"]), ("health", ["mixed_slip:1"])]
+
+
+def test_unreadable_mixed_slips_never_break_the_pipeline(monkeypatch, pipeline):
+    from nba_edge import mixed_slip_store
+    monkeypatch.setattr(notify, "quiet_now", lambda now=None: False)
+
+    def broken():
+        raise mixed_slip_store.StoreError("still updating")
+    monkeypatch.setattr(mixed_slip_store, "load", broken)
+    cloud_job._notify("cycle", ("monitor",), {}, True, "2026-12-08T14:00:00Z")
     assert pipeline["sent"] == ["pregame", "line move", "acca won"]
-    assert pipeline["marked"] == [("line", ["k1"]), ("health", ["acc:1"])]
+    assert ("health", ["acc:1"]) in pipeline["marked"] and not any("mixed_slip" in str(m) for m in pipeline["marked"])
+
+
+def test_unsent_mixed_slip_message_is_not_marked(monkeypatch, pipeline):
+    monkeypatch.setattr(notify, "quiet_now", lambda now=None: False)
+    monkeypatch.setattr(notify, "send", lambda title, msg, **k: pipeline["sent"].append(title) or "mixed" not in title)
+    cloud_job._notify("cycle", ("monitor",), {}, True, "2026-12-08T14:00:00Z")
+    assert ("health", ["mixed_slip:1"]) not in pipeline["marked"]       # tried again on the next run
 
 
 def test_league_health_alert_held(monkeypatch):

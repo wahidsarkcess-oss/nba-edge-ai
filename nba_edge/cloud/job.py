@@ -190,6 +190,18 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
                 storage.push(("db",))   # keep the sent record so the next run does not repeat it
         except Exception as exc:  # noqa: BLE001 - never break the pipeline over a notification
             print(f"accumulator results: {type(exc).__name__}: {exc}", flush=True)
+        try:   # saved mixed SportyBet slips whose result came in -> one message each (held in quiet hours).
+            # Reads mixed_slips.json only; the pipeline never writes it. The sent record lives in the database.
+            if not quiet:
+                from nba_edge import mixed_slip, mixed_slip_store
+                from nba_edge.leagues import health
+                sent = [key for title, body, key in mixed_slip.settled_messages(mixed_slip_store.load())
+                        if notify.send(title, body, tags="receipt", page="mixed_slip")]
+                if sent:
+                    health.mark_sent(sent)
+                    storage.push(("db",))   # keep the sent record so the next run does not repeat it
+        except Exception as exc:  # noqa: BLE001 - never break the pipeline over a notification
+            print(f"mixed slip results: {type(exc).__name__}: {exc}", flush=True)
         if "run" in jobs:   # once a day: other leagues' picks for today
             from nba_edge.leagues import LEAGUES, daily, goals, messages
             enabled = daily.enabled_leagues()
