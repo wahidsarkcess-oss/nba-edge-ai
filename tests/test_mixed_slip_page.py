@@ -9,6 +9,7 @@ from streamlit.testing.v1 import AppTest
 
 from nba_edge import accumulator as A
 from nba_edge import mixed_slip as M
+from nba_edge import mixed_slip_store as S
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = str(ROOT / "app_pages" / "mixed_slip.py")
@@ -37,6 +38,16 @@ def _clear_cache():
     st.cache_data.clear()
     yield
     st.cache_data.clear()
+
+
+@pytest.fixture(autouse=True)
+def _slips_file(tmp_path, monkeypatch):
+    """Saved slips go to a temporary local file: never the data store or the repository's data folder."""
+    for name in ("NBA_EDGE_STORAGE_REPO", "NBA_EDGE_STORAGE_TOKEN", "NBA_EDGE_STORAGE_WRITE_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    path = tmp_path / "mixed_slips.json"
+    monkeypatch.setenv("NBA_EDGE_MIXED_SLIPS_PATH", str(path))
+    return path
 
 
 def _page(monkeypatch, rows, legs, days=None) -> tuple[AppTest, list]:
@@ -467,3 +478,129 @@ def test_football_selections_are_unaffected_by_refreshes(monkeypatch):
     assert at.text_input(key=f"mix_odds_{EPL['key']}").value == "1.80"
     assert "pick changed" not in _text(at)
     assert at.dataframe[0].value["Status"].tolist() == ["Ready", "Ready"]
+
+
+# ---------------------------------------------------------------- phase 3: booking code paste and saved slips
+
+def _ready(monkeypatch):
+    at, _ = _page(monkeypatch, [NBA, EPL], [NBA["key"], EPL["key"]])
+    at.text_input(key=f"mix_odds_{NBA['key']}").input("1.50").run()
+    at.text_input(key=f"mix_odds_{EPL['key']}").input("1.80").run()
+    assert at.success and not at.exception
+    return at
+
+
+def _save(at, code, stake=None):
+    at.text_input(key="mix_booking_code").input(code)
+    if stake is not None:
+        at.number_input(key="mix_stake").set_value(stake)
+    at.button(key="mix_save").click().run()
+    assert not at.exception, at.exception
+    return at
+
+
+def test_save_section_only_when_the_slip_is_ready(monkeypatch):
+    at, _ = _page(monkeypatch, [NBA, EPL], [NBA["key"], EPL["key"]])
+    assert not [t for t in at.text_input if t.key == "mix_booking_code"]
+    assert "Saved slips" in [h.value for h in at.subheader] and "No saved slips yet" in _text(at)
+    at = _ready(monkeypatch)
+    assert at.text_input(key="mix_booking_code").value == "" and not at.button(key="mix_save").disabled
+    assert "does not check it with SportyBet and never creates one" in _text(at)
+
+
+def test_saving_a_ready_slip_stores_the_code_and_lists_it(monkeypatch, db_path, _slips_file):
+    at = _save(_ready(monkeypatch), "  SB7Q2K  ", 20)
+    assert "Saved booking code SB7Q2K." in _text(at)
+    assert at.text_input(key="mix_booking_code").value == ""            # field cleared for the next slip
+    (rec,) = S.load()
+    assert rec["booking_code"] == "SB7Q2K" and rec["stake"] == 20 and rec["booking_code_verified"] is False
+    assert [x["key"] for x in rec["legs"]] == [NBA["key"], EPL["key"]]
+    assert [x["sportybet_odds"] for x in rec["legs"]] == [1.5, 1.8] and rec["legs"][0]["reference_price"] == 1.45
+    assert "SB7Q2K" in [c.value for c in at.code]
+    text = _text(at)
+    assert "Not checked with SportyBet" in text and "No result yet" in text
+    legs = next(d.value for d in at.dataframe if "App result (provisional)" in d.value.columns)
+    assert legs["App result (provisional)"].tolist() == ["No result yet", "No result yet"]
+    assert legs["Sport"].tolist() == ["Basketball", "Football"]
+    assert at.session_state["acc_legs"] == [NBA["key"], EPL["key"]]   # the Accumulator selection is unchanged
+    at.button(key="mix_save").click().run()                             # a second tap after saving does nothing
+    assert len(S.load()) == 1 and not at.error
+
+
+def test_duplicate_or_blank_codes_are_refused(monkeypatch, db_path):
+    at = _save(_ready(monkeypatch), "SB7Q2K")
+    at = _save(at, "SB7Q2K")
+    assert any("already saved" in e.value for e in at.error) and len(S.load()) == 1
+    at = _save(at, "two codes")
+    assert any("doesn't look like one booking code" in e.value for e in at.error) and len(S.load()) == 1
+
+
+def test_same_selections_under_a_new_code_warn(monkeypatch, db_path):
+    at = _save(_save(_ready(monkeypatch), "SB7Q2K"), "SB9X1Z")
+    assert any("same selections before under booking code SB7Q2K" in w.value for w in at.warning)
+    assert {r["booking_code"] for r in S.load()} == {"SB7Q2K", "SB9X1Z"}
+
+
+def test_saving_is_off_without_the_write_token(monkeypatch):
+    monkeypatch.setattr(S, "can_save", lambda: False)
+    at = _ready(monkeypatch)
+    assert at.button(key="mix_save").disabled and at.text_input(key="mix_booking_code").disabled
+    assert "needs the NBA_EDGE_STORAGE_WRITE_TOKEN secret" in _text(at)
+
+
+def test_saved_slips_show_without_picked_legs_and_can_be_removed(monkeypatch, db_path):
+    _save(_ready(monkeypatch), "SB7Q2K")
+    (rec,) = S.load()
+    at, calls = _page(monkeypatch, [NBA, EPL], [])
+    assert "No legs picked yet" in _text(at) and calls == []
+    assert "SB7Q2K" in [c.value for c in at.code]
+    at.button(key=f"mix_remove_{rec['id']}").click().run()
+    assert not at.exception and "Removed booking code SB7Q2K" in _text(at)
+    assert S.load() == [] and S.load(include_removed=True)[0]["removed_at"]
+    assert "SB7Q2K" not in [c.value for c in at.code]
+
+
+def test_settled_slip_shows_result_and_estimated_return(monkeypatch, db_path):
+    _save(_ready(monkeypatch), "SB7Q2K", 10)
+    monkeypatch.setattr(M, "settle", lambda records, db_path=None: [
+        {**r, "status": "won", "legs": [{**x, "status": "won"} for x in r["legs"]], "legs_won": 2,
+         "return": 27.0, "return_source": "estimated", "profit": 17.0} for r in records])
+    at, _ = _page(monkeypatch, [NBA, EPL], [])
+    assert "Won (provisional)" in _text(at) and "Every result here is provisional" in _text(at)
+    assert _metric(at, "Return (estimated, provisional)") == "27.00" and _metric(at, "Profit/loss") == "+17.00"
+
+
+@pytest.mark.parametrize("slip_status", ["won", "pending"])
+def test_a_void_leg_keeps_the_result_provisional_with_no_return(monkeypatch, db_path, slip_status):
+    """The app voids some markets SportyBet may settle (e.g. a cup game decided in extra time): never "Won", no
+    estimated return, and a clear note to check the slip on SportyBet."""
+    _save(_ready(monkeypatch), "SB7Q2K", 10)
+    monkeypatch.setattr(M, "settle", lambda records, db_path=None: [
+        {**r, "status": slip_status, "legs_won": 1, "return": 27.0, "return_source": "estimated", "profit": 17.0,
+         "legs": [{**r["legs"][0], "status": "won"}, {**r["legs"][1], "status": "void"}]} for r in records])
+    at, _ = _page(monkeypatch, [NBA, EPL], [])
+    text = _text(at)
+    assert "Provisional: a leg is void" in text and "Won (provisional)" not in text
+    assert any("SportyBet may settle it differently" in w.value for w in at.warning)
+    assert not [m for m in at.metric if m.label.startswith("Return") or m.label == "Profit/loss"]
+    legs = next(d.value for d in at.dataframe if "App result (provisional)" in d.value.columns)
+    assert legs["App result (provisional)"].tolist() == ["Won (provisional)", "Void (provisional)"]
+
+
+def test_lost_slip_with_a_void_leg_stays_lost_and_provisional(monkeypatch, db_path):
+    _save(_ready(monkeypatch), "SB7Q2K", 10)
+    monkeypatch.setattr(M, "settle", lambda records, db_path=None: [
+        {**r, "status": "lost", "legs_won": 0, "return": 0.0, "return_source": "estimated", "profit": -10.0,
+         "legs": [{**r["legs"][0], "status": "lost"}, {**r["legs"][1], "status": "void"}]} for r in records])
+    at, _ = _page(monkeypatch, [NBA, EPL], [])
+    assert "Lost (provisional)" in _text(at)
+    assert any("SportyBet may settle it differently" in w.value for w in at.warning)
+
+
+def test_unreadable_saved_slips_pause_saving_and_overwrite_nothing(monkeypatch, _slips_file):
+    _slips_file.write_text("{broken", encoding="utf-8")
+    at = _ready(monkeypatch)
+    assert any("can't be read right now" in e.value for e in at.error)
+    assert at.button(key="mix_save").disabled
+    assert _slips_file.read_text(encoding="utf-8") == "{broken"
+
