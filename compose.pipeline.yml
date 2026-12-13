@@ -1,0 +1,12 @@
+# Runs the NBA EDGE AI data pipeline on this computer, free, while GitHub Actions minutes are used up.
+#   Start:  docker compose -f compose.pipeline.yml up -d --build
+#   Watch:  docker compose -f compose.pipeline.yml logs -f
+#   Stop:   docker compose -f compose.pipeline.yml down
+# Run only one pipeline at a time: stop this before GitHub's pipeline runs again (docs/RUN_PIPELINE_ON_PC.md).
+services:
+  pipeline:
+    build:
+      context: .
+      dockerfile: docker/pipeline.Dockerfile
+    env_file: .env.pipeline        # your token and settings; copy pipeline.env.example, never commit it
+    restart: unless-stopped        # starts again with Docker Desktop
