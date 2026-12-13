@@ -11,15 +11,16 @@
 # GitHub delays or drops scheduled runs under load, so no job depends on one particular time slot firing.
 # Minutes avoid :00/:15/:30/:45, when GitHub's scheduler is busiest.
 #
-# Budget: ~37 slots/day of about 1-2 billed minutes each - inside the 2,000 free minutes/month of a private repo
-# (GitHub typically starts only part of them).
+# Budget: each run is about 2 billed minutes of the account's 2,000 free minutes a month (shared with every other
+# private repository). The external clock (docs/EXTERNAL_SCHEDULER.md, ~17 runs/day) does the regular timing;
+# GitHub's own schedule below is only a backup (3 slots/day). Together about 1,200 minutes a month.
+# Out of minutes? Run the same job on your own computer for free: docs/RUN_PIPELINE_ON_PC.md.
 name: Data pipeline
 
 on:
   schedule:
-    - cron: "7,37 15-23 * * *"      # 10:07 ET onward (winter): daily run, report, game-hours cycle
-    - cron: "7,37 0-7 * * *"        # game hours after midnight UTC
-    - cron: "7 9,11,13 * * *"       # off hours (13:07 = 08:07 ET: report)
+    - cron: "37 15,19 * * *"   # backup: daily run (10:37 ET winter) and early evening
+    - cron: "37 2 * * *"       # backup: late results and settlement
   workflow_dispatch:
     inputs:
       job:

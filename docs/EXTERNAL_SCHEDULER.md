@@ -30,22 +30,24 @@ About 5 minutes of setup.
      - `Content-Type: application/json`
    - Request body: `{"ref":"main","inputs":{"job":"auto"}}`
    - Time zone: **UTC**
-4. Create three jobs with the same request and these schedules (UTC). Together they are about 24 runs a day,
-   roughly 1,450 billed minutes a month, inside the 2,000 free minutes of a private repository:
+4. Create three jobs with the same request and these schedules (UTC). Together they are about 17 runs a day,
+   roughly 1,000 billed minutes a month. The account's 2,000 free minutes are shared with every other private
+   repository (other projects' tests use them too), so keep to this table and do not schedule every 15 minutes:
 
    | Job | Minutes | Hours (UTC) | Why |
    |---|---|---|---|
-   | Game window | 7, 37 | 22–23, 0–4 | pregame re-checks, closing odds, line moves, results |
-   | Daytime | 7 | 15–21 | daily run (first run after 10:00 ET), report, early tipoffs |
-   | Overnight | 7 | 7, 10, 13 | late results and settlement |
+   | Game window | 7, 37 | 23, 0–3 | pregame re-checks, closing odds, line moves, results |
+   | Daytime | 7 | 15, 17, 19, 21 | daily run (first run after 10:00 ET), report, early tipoffs |
+   | Overnight | 7 | 5, 8, 12 | late results and settlement |
 
 5. Use **Test run** on one job: GitHub answers **204 No Content** when it worked, and a run with the event
    `workflow_dispatch` appears under the repository's **Actions** tab.
 
 ## Notes
 
-- GitHub's own schedule stays in place as a backup. Once the external clock has run reliably for a few days, the
-  `schedule:` block in `.github/workflows/pipeline.yml` can be reduced to a few backup slots to save minutes.
+- GitHub's own schedule keeps 3 backup slots a day (`.github/workflows/pipeline.yml`).
+- Out of minutes before the month ends? Disable these jobs and run the pipeline on your own computer instead
+  (docs/RUN_PIPELINE_ON_PC.md). Only one pipeline should run at a time.
 - Check usage under GitHub **Settings → Billing → Usage** in the first week.
 - To stop: disable the cron-job.org jobs, or revoke the token in GitHub (Fine-grained tokens → Revoke).
 - A `401`/`403` answer means the token expired, was revoked, or lacks *Actions: Read and write*; `404` usually

@@ -1,11 +1,16 @@
 name: Tests
 
-# Runs the full test suite on every push and on pull requests into main, so a change that breaks the app or the
+# Runs the full test suite on pull requests into main and on pushes to main, so a change that breaks the app or the
 # pipeline shows a red check on GitHub before it is merged. Read-only: no secrets, no data store, no deploy.
+# Branch pushes without a pull request and documentation-only changes do not run it (each run is ~10 billed
+# minutes of the account's 2,000 free minutes a month); run it by hand from the Actions tab when needed.
 on:
   push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 
 permissions:
