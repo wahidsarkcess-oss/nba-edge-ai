@@ -30,22 +30,28 @@ About 5 minutes of setup.
      - `Content-Type: application/json`
    - Request body: `{"ref":"main","inputs":{"job":"auto"}}`
    - Time zone: **UTC**
-4. Create three jobs with the same request and these schedules (UTC). Together they are about 24 runs a day,
-   roughly 1,450 billed minutes a month, inside the 2,000 free minutes of a private repository:
+4. Create two jobs with the same request and these schedules (UTC). Together they are 11 runs a day, about
+   680 billed minutes a month (each run bills 2 minutes). The 2,000 free minutes of a private repository are
+   shared by every private repository on the account, so keep the clock at this size or smaller:
 
    | Job | Minutes | Hours (UTC) | Why |
    |---|---|---|---|
-   | Game window | 7, 37 | 22–23, 0–4 | pregame re-checks, closing odds, line moves, results |
-   | Daytime | 7 | 15–21 | daily run (first run after 10:00 ET), report, early tipoffs |
-   | Overnight | 7 | 7, 10, 13 | late results and settlement |
+   | Game window | 7, 37 | 23, 0–3 | pregame re-checks, closing odds, line moves, results |
+   | Daily run | 7 | 15 | daily run (first run after 10:00 ET) |
+
+   Don't run it every 15 minutes: in December 2026 a 15-minute clock (20 runs a night) plus the old 37-slot
+   GitHub schedule used the account's whole monthly allowance by Dec 13. The pregame re-check looks 90 minutes
+   ahead, so every 30 minutes still catches every game. GitHub's own schedule covers the report (13:07),
+   early tipoffs (21:37) and late results (05:37) as a backup.
 
 5. Use **Test run** on one job: GitHub answers **204 No Content** when it worked, and a run with the event
    `workflow_dispatch` appears under the repository's **Actions** tab.
 
 ## Notes
 
-- GitHub's own schedule stays in place as a backup. Once the external clock has run reliably for a few days, the
-  `schedule:` block in `.github/workflows/pipeline.yml` can be reduced to a few backup slots to save minutes.
+- GitHub's own schedule in `.github/workflows/pipeline.yml` is down to 4 backup slots a day.
+- When the month's free minutes run out, every run fails in a few seconds until the 1st. Pause the
+  cron-job.org jobs until then to stop the failure emails; turn them back on after the reset.
 - Check usage under GitHub **Settings → Billing → Usage** in the first week.
 - To stop: disable the cron-job.org jobs, or revoke the token in GitHub (Fine-grained tokens → Revoke).
 - A `401`/`403` answer means the token expired, was revoked, or lacks *Actions: Read and write*; `404` usually

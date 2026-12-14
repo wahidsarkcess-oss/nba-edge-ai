@@ -11,15 +11,18 @@
 # GitHub delays or drops scheduled runs under load, so no job depends on one particular time slot firing.
 # Minutes avoid :00/:15/:30/:45, when GitHub's scheduler is busiest.
 #
-# Budget: ~37 slots/day of about 1-2 billed minutes each - inside the 2,000 free minutes/month of a private repo
-# (GitHub typically starts only part of them).
+# Budget: every run bills 2 minutes (it takes about 1.5), and the account's 2,000 free minutes a month are shared
+# with every other private repo. The game-window runs come from the external clock (docs/EXTERNAL_SCHEDULER.md,
+# every 30 min 23:00-04:00 UTC, about 620 minutes a month). GitHub's own schedule below is only a backup for the
+# once-a-day jobs and late results: 4 slots/day, at most about 250 minutes a month. In December 2026 the old
+# 37-slot schedule plus a 15-minute external clock used the whole account allowance by Dec 13.
 name: Data pipeline
 
 on:
   schedule:
-    - cron: "7,37 15-23 * * *"      # 10:07 ET onward (winter): daily run, report, game-hours cycle
-    - cron: "7,37 0-7 * * *"        # game hours after midnight UTC
-    - cron: "7 9,11,13 * * *"       # off hours (13:07 = 08:07 ET: report)
+    - cron: "7 13,15 * * *"         # 08:07 ET report, 10:07 ET daily run (winter)
+    - cron: "37 21 * * *"           # before early tipoffs (weekends, holidays): pregame re-check, closing odds
+    - cron: "37 5 * * *"            # results and settlement after the last West Coast games
   workflow_dispatch:
     inputs:
       job:
