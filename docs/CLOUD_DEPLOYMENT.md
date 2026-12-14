@@ -8,14 +8,17 @@ GitHub Actions (scheduled)          GitHub release "data-store" (private)       
 ```
 
 * **Collection** - `.github/workflows/pipeline.yml` runs the existing scheduler jobs (`nba_edge.scheduler_job`)
-  every 30 min from 15:07 UTC through game hours and every 2 h otherwise. Each scheduled run is `auto`: it
+  whenever it is started. The external clock in `docs/EXTERNAL_SCHEDULER.md` starts it every 30 min through
+  game hours (23:00-04:00 UTC); GitHub's own schedule adds 4 backup slots a day (13:07, 15:07, 21:37 and
+  05:37 UTC) for the report, the daily run and late results. Each run is `auto`: it
   does whatever is due - the daily run once per US Eastern day (first run after 10:00 ET,
   `NBA_EDGE_DAILY_RUN_AFTER_ET`), the daily report once per day (after 08:00 ET, `NBA_EDGE_REPORT_AFTER_ET`),
   and the self-gating *cycle* (pregame re-check, pregame/closing odds, postgame results/settlement, health
   check) every time. GitHub delays or drops scheduled runs under load (in Nov 2026 it started roughly a quarter
   of them, often hours late), so nothing depends on one particular slot firing: the first run that starts
-  catches up. For dependable timing, add the free external clock in `docs/EXTERNAL_SCHEDULER.md`. Schedules fire only from the default branch. About 37 slots/day; check usage under
-  *Settings → Billing → Usage* in the first week (private repositories get 2,000 free minutes/month).
+  catches up. Schedules fire only from the default branch. Each run bills 2 minutes, and the 2,000 free
+  minutes a month are shared by every private repository on the account: the old 37-slot schedule plus a
+  15-minute external clock used all of them by Dec 13, 2026. Check *Settings → Billing → Usage* after changes.
 * **Data source** - stats.nba.com does not answer GitHub-hosted runners (verified: every request times out),
   so the cloud sets `NBA_EDGE_DATA_SOURCE=cdn`: schedule, results and player box scores come from cdn.nba.com
   (`nba_edge/ingestion/cdn_source.py`), imported through the normal CSV pipeline. Checked against stored
