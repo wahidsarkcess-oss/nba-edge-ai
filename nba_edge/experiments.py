@@ -3,7 +3,8 @@
 The same walk-forward harness serves any sport and any yes/no market (NBA moneyline, football home win, BTTS,
 over 2.5 ...): rows are sorted by date, the challenger and the baseline are fitted only on games before each test
 block, and both are scored on exactly the same unseen games. The verdict comes from a paired bootstrap of the
-Brier-score difference, so "better" means the 95 % interval is entirely below zero.
+Brier-score difference, so "better" means the 95 % interval is entirely below zero. Number forecasts (points, goals)
+use the same harness with ``numeric=True``: the score is the mean absolute error (MAE) instead of the Brier score.
 
 Recording only: an experiment never changes a champion model, a prediction or a setting. Promotion keeps its own
 gates in ``nba_edge.ml.promotion``. Nothing here touches a bookmaker, an account or the network.
@@ -53,6 +54,27 @@ def paired_bootstrap(y, p_new, p_old, n_boot: int = 2000, seed: int = 0) -> dict
     idx = rng.integers(0, len(y), (n_boot, len(y)))
     out = {}
     for name, d in (("brier", db), ("log_loss", dl)):
+        bs = d[idx].mean(axis=1)
+        out[name] = {"diff": float(d.mean()), "ci_low": float(np.quantile(bs, 0.025)),
+                     "ci_high": float(np.quantile(bs, 0.975)), "p_new_better": float(np.mean(bs < 0))}
+    return out
+
+
+def num_metrics(y, pred) -> dict:
+    """Mean absolute error, root mean squared error and average bias of number forecasts."""
+    y, pred = np.asarray(y, float), np.asarray(pred, float)
+    e = pred - y
+    return {"n": len(y), "mae": float(np.mean(np.abs(e))), "rmse": float(np.sqrt(np.mean(e ** 2))),
+            "bias": float(e.mean()), "mean_actual": float(y.mean())}
+
+
+def paired_bootstrap_numeric(y, new, old, n_boot: int = 2000, seed: int = 0) -> dict:
+    """95 % interval of (new - old) absolute and squared error on identical rows (negative = new is better)."""
+    y, new, old = (np.asarray(a, float) for a in (y, new, old))
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(y), (n_boot, len(y)))
+    out = {}
+    for name, d in (("mae", np.abs(new - y) - np.abs(old - y)), ("squared_error", (new - y) ** 2 - (old - y) ** 2)):
         bs = d[idx].mean(axis=1)
         out[name] = {"diff": float(d.mean()), "ci_low": float(np.quantile(bs, 0.025)),
                      "ci_high": float(np.quantile(bs, 0.975)), "p_new_better": float(np.mean(bs < 0))}
@@ -120,8 +142,9 @@ def expanding_folds(dates, n_folds: int = 4, min_train_frac: float = 0.4) -> lis
 
 
 def walk_forward(df: pd.DataFrame, target: str, baseline: FitPredict, challenger: FitPredict,
-                 date_col: str = "game_date", n_folds: int = 4, min_train_frac: float = 0.4) -> pd.DataFrame:
-    """Out-of-sample probabilities from both models on identical unseen rows."""
+                 date_col: str = "game_date", n_folds: int = 4, min_train_frac: float = 0.4,
+                 numeric: bool = False) -> pd.DataFrame:
+    """Out-of-sample probabilities (or, with ``numeric``, number forecasts) from both models on identical rows."""
     df = df.sort_values(date_col, kind="stable").reset_index(drop=True)
     out = []
     for i, (tr, te) in enumerate(expanding_folds(df[date_col], n_folds, min_train_frac)):
@@ -131,16 +154,16 @@ def walk_forward(df: pd.DataFrame, target: str, baseline: FitPredict, challenger
         if len(pb) != len(test) or len(pc) != len(test):
             raise ValueError("fit_predict must return one probability per test row")
         out.append(pd.DataFrame({"fold": i, "row": te, date_col: test[date_col].to_numpy(),
-                                 "y": test[target].astype(int).to_numpy(), "p_baseline": pb, "p_challenger": pc}))
+                                 "y": test[target].astype(float if numeric else int).to_numpy(), "p_baseline": pb, "p_challenger": pc}))
     if not out:
         raise ValueError("walk-forward produced no folds")
     return pd.concat(out, ignore_index=True)
 
 
-def verdict(n: int, comparison: dict, min_rows: int = MIN_TEST_ROWS) -> str:
+def verdict(n: int, comparison: dict, min_rows: int = MIN_TEST_ROWS, key: str = "brier") -> str:
     if n < min_rows:
         return "too_few_games"
-    b = comparison["brier"]
+    b = comparison[key]
     if b["ci_high"] < 0:
         return "better"
     if b["ci_low"] > 0:
@@ -148,8 +171,13 @@ def verdict(n: int, comparison: dict, min_rows: int = MIN_TEST_ROWS) -> str:
     return "no_clear_difference"
 
 
-def score(oos: pd.DataFrame, min_rows: int = MIN_TEST_ROWS) -> dict:
+def score(oos: pd.DataFrame, min_rows: int = MIN_TEST_ROWS, numeric: bool = False) -> dict:
     y = oos["y"].to_numpy()
+    if numeric:
+        comp = paired_bootstrap_numeric(y, oos["p_challenger"].to_numpy(), oos["p_baseline"].to_numpy())
+        return {"n_test": len(oos), "baseline": num_metrics(y, oos["p_baseline"]),
+                "challenger": num_metrics(y, oos["p_challenger"]), "comparison": comp,
+                "verdict": verdict(len(oos), comp, min_rows, "mae")}
     comp = paired_bootstrap(y, oos["p_challenger"].to_numpy(), oos["p_baseline"].to_numpy())
     return {"n_test": len(oos), "baseline": prob_metrics(y, oos["p_baseline"]),
             "challenger": prob_metrics(y, oos["p_challenger"]), "comparison": comp,
@@ -157,9 +185,9 @@ def score(oos: pd.DataFrame, min_rows: int = MIN_TEST_ROWS) -> dict:
 
 
 def record(exp_id: str, oos: pd.DataFrame, db_path: Path | None = None, date_col: str = "game_date",
-           now: datetime | None = None, min_rows: int = MIN_TEST_ROWS) -> dict:
+           now: datetime | None = None, min_rows: int = MIN_TEST_ROWS, numeric: bool = False) -> dict:
     """Score a finished walk-forward and store the result against its experiment ID."""
-    res = score(oos, min_rows)
+    res = score(oos, min_rows, numeric)
     dates = pd.to_datetime(oos[date_col])
     with get_connection(db_path) as c:
         cur = c.execute("""UPDATE research_experiments SET status='done', n_test=?, baseline_json=?, challenger_json=?,
@@ -199,10 +227,21 @@ def load(db_path: Path | None = None) -> pd.DataFrame:
                       path=db_path)
     except Exception:  # noqa: BLE001 - older database copy without the table
         return pd.DataFrame()
+    def metric(j):
+        return "MAE" if isinstance(j, str) and "mae" in json.loads(j) else "Brier"
+
+    def get(j, key, sub=None):
+        if not isinstance(j, str):
+            return None
+        v = json.loads(j).get(key)
+        return v.get(sub) if sub and isinstance(v, dict) else v
+
+    df["metric"] = [metric(j) for j in df["baseline_json"]]
     for side in ("baseline", "challenger"):
-        df[f"{side}_brier"] = [json.loads(j)["brier"] if isinstance(j, str) else None for j in df[f"{side}_json"]]
-    df["brier_diff"] = [json.loads(j)["brier"]["diff"] if isinstance(j, str) else None
-                       for j in df["comparison_json"]]
+        df[f"{side}_brier"] = [get(j, "brier") for j in df[f"{side}_json"]]
+        df[f"{side}_score"] = [get(j, "mae" if m == "MAE" else "brier") for j, m in zip(df[f"{side}_json"], df["metric"])]
+    df["brier_diff"] = [get(j, "brier", "diff") for j in df["comparison_json"]]
+    df["score_diff"] = [get(j, "mae" if m == "MAE" else "brier", "diff") for j, m in zip(df["comparison_json"], df["metric"])]
     return df
 
 

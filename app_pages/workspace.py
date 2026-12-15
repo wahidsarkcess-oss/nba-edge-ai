@@ -128,18 +128,18 @@ VERDICT_LABEL = {"better": "Challenger better", "worse": "Challenger worse",
 
 with t_exp:
     st.caption("Every model idea is tested as an experiment: both models are fitted only on earlier games and scored "
-               "on the same unseen games. 'Challenger better' means the 95% interval of the Brier-score difference "
-               "is entirely below zero. Recording only: no experiment changes the live models.")
+               "on the same unseen games. 'Challenger better' means the 95% interval of the score difference "
+               "is entirely below zero: Brier score for yes/no chances, average miss (MAE) for points. Recording only: no experiment changes the live models.")
     log = EX.load()
     if log.empty:
         st.caption("No experiments yet.")
     else:
         view = log.assign(verdict=log["verdict"].map(VERDICT_LABEL).fillna(log["status"]))[
-            ["experiment_id", "sport", "market", "hypothesis", "baseline", "challenger", "n_test", "baseline_brier",
-             "challenger_brier", "brier_diff", "verdict", "data_start", "data_end", "code_version"]]
+            ["experiment_id", "sport", "market", "hypothesis", "baseline", "challenger", "n_test", "metric", "baseline_score",
+             "challenger_score", "score_diff", "verdict", "data_start", "data_end", "code_version"]]
         st.dataframe(view, hide_index=True, width="stretch",
                      column_config={"experiment_id": "ID", "n_test": "Test games",
-                                    "baseline_brier": st.column_config.NumberColumn("Baseline Brier", format="%.4f"),
-                                    "challenger_brier": st.column_config.NumberColumn("Challenger Brier",
-                                                                                      format="%.4f"),
-                                    "brier_diff": st.column_config.NumberColumn("Difference", format="%+.4f")})
+                                    "metric": "Score",
+                                    "baseline_score": st.column_config.NumberColumn("Baseline", format="%.4f"),
+                                    "challenger_score": st.column_config.NumberColumn("Challenger", format="%.4f"),
+                                    "score_diff": st.column_config.NumberColumn("Difference", format="%+.4f")})

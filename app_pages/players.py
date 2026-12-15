@@ -55,7 +55,8 @@ if PFP[0] == 0:
 with st.expander("Player data coverage by season", icon=":material/fact_check:"):
     st.dataframe(player_coverage(), hide_index=True, width="stretch", alt="Player data coverage")
 
-tab = st.segmented_control("View", ["Player statistics", "Availability"], default="Player statistics", key="pl_view")
+tab = st.segmented_control("View", ["Player statistics", "Availability", "Points projections"],
+                           default="Player statistics", key="pl_view")
 
 teams = D.teams(DB)
 labels = {int(t): f"{r.team_abbreviation} · {r.team_name}" for t, r in teams.iterrows()}
@@ -101,6 +102,10 @@ if tab == "Player statistics":
             height=260, alt="Points per game with 5 and 10 game averages")
         st.dataframe(log.sort_values("game_date", ascending=False), hide_index=True, width="stretch", height=280,
                      alt="Game log")
+
+elif tab == "Points projections":
+    from nba_edge.ui.points_view import points_view
+    points_view()
 
 else:
     st.caption("Statuses are never assumed: players without a recorded status are **unknown**. Every update is "

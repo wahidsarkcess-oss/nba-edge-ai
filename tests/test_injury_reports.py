@@ -94,8 +94,10 @@ def test_daily_run_calls_the_free_extras_and_survives_their_failure(db_path, mon
     monkeypatch.setattr(score_experiment, "due", lambda: called.append(("score_model",)) or False)
     from nba_edge.leagues import linked_experiment
     monkeypatch.setattr(linked_experiment, "due", lambda: called.append(("linked",)) or False)
+    from nba_edge import points
+    monkeypatch.setattr(points, "due", lambda: called.append(("points",)) or False)
     J._free_data_extras()                                   # a failure is a warning, never an exception
-    assert [c[0] for c in called] == ["injuries", "pregame", "backfill", "score_model", "linked"]
+    assert [c[0] for c in called] == ["injuries", "pregame", "backfill", "score_model", "linked", "points"]
     monkeypatch.setenv("NBA_EDGE_FREE_EXTRAS", "off")
     called.clear()
     J._free_data_extras()
