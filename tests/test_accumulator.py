@@ -40,7 +40,7 @@ from nba_edge.leagues import health, store  # noqa: E402
 @pytest.fixture
 def mem_store(monkeypatch):
     box = {}
-    monkeypatch.setattr(storage, "read_json", lambda name: box.get(name))
+    monkeypatch.setattr(storage, "read_json", lambda name, token=None: box.get(name))
     monkeypatch.setattr(storage, "write_json", lambda name, obj, token=None: box.__setitem__(name, obj))
     monkeypatch.setenv("NBA_EDGE_STORAGE_WRITE_TOKEN", "w-token")
     return box
@@ -143,3 +143,36 @@ def test_legs_can_be_added_with_buttons_on_phone(monkeypatch):
     assert any(m.label == "Combined probability" and m.value == "57.6%" for m in at.metric)
     at.multiselect(key="acc_legs").unselect("k1").run()                # removing still works
     assert at.session_state["acc_legs"] == ["k3"] and not at.button(key="acc_add_k2").disabled
+
+
+def test_save_needs_only_the_write_token(db_path, monkeypatch):
+    """Saving reads and writes the saved accumulators with the write token, so an expired read token cannot stop a
+    save; a refused write token is named in the error."""
+    from tests.test_cloud import FakeGitHub, FakeResponse
+    gh = FakeGitHub()
+    gh.release = {"id": 99, "html_url": "x"}
+    bad = {"Bearer expired-read-token"}
+    for verb in ("get", "post", "patch", "delete"):
+        orig = getattr(gh, verb)
+
+        def guarded(url, *a, _orig=orig, headers=None, **k):
+            if headers and headers.get("Authorization") in bad:
+                return FakeResponse(401, {"message": "Bad credentials"})
+            return _orig(url, *a, headers=headers, **k)
+        setattr(gh, verb, guarded)
+    monkeypatch.setattr(storage, "requests", gh)
+    monkeypatch.setenv("NBA_EDGE_STORAGE_REPO", "owner/repo")
+    monkeypatch.setenv("NBA_EDGE_STORAGE_TOKEN", "expired-read-token")
+    monkeypatch.setenv("NBA_EDGE_STORAGE_WRITE_TOKEN", "write-token")
+    s1 = A.save_slip("First", pd.DataFrame([_leg("epl:1:o15", "o15", price=1.3)]))
+    s2 = A.save_slip("", pd.DataFrame([_leg("epl:2:btts", "btts")]))
+    saved = A.load_slips(token="write-token")
+    assert [s["id"] for s in saved] == [s1["id"], s2["id"]]           # the second save kept the first one
+    A.delete_slip(s1["id"])
+    assert [s["id"] for s in A.load_slips(token="write-token")] == [s2["id"]]
+    with pytest.raises(storage.StorageError, match="NBA_EDGE_STORAGE_TOKEN"):   # showing them still names the read token
+        A.load_slips()
+
+    bad.add("Bearer write-token")
+    with pytest.raises(storage.StorageError, match="NBA_EDGE_STORAGE_WRITE_TOKEN"):
+        A.save_slip("", pd.DataFrame([_leg("epl:3:o25", "o25")]))

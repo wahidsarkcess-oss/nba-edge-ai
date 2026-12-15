@@ -87,9 +87,18 @@ def _headers(**extra) -> dict:
             "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "nba-edge-ai-storage", **extra}
 
 
+def _token_name() -> str:
+    """The secret whose token the current call uses, so an error names the one to fix."""
+    return "NBA_EDGE_STORAGE_WRITE_TOKEN" if _TOKEN_OVERRIDE else "NBA_EDGE_STORAGE_TOKEN"
+
+
 def _check(r: requests.Response, what: str) -> requests.Response:
     if r.status_code >= 400:
-        raise StorageError(f"{what} failed: HTTP {r.status_code} {r.text[:300]}")
+        hint = ""
+        if r.status_code in (401, 403) and _TOKEN_OVERRIDE:
+            hint = (" - GitHub refused the app's write token (NBA_EDGE_STORAGE_WRITE_TOKEN): it may be expired or "
+                    "revoked, or lack 'Contents: Read and write' on this repository")
+        raise StorageError(f"{what} failed: HTTP {r.status_code} {r.text[:300]}{hint}")
     return r
 
 
@@ -112,13 +121,15 @@ def logs_dir() -> Path:
 def get_release(create: bool = False) -> dict | None:
     r = requests.get(f"{API}/repos/{_repo()}/releases/tags/{_tag()}", headers=_headers(), timeout=30)
     if r.status_code == 401:
-        raise StorageError("GitHub rejected the token (401): it is wrong, expired or revoked - check "
-                           "NBA_EDGE_STORAGE_TOKEN")
+        raise StorageError(f"GitHub rejected the token (401): it is wrong, expired or revoked - check "
+                           f"{_token_name()}")
     if r.status_code == 404:
         repo = requests.get(f"{API}/repos/{_repo()}", headers=_headers(), timeout=30)
         if repo.status_code == 404:  # GitHub hides private repositories the token may not read
-            raise StorageError(f"the token cannot see {_repo()}: give it access to this repository with "
-                               f"'Contents: Read-only' (fine-grained token), or check the repository name")
+            access = "Read and write" if _TOKEN_OVERRIDE else "Read-only"
+            raise StorageError(f"the token cannot see {_repo()} ({_token_name()}): give it access to this "
+                               f"repository with 'Contents: {access}' (fine-grained token), or check the "
+                               f"repository name")
         if not create:
             return None
         body = {"tag_name": _tag(), "name": "NBA EDGE AI data store (automated)", "prerelease": True,
@@ -451,17 +462,23 @@ def _status_impl() -> dict:
                        for a in _assets(release)}}
 
 
-def _read_json_impl(name: str):
-    release = get_release()
-    if release is None:
-        return None
-    asset = _find(_assets(release), name)
-    if asset is None:
-        return None
-    with tempfile.TemporaryDirectory() as td:
-        tmp = Path(td) / name
-        _download(asset, tmp)
-        return json.loads(tmp.read_text(encoding="utf-8"))
+def _read_json_impl(name: str, token: str | None = None):
+    if token:
+        _TOKEN_OVERRIDE.append(token)
+    try:
+        release = get_release()
+        if release is None:
+            return None
+        asset = _find(_assets(release), name)
+        if asset is None:
+            return None
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td) / name
+            _download(asset, tmp)
+            return json.loads(tmp.read_text(encoding="utf-8"))
+    finally:
+        if token:
+            _TOKEN_OVERRIDE.pop()
 
 
 def _write_json_impl(name: str, obj, token: str | None) -> None:
@@ -480,9 +497,10 @@ def _write_json_impl(name: str, obj, token: str | None) -> None:
             _TOKEN_OVERRIDE.pop()
 
 
-def read_json(name: str):
-    """A small JSON file kept as a release asset (None when it does not exist yet)."""
-    return _wrap(_read_json_impl, name)
+def read_json(name: str, token: str | None = None):
+    """A small JSON file kept as a release asset (None when it does not exist yet). ``token`` (e.g. the app's write
+    token, so a save depends on one token only) overrides the default token."""
+    return _wrap(_read_json_impl, name, token)
 
 
 def write_json(name: str, obj, token: str | None = None) -> None:

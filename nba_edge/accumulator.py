@@ -182,22 +182,26 @@ def history_check(goals_df: pd.DataFrame, legs: int, since=None) -> dict | None:
 SLIPS_ASSET = "accumulators.json"   # kept on the data-store release; written by the app, read by the pipeline
 
 
-def can_save() -> bool:
+def _write_token() -> str | None:
     import os
-    return bool(os.environ.get("NBA_EDGE_STORAGE_WRITE_TOKEN"))
+    return os.environ.get("NBA_EDGE_STORAGE_WRITE_TOKEN")
 
 
-def load_slips(include_deleted: bool = False) -> list[dict]:
+def can_save() -> bool:
+    return bool(_write_token())
+
+
+def load_slips(include_deleted: bool = False, token: str | None = None) -> list[dict]:
+    """Saved accumulators. Showing them uses the app's read token; a save or a removal passes the write token, so it
+    keeps working when only the read token is wrong or expired (the saved mixed slips work the same way)."""
     from nba_edge.cloud import storage
-    slips = storage.read_json(SLIPS_ASSET) or []
+    slips = storage.read_json(SLIPS_ASSET, token=token) or []
     return slips if include_deleted else [s for s in slips if not s.get("deleted")]
 
 
 def _write(slips: list[dict]) -> None:
-    import os
-
     from nba_edge.cloud import storage
-    storage.write_json(SLIPS_ASSET, slips, token=os.environ.get("NBA_EDGE_STORAGE_WRITE_TOKEN"))
+    storage.write_json(SLIPS_ASSET, slips, token=_write_token())
 
 
 def save_slip(name: str, legs: pd.DataFrame, now: datetime | None = None) -> dict:
@@ -211,14 +215,14 @@ def save_slip(name: str, legs: pd.DataFrame, now: datetime | None = None) -> dic
                       "match": r["match"], "t": pd.Timestamp(r["t"]).isoformat(), "market": r["market"],
                       "side": r["side"], "prob": float(r["prob"]),
                       "price": None if pd.isna(r["price"]) else float(r["price"])} for r in legs.to_dict("records")]}
-    slips = load_slips(include_deleted=True)
+    slips = load_slips(include_deleted=True, token=_write_token())
     slips.append(slip)
     _write(slips)
     return slip
 
 
 def delete_slip(slip_id: str) -> None:
-    slips = load_slips(include_deleted=True)
+    slips = load_slips(include_deleted=True, token=_write_token())
     for s in slips:
         if s["id"] == slip_id:
             s["deleted"] = True
