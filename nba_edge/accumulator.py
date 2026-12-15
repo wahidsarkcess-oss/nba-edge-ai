@@ -7,9 +7,11 @@ Pool of legs (upcoming only):
   DraftKings prices for home / draw / away;
 * NBA, NFL, NHL and college basketball - the model's pick with the price saved at prediction (~24-36 h ahead).
 
-Combining assumes the legs are independent (one leg per match is enforced): combined probability = product of the
-legs' probabilities; combined price = product of the legs' prices when every leg has one. Real accumulators also
-carry the bookmaker's margin on every leg, so a long one is rarely good value even when each leg is likely.
+Legs from different matches are treated as independent: combined probability = product of the legs' probabilities;
+combined price = product of the legs' prices when every leg has one. Full-time football legs from the same match are
+linked through the score model (``nba_edge.linked_legs``); a slip with linked legs has no combined price, because
+bookmakers price same-match combinations themselves. Real accumulators also carry the bookmaker's margin on every
+leg, so a long one is rarely good value even when each leg is likely.
 """
 
 from __future__ import annotations
@@ -142,17 +144,45 @@ def label(r: dict) -> str:
     return f"{when} · {r['match']} · {r['market']} ({r['prob']:.0%}){price}"
 
 
-def combine(legs: pd.DataFrame) -> dict:
-    """Combined probability, fair price, combined bookmaker price (if every leg is priced) and EV."""
+def combine(legs: pd.DataFrame, grid_fn=None, db_path: Path | None = None) -> dict:
+    """Combined probability, fair price, combined bookmaker price (if every leg is priced and no two legs share a
+    match) and EV. Same-match legs are linked through the score model; ``grid_fn(match_key)`` gives the score grid
+    (default: fitted from the database)."""
     if legs.empty:
         return {"legs": 0}
-    if legs["match_key"].duplicated().any():
-        raise ValueError("only one leg per match - legs from the same match are not independent")
-    prob = float(np.prod(legs["prob"]))
-    priced = legs["price"].notna().all()
+    linked = []
+    probs = []
+    for mk, grp in legs.groupby("match_key", sort=False):
+        if len(grp) == 1:
+            probs.append(float(grp["prob"].iloc[0]))
+            continue
+        probs.append(_linked_group(mk, grp, grid_fn, db_path, linked))
+    prob = float(np.prod(probs))
+    priced = legs["price"].notna().all() and not linked
     price = float(np.prod(legs["price"])) if priced else None
     return {"legs": len(legs), "prob": prob, "fair_price": 1 / prob if prob > 0 else None, "price": price,
-            "ev": prob * price - 1 if price else None, "priced_legs": int(legs["price"].notna().sum())}
+            "ev": prob * price - 1 if price else None, "priced_legs": int(legs["price"].notna().sum()),
+            "linked": linked}
+
+
+def _linked_group(mk, grp: pd.DataFrame, grid_fn, db_path, linked: list) -> float:
+    from nba_edge import linked_legs as L
+    sports = grp["sport"] if "sport" in grp else pd.Series([None] * len(grp))
+    sides = grp["side"] if "side" in grp else pd.Series([None] * len(grp))
+    if not all(L.can_link(a, b) for a, b in zip(sports, sides)):
+        raise ValueError("only one leg per match, except full-time football markets, which are linked through "
+                         "the score model")
+    if sides.duplicated().any():
+        raise ValueError("the same selection is in the slip twice")
+    grid = (grid_fn or L.GridSource(db_path))(mk)
+    if grid is None:
+        raise ValueError("the score model has no rating for this match yet, so its legs cannot be linked: "
+                         f"{grp['match'].iloc[0] if 'match' in grp else mk}")
+    p = L.linked_prob(grp["prob"], list(sides), grid)
+    apart = float(np.prod(grp["prob"]))
+    linked.append({"match_key": mk, "match": grp["match"].iloc[0] if "match" in grp else mk, "legs": len(grp),
+                   "independent": apart, "linked": p})
+    return p
 
 
 def history_check(goals_df: pd.DataFrame, legs: int, since=None) -> dict | None:
@@ -204,13 +234,14 @@ def _write(slips: list[dict]) -> None:
     storage.write_json(SLIPS_ASSET, slips, token=_write_token())
 
 
-def save_slip(name: str, legs: pd.DataFrame, now: datetime | None = None) -> dict:
+def save_slip(name: str, legs: pd.DataFrame, now: datetime | None = None, grid_fn=None) -> dict:
     """Store an accumulator (legs as they were when saved: probability and price)."""
     import uuid
-    c = combine(legs)
+    c = combine(legs, grid_fn)
     now = now or datetime.now(UTC)
     slip = {"id": uuid.uuid4().hex[:12], "name": (name or "").strip() or f"{c['legs']}-leg accumulator",
             "created_at": now.isoformat(timespec="seconds"), "prob": c["prob"], "price": c["price"],
+            "linked_matches": len(c["linked"]),
             "legs": [{"key": r["key"], "match_key": r["match_key"], "sport": r["sport"], "competition": r["competition"],
                       "match": r["match"], "t": pd.Timestamp(r["t"]).isoformat(), "market": r["market"],
                       "side": r["side"], "prob": float(r["prob"]),

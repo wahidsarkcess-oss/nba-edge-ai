@@ -204,6 +204,13 @@ def _free_data_extras() -> None:
             print("score model experiments:", {k: (v[0], v[1]["verdict"]) for k, v in res.items()}, flush=True)
     except Exception as exc:  # noqa: BLE001 - research never breaks the pipeline
         _annotate("warning", f"score model experiment: {type(exc).__name__}: {exc}")
+    try:   # research log: linked same-match legs vs multiplying them, every four weeks
+        from nba_edge.leagues import linked_experiment
+        if linked_experiment.due():
+            res = linked_experiment.run(progress=lambda m: None)
+            print("linked-leg experiments:", {k: (v[0], v[1]["verdict"]) for k, v in res.items()}, flush=True)
+    except Exception as exc:  # noqa: BLE001 - research never breaks the pipeline
+        _annotate("warning", f"linked-leg experiment: {type(exc).__name__}: {exc}")
 
 
 def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> None:

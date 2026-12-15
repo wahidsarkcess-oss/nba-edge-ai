@@ -9,7 +9,8 @@ from nba_edge import accumulator as A
 
 st.caption("Combine legs from the next 1-5 days - soccer goals markets, soccer result / double chance, and NBA, NFL, "
            "NHL and college basketball picks - see the combined probability and price, save the accumulator and "
-           "follow its result. **Informational only - not betting advice.**")
+           "follow its result. Full-time soccer legs from the same match can be combined: the score model works out "
+           "how they move together. **Informational only - not betting advice.**")
 
 
 @st.cache_data(ttl=600, show_spinner="Collecting selections...")
@@ -21,6 +22,12 @@ def _pool(days: int) -> pd.DataFrame:
 def _goals():
     from nba_edge.leagues.goals import screen
     return screen()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _grid(match_key: str):
+    from nba_edge.linked_legs import GridSource
+    return GridSource()(match_key)
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -47,8 +54,11 @@ def _more() -> None:
 
 def add_list(v: pd.DataFrame, allp: pd.DataFrame) -> None:
     """Tap-to-add list (works on phones, where the dropdown is hard to use): one Add button per selection."""
+    from nba_edge.linked_legs import can_link
     picked = st.session_state["acc_legs"]
-    used = set(allp.loc[picked, "match_key"]) if picked else set()
+    rows = allp.loc[picked].to_dict("records") if picked else []
+    used = {r["match_key"] for r in rows}
+    unlinkable = {r["match_key"] for r in rows if not can_link(r.get("sport"), r.get("side"))}
     show = st.session_state.get("acc_show", PAGE)
     with st.expander(f"Add legs ({len(picked)}/{MAX_LEGS} picked)", expanded=True, icon=":material/add_circle:"):
         for r in v.head(show).to_dict(orient="records"):
@@ -57,9 +67,11 @@ def add_list(v: pd.DataFrame, allp: pd.DataFrame) -> None:
                 if r["key"] in picked:
                     st.button("Added", key=f"acc_add_{r['key']}", icon=":material/check:", disabled=True)
                 else:
+                    same = r["match_key"] in used and (r["match_key"] in unlinkable
+                                                       or not can_link(r.get("sport"), r.get("side")))
                     st.button("Add", key=f"acc_add_{r['key']}", icon=":material/add:", on_click=_add_leg,
-                              args=(r["key"],), disabled=r["match_key"] in used or len(picked) >= MAX_LEGS,
-                              help="One leg per match" if r["match_key"] in used else None)
+                              args=(r["key"],), disabled=same or len(picked) >= MAX_LEGS,
+                              help="One leg per match for this market" if same else None)
         if len(v) > show:
             st.button(f"Show more ({len(v) - show:,} left)", key="acc_more", on_click=_more,
                       icon=":material/expand_more:")
@@ -96,7 +108,7 @@ def build() -> None:
     st.session_state["acc_legs"] = [k for k in st.session_state.get("acc_legs", []) if k in allp.index]
     add_list(v, allp)
     picked = st.session_state["acc_legs"]
-    chosen = st.multiselect("Your legs (one per match)", list(dict.fromkeys([*picked, *v["key"]])),
+    chosen = st.multiselect("Your legs", list(dict.fromkeys([*picked, *v["key"]])),
                             max_selections=MAX_LEGS, key="acc_legs",
                             format_func=lambda k: A.label(allp.loc[k].to_dict()) if k in allp.index else k,
                             placeholder="Tap Add above, or search here")
@@ -104,20 +116,28 @@ def build() -> None:
     if legs.empty:
         st.info("Add legs above to see the combined probability.", icon=":material/playlist_add:")
         return
-    dups = legs[legs["match_key"].duplicated(keep=False)]
-    if len(dups):
-        st.error("Only one leg per match: legs from the same match are not independent (e.g. Over 2.5 and both "
-                 f"teams to score). Remove one of: {', '.join(dups['match'].unique())}.", icon=":material/error:")
+    try:
+        c = A.combine(legs, _grid)
+    except ValueError as exc:
+        st.error(f"These legs can't be combined: {exc}. Remove one of the legs from that match.",
+                 icon=":material/error:")
         return
-
-    c = A.combine(legs)
+    if c["prob"] <= 0:
+        st.error("These legs can't all win together (two legs from the same match rule each other out).",
+                 icon=":material/error:")
+        return
     with st.container(horizontal=True):
         st.metric("Legs", c["legs"], border=True)
         st.metric("Combined probability", f"{c['prob']:.1%}", border=True,
-                  help="Product of the legs' probabilities (assumes they are independent).")
+                  help="Product of the legs' probabilities across different matches. Legs from the same match are "
+                       "combined with the score model, which knows how they move together.")
         st.metric("Fair price", f"{c['fair_price']:.2f}", border=True,
                   help="The price at which this combination would break even if the probabilities were exact.")
-        if c["price"]:
+        if c["linked"]:
+            st.metric("Combined bookmaker price", "-", border=True,
+                      help="Bookmakers price legs from the same match themselves (bet builder), so multiplying "
+                           "their prices would be wrong. Compare the fair price with the bet builder's price.")
+        elif c["price"]:
             st.metric("Combined bookmaker price", f"{c['price']:.2f}", f"EV {c['ev']:+.0%}", delta_color="off",
                       border=True, help="Product of the legs' saved prices. EV = probability x price - 1.")
         else:
@@ -130,6 +150,11 @@ def build() -> None:
         hide_index=True, width="stretch", column_config={
             "Probability": st.column_config.NumberColumn(format="percent"),
             "Price": st.column_config.NumberColumn(format="%.2f")})
+    if c["linked"]:
+        st.caption("**Legs from the same match:** " + "; ".join(
+            f"{g['match']} ({g['legs']} legs) {g['linked']:.0%} together, against {g['independent']:.0%} if they "
+            "were unrelated" for g in c["linked"]) + ". The score model's link between legs is recorded in the "
+            "research log.")
     h = A.history_check(_goals(), c["legs"], since=(datetime.now(UTC) - timedelta(days=120)).date())
     if h:
         st.caption(f"**History check:** over the last 120 days, a {c['legs']}-leg accumulator of each day's strongest "
@@ -143,7 +168,7 @@ def build() -> None:
         if st.button("Save accumulator", icon=":material/save:", type="primary", disabled=not A.can_save(),
                      help=None if A.can_save() else "Saving needs the NBA_EDGE_STORAGE_WRITE_TOKEN secret."):
             try:
-                A.save_slip(name, legs)
+                A.save_slip(name, legs, grid_fn=_grid)
             except Exception as exc:  # noqa: BLE001 - show the reason, keep the page usable
                 st.error(f"Could not save: {exc}", icon=":material/error:")
             else:
