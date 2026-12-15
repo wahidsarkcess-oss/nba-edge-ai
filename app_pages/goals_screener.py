@@ -187,6 +187,9 @@ with tab_market:
         clv = vr.dropna(subset=["clv_pct"]) if len(vr) else vr
         st.metric("Beat the closing price", f"{(clv['clv_pct'] > 0).mean():.0%}" if len(clv) else "-", border=True,
                   help="Share of tracked prices better than the last pregame price at the same line.")
+    if len(graded):
+        from nba_edge import record_ranges as R
+        st.caption(R.roi_line(graded["profit"]) + " Each range would hold the true long-run figure 19 times in 20.")
 
 with tab_record:
     days = st.segmented_control("Period", [30, 90, 365], default=90, format_func=lambda d: f"Last {d} days",

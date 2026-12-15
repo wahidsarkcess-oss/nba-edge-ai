@@ -127,11 +127,13 @@ def summary(ledger: pd.DataFrame, by: tuple[str, ...] = ("source", "market")) ->
     return pd.DataFrame(rows)
 
 
-def verdict(sharp_summary: pd.DataFrame, min_picks: int = MIN_PICKS) -> dict:
-    """One plain verdict for the whole app from the CLV rule: 'no data', 'too early', 'passing' or 'failing'."""
+def verdict(sharp_summary: pd.DataFrame, min_picks: int = MIN_PICKS, clv_values=None) -> dict:
+    """One plain verdict for the whole app from the CLV rule: 'no data', 'too early', 'passing' or 'failing'.
+    With ``clv_values`` (each pick's CLV against Pinnacle) the text also gives the 95 % range of the average."""
     if sharp_summary is None or sharp_summary.empty or int(sharp_summary["compared"].sum()) == 0:
         return {"state": "no data", "compared": 0, "needed": min_picks, "mean": None,
-                "text": "No Pinnacle closing lines yet, so the app can't tell a real edge from luck."}
+                "text": "No Pinnacle closing lines yet, so the app can't tell a real edge from luck.",
+                "clv_low": None, "clv_high": None}
     n = int(sharp_summary["compared"].sum())
     w = sharp_summary["compared"].astype(float)
     mean = float((sharp_summary["sharp_clv_mean"].fillna(0).astype(float) * w).sum() / w.sum())
@@ -146,7 +148,16 @@ def verdict(sharp_summary: pd.DataFrame, min_picks: int = MIN_PICKS) -> dict:
         state = "failing"
         text = (f"Across {n} picks the prices taken were worse than Pinnacle's close on average ({mean:+.1%}). "
                 "No edge so far.")
-    return {"state": state, "compared": n, "needed": min_picks, "mean": mean, "text": text}
+    rng = None
+    if clv_values is not None:
+        from nba_edge import record_ranges as R
+        rng = R.mean_range(pd.to_numeric(pd.Series(clv_values), errors="coerce").dropna())
+        if rng:
+            sure = ("above zero, so luck alone is unlikely" if rng[0] > 0 else "below zero" if rng[1] < 0
+                    else "on both sides of zero, so luck can't be ruled out yet")
+            text += f" The 95% range of the average is {rng[0]:+.1%} to {rng[1]:+.1%}, {sure}."
+    return {"state": state, "compared": n, "needed": min_picks, "mean": mean, "text": text,
+            "clv_low": rng[0] if rng else None, "clv_high": rng[1] if rng else None}
 
 
 def fmt_pct(x) -> str:

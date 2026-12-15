@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from nba_edge import record_ranges as R
 from nba_edge.db import read_sql
 from nba_edge.teams import full_name
 
@@ -120,11 +121,14 @@ def record_table(rows: pd.DataFrame) -> pd.DataFrame:
         sc = g["sharp_clv"] if "sharp_clv" in g.columns else pd.Series(dtype=float)
         sc = pd.to_numeric(sc, errors="coerce").dropna()
         clv = pd.to_numeric(g["clv"], errors="coerce").dropna()
+        roi = R.roi_range(g["units"], g["staked"])
         out.append({"Market": market.title(), "Bets": len(g),
                     "Won": int((g["result"] == "win").sum()), "Lost": int((g["result"] == "loss").sum()),
                     "Units": round(float(g["units"].sum()), 2),
                     "ROI": float(g["units"].sum() / g["staked"].sum()) if g["staked"].sum() else None,
+                    "ROI range (95%)": R.fmt(roi), "Verdict": R.verdict(roi, len(g)),
                     "CLV vs soft books": float(clv.mean()) if len(clv) else None,
                     "CLV vs Pinnacle": float(sc.mean()) if len(sc) else None,
+                    "CLV vs Pinnacle range": R.fmt(R.mean_range(sc)),
                     "Compared with Pinnacle": int(len(sc))})
     return pd.DataFrame(out)

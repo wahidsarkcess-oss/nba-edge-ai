@@ -25,7 +25,9 @@ def _record():
     if lg.empty:
         return lg, pd.DataFrame(), sharp.verdict(pd.DataFrame())
     rows = et.staked_rows(sharp.attach(annotate_ledger(lg)))
-    return rows, et.record_table(rows), sharp.verdict(sharp.summary(rows, ("market",)))
+    settled = rows[rows["status"] == "settled"] if len(rows) and "sharp_clv" in rows.columns else None
+    return rows, et.record_table(rows), sharp.verdict(sharp.summary(rows, ("market",)),
+                                                      clv_values=None if settled is None else settled["sharp_clv"])
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -168,6 +170,9 @@ else:
                                                          help="Against Pinnacle's closing no-vig price: the fair test.")})
     st.caption(f"Flat 1 unit per bet at the price available when the pick was made. The edge test: CLV against "
                f"Pinnacle of zero or better over {sharp.MIN_PICKS} bets. Profit alone needs thousands of bets.")
+    st.caption("**Ranges:** each range would hold the true long-run figure 19 times in 20. 'Likely profitable' "
+               "needs the whole return range above zero; while the range crosses zero, the record so far could "
+               "be luck either way.")
 
 st.caption("Everything else (models, markets, research) is still in the sidebar. Informational only, not betting "
            "advice.")

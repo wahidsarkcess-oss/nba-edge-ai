@@ -326,8 +326,21 @@ def summarize(ledger: pd.DataFrame, by: tuple[str, ...] = ("source", "tier", "ma
                     "clv_mean": float(g["clv"].mean()) if g["clv"].notna().any() else None,
                     "clv_n": int(g["clv"].notna().sum()),
                     "beat_close_pct": float((g["clv"].dropna() > 0).mean()) if g["clv"].notna().any() else None,
-                    "max_drawdown": max_drawdown(g["units"])})
+                    "max_drawdown": max_drawdown(g["units"]),
+                    **_ranges(g, int(w), int(w + l))})
     return pd.DataFrame(out)
+
+
+def _ranges(g: pd.DataFrame, wins: int, decided: int) -> dict:
+    """95 % ranges for win %, ROI and CLV, and the plain verdict on ROI (``nba_edge.record_ranges``)."""
+    from nba_edge import record_ranges as R
+    win = R.wilson(wins, decided) if decided >= R.MIN_BETS else None
+    roi = R.roi_range(g["units"], g["staked"])
+    clv = R.mean_range(g["clv"].dropna())
+    return {"win_pct_low": win[0] if win else None, "win_pct_high": win[1] if win else None,
+            "roi_low": roi[0] if roi else None, "roi_high": roi[1] if roi else None,
+            "clv_low": clv[0] if clv else None, "clv_high": clv[1] if clv else None,
+            "roi_verdict": R.verdict(roi, len(g)), "bets_to_tell": R.bets_to_tell(g["units"], g["staked"])}
 
 
 def by_period(ledger: pd.DataFrame, period: str, by: tuple[str, ...] = ("source", "tier", "market")) -> pd.DataFrame:

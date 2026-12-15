@@ -4,7 +4,13 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from nba_edge.active_models import active_champions, annotate_ledger, champion_banner, conflicting_totals
+from nba_edge import record_ranges as R
+from nba_edge.active_models import (
+    active_champions,
+    annotate_ledger,
+    champion_banner,
+    conflicting_totals,
+)
 from nba_edge.performance import build_ledger, by_period, summarize
 
 
@@ -48,14 +54,19 @@ with st.container(horizontal=True):
         st.metric("Settled selections", f"{int(r['selections']):,}", border=True)
         st.metric("Record (W-L-P)", f"{int(r['wins'])}-{int(r['losses'])}-{int(r['pushes'])}", border=True)
         st.metric("Win %", f"{r['win_pct']:.1%}" if r["win_pct"] is not None else "-", border=True,
-                  help=f"Break-even at the prices taken: {r['break_even_pct']:.1%}")
+                  help=f"Break-even at the prices taken: {r['break_even_pct']:.1%}. 95% range: "
+                       f"{R.fmt((r['win_pct_low'], r['win_pct_high']), signed=False) if pd.notna(r['win_pct_low']) else '-'}.")
         st.metric("Units", f"{r['units']:+.2f}", border=True)
-        st.metric("ROI", f"{r['roi']:+.1%}", border=True)
+        st.metric("ROI", f"{r['roi']:+.1%}", border=True,
+                  help=f"95% range: {R.fmt((r['roi_low'], r['roi_high'])) if pd.notna(r['roi_low']) else '-'}.")
         st.metric("Mean CLV", f"{r['clv_mean']:+.1%}" if r["clv_mean"] is not None else "n/a", border=True,
                   help=f"{r['clv_n']} selections with a comparable closing price at the same bookmaker.")
         st.metric("Max drawdown", f"{r['max_drawdown']:.1f} u", border=True)
     else:
         st.metric("Settled selections", "0", border=True)
+if len(s_all):
+    st.caption(R.roi_line(settled["units"], settled["staked"]) + " Each range would hold the true long-run figure "
+               "19 times in 20.")
 
 if len(s_all) and s_all.iloc[0]["win_pct"] is not None and s_all.iloc[0]["roi"] < 0 \
         and s_all.iloc[0]["win_pct"] > 0.5:
@@ -74,14 +85,17 @@ t = by_period(sub, period, ("market", "model"))
 if t.empty:
     st.info("No settled, priced selections for this filter yet.")
 else:
+    t = t.assign(roi_range=[R.fmt((lo, hi)) if pd.notna(lo) else "-" for lo, hi in zip(t["roi_low"], t["roi_high"])])
     show = t[[c for c in ("period", "market", "model", "selections", "wins", "losses", "pushes", "win_pct", "break_even_pct",
-                          "avg_stated_prob", "avg_odds", "units", "roi", "clv_mean", "clv_n", "beat_close_pct",
-                          "max_drawdown") if c in t.columns]]
+                          "avg_stated_prob", "avg_odds", "units", "roi", "roi_range", "roi_verdict", "clv_mean", "clv_n",
+                          "beat_close_pct", "max_drawdown") if c in t.columns]]
     st.dataframe(show, hide_index=True, width="stretch", column_config={
         "win_pct": st.column_config.NumberColumn("Win %", format="percent"),
         "break_even_pct": st.column_config.NumberColumn("Break-even", format="percent"),
         "avg_stated_prob": st.column_config.NumberColumn("Avg stated prob", format="percent"),
         "roi": st.column_config.NumberColumn("ROI", format="percent"),
+        "roi_range": st.column_config.TextColumn("ROI range (95%)"),
+        "roi_verdict": st.column_config.TextColumn("Verdict"),
         "clv_mean": st.column_config.NumberColumn("Mean CLV", format="percent"),
         "beat_close_pct": st.column_config.NumberColumn("Beat close", format="percent"),
         "units": st.column_config.NumberColumn("Units", format="%+.2f"),
