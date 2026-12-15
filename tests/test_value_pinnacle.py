@@ -10,7 +10,7 @@ import pytest
 
 from nba_edge.db import get_connection, read_sql
 from nba_edge.markets import oddspapi, value
-from tests.test_oddspapi_sharp import MARKETS, FakeSession, _Resp, _fixture_row, KEY
+from tests.test_oddspapi_sharp import KEY, MARKETS, FakeSession, _fixture_row, _Resp
 
 NOW = datetime(2026, 12, 15, 15, tzinfo=UTC)
 UPCOMING = {"fixtureId": "id2200", "tournamentId": 132, "statusId": 0, "startTime": "2026-12-16T00:00:00.000Z",
@@ -127,7 +127,7 @@ def test_todays_value_adds_the_model_and_blend_and_alerts_once(db_path, monkeypa
     assert top["is_value"] and top["pick"] == "Boston Celtics to win" and top["model_agrees"]
     assert top["sharp_prob"] < top["blended_prob"] < top["model_prob"]
     sent = []
-    send = lambda title, msg, **kw: sent.append((title, msg)) or True          # noqa: E731
+    send = lambda title, msg, **kw: sent.append((title, msg)) or True
     first = value.send_alerts(date(2026, 12, 15), db_path, send=send)
     second = value.send_alerts(date(2026, 12, 15), db_path, send=send)
     assert first["sent"] == 1 and second["sent"] == 0 and len(sent) == 1

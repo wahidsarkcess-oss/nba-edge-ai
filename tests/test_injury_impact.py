@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime
 import numpy as np
 import pandas as pd
 
-from nba_edge.db import get_connection, read_sql
+from nba_edge.db import get_connection
 from nba_edge.players import injury_impact as ii
 
 

@@ -32,10 +32,9 @@ def _record():
 def _day(day):
     bets = et.todays_bets(day)
     try:
-        bets = value.pinnacle_for(bets)
+        return value.pinnacle_for(bets), et.todays_leans(day)
     except Exception:  # noqa: BLE001 - no Pinnacle prices yet: the model's numbers alone
-        pass
-    return bets, et.todays_leans(day)
+        return bets, et.todays_leans(day)
 
 
 @st.cache_data(ttl=300, show_spinner=False)

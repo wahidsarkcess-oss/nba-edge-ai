@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 import os
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +25,6 @@ import pandas as pd
 
 from nba_edge.db import get_connection, read_sql
 from nba_edge.markets.sharp import no_vig
-from nba_edge.teams import full_name
 
 DEFAULT_WEIGHT = 0.25          # model weight before there is evidence
 MIN_FIT_ROWS = 150             # settled selections with a Pinnacle close needed to fit the weight
@@ -258,7 +257,7 @@ def send_alerts(day: date, db_path: Path | None = None, send=None, now: datetime
     ok = send(f"{len(new)} NBA value bet{'s' if len(new) > 1 else ''} vs Pinnacle", alert_message(new),
               priority="high", tags="moneybag", page="edge_today")
     if ok:
-        stamp = (now or datetime.now()).isoformat(timespec="seconds")
+        stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
         with get_connection(db_path) as conn:
             conn.executemany("INSERT OR REPLACE INTO notification_log(key, sent_at_utc) VALUES (?, ?)",
                              [(alert_key(r), stamp) for r in new])
