@@ -25,6 +25,13 @@ def _no_other_leagues(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_free_extras(monkeypatch):
+    """The daily run's injury-report and Pinnacle downloads reach the internet; tests call those modules directly."""
+    monkeypatch.setenv("NBA_EDGE_FREE_EXTRAS", "off")
+    monkeypatch.delenv("NBA_EDGE_ODDSPAPI_KEY", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_quiet_hours(monkeypatch):
     """Quiet hours depend on the wall clock; tests opt in explicitly (NBA_EDGE_QUIET_HOURS) so they never flake."""
     monkeypatch.setenv("NBA_EDGE_QUIET_HOURS", "off")

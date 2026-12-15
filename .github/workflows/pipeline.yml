@@ -58,6 +58,7 @@ jobs:
       NBA_EDGE_NTFY_PREGAME_PP: ${{ vars.NBA_EDGE_NTFY_PREGAME_PP || secrets.NBA_EDGE_NTFY_PREGAME_PP }}  # optional: pregame update threshold (default 3, 0 = off)
       NBA_EDGE_NTFY_SPREAD_TOTAL: ${{ vars.NBA_EDGE_NTFY_SPREAD_TOTAL || secrets.NBA_EDGE_NTFY_SPREAD_TOTAL }}  # optional: track (default) | value | off
       NBA_EDGE_LEAGUES: ${{ vars.NBA_EDGE_LEAGUES || 'all' }}  # other leagues: 'all', a comma list, or 'none' to turn off
+      NBA_EDGE_ODDSPAPI_KEY: ${{ secrets.NBA_EDGE_ODDSPAPI_KEY }}  # optional: free OddsPapi key -> Pinnacle closing lines
       PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4

@@ -10,9 +10,9 @@ import streamlit as st
 
 # bottom tab bar on phones: (page file, label, icon)
 MOBILE_TABS = (
+    ("app_pages/edge_today.py", "Edge", ":material/bolt:"),
     ("app_pages/dashboard.py", "Home", ":material/space_dashboard:"),
     ("app_pages/daily_games.py", "Games", ":material/event:"),
-    ("app_pages/prediction_tracker.py", "Tracker", ":material/receipt_long:"),
     ("app_pages/roi_clv.py", "ROI", ":material/savings:"),
     ("app_pages/market_evidence.py", "Markets", ":material/verified:"),
 )

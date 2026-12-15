@@ -76,6 +76,9 @@ PERSONAL_NAV = {
         P("app_pages/goals_screener.py", "Goals Screener", ":material/sports_soccer:",
           "Soccer goals markets (Over 1.5 / 2.5, Under 3.5, BTTS, first-half Over 0.5) for every fixture in "
           "28 competitions: screening indicators, estimates and track record."),
+        P("app_pages/edge_today.py", "Today's Edge", ":material/bolt:",
+          "The one page for game day: is there an edge yet, today's bets (often none), the lowest price worth "
+          "taking, a check for your bookmaker's price and the record against Pinnacle's closing line."),
         P("app_pages/today.py", "Today (all sports)", ":material/today:",
           "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
           "the soccer goals Top 10."),

@@ -646,6 +646,52 @@ CREATE TABLE IF NOT EXISTS notification_log (
     sent_at_utc TEXT NOT NULL
 );
 
+-- sharp closing lines (Pinnacle via OddsPapi's free historical endpoint): the benchmark for closing-line value.
+-- first_odds / second_odds follow the ledger's side order: home/away (moneyline, spread), over/under (total).
+-- line: HOME spread line or total line; NULL for moneyline (line_key '' then). One row per line Pinnacle offered.
+CREATE TABLE IF NOT EXISTS sharp_closes (
+    game_id             TEXT NOT NULL,
+    source              TEXT NOT NULL,              -- oddspapi
+    bookmaker           TEXT NOT NULL,              -- pinnacle / pinnacle+30
+    market              TEXT NOT NULL CHECK (market IN ('moneyline','spread','total')),
+    line                REAL,
+    line_key            TEXT NOT NULL,
+    first_odds          REAL NOT NULL,
+    second_odds         REAL NOT NULL,
+    closing_at_utc      TEXT,                       -- time of the last pre-game price used
+    cutoff_utc          TEXT NOT NULL,              -- game start used as the cut-off
+    external_fixture_id TEXT,
+    fetched_at_utc      TEXT NOT NULL,
+    PRIMARY KEY (game_id, source, bookmaker, market, line_key)
+);
+CREATE TABLE IF NOT EXISTS sharp_fetch_log (
+    external_fixture_id TEXT PRIMARY KEY,
+    game_id             TEXT,
+    status              TEXT NOT NULL,              -- ok | no_prices | unmatched | error
+    detail              TEXT,
+    fetched_at_utc      TEXT NOT NULL
+);
+
+-- the NBA's official injury report (PDFs published through the day): what was known BEFORE each game
+CREATE TABLE IF NOT EXISTS injury_report_files (
+    report_ts_et   TEXT PRIMARY KEY,                -- 'YYYY-MM-DD HH:MM' US Eastern, as published
+    url            TEXT NOT NULL,
+    entries        INTEGER NOT NULL,
+    fetched_at_utc TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS injury_report_entries (
+    report_ts_et TEXT NOT NULL,
+    game_date    TEXT NOT NULL,                     -- YYYY-MM-DD (US Eastern)
+    game_time_et TEXT,
+    matchup      TEXT,                              -- AWAY@HOME tricodes
+    team         TEXT NOT NULL,                     -- tricode
+    player_name  TEXT NOT NULL,                     -- 'Last, First'; '' for a team that had not submitted
+    status       TEXT NOT NULL CHECK (status IN ('out','doubtful','questionable','probable','available','not_submitted')),
+    reason       TEXT,
+    PRIMARY KEY (report_ts_et, game_date, team, player_name)
+);
+CREATE INDEX IF NOT EXISTS ix_injury_entries_game ON injury_report_entries(game_date, team);
+
 CREATE TABLE IF NOT EXISTS team_game_features (
     game_id     TEXT    NOT NULL,
     team_id     INTEGER NOT NULL,

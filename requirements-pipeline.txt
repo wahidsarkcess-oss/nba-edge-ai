@@ -7,3 +7,4 @@ scikit-learn==1.9.1
 xgboost==3.4.1
 scipy==1.18.1
 joblib==1.6.0
+pypdf==6.17.0      # official NBA injury report PDFs

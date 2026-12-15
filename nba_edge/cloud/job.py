@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import os
 import sys
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from nba_edge.cloud import notify, storage
@@ -124,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if argv[0] in ("auto", "cycle", "run"):
         _leagues_cycle()
+    if "run" in jobs:                 # once a day, with the daily run
+        _free_data_extras()
 
     try:
         print("push:", storage.push(("db", "logs")), flush=True)
@@ -157,6 +159,26 @@ def _leagues_cycle() -> None:
             health.mark_sent(msg[2])
     except Exception as exc:  # noqa: BLE001 - monitoring never breaks the pipeline
         _annotate("warning", f"league health check: {type(exc).__name__}: {exc}")
+
+
+def _free_data_extras() -> None:
+    """Free data that sharpens the evidence; a failure is a warning and never fails the NBA pipeline.
+    * official NBA injury report as it stood before yesterday's games (US Eastern);
+    * Pinnacle closing lines from OddsPapi's free plan, only when NBA_EDGE_ODDSPAPI_KEY is set.
+    NBA_EDGE_FREE_EXTRAS=off turns both off (the tests do, so they never touch the network)."""
+    if os.environ.get("NBA_EDGE_FREE_EXTRAS", "on").strip().lower() in ("off", "0", "false", "no"):
+        return
+    try:
+        from nba_edge.players import injury_reports
+        day = datetime.now(UTC).astimezone(ET).date() - timedelta(days=1)
+        print("injury reports:", injury_reports.collect_day(day), flush=True)
+    except Exception as exc:  # noqa: BLE001 - optional data, isolated from the NBA pipeline
+        _annotate("warning", f"injury reports: {type(exc).__name__}: {exc}")
+    try:
+        from nba_edge.markets import oddspapi
+        print("pinnacle closes:", oddspapi.refresh(days=3), flush=True)
+    except Exception as exc:  # noqa: BLE001
+        _annotate("warning", f"pinnacle closes: {type(exc).__name__}: {exc}")
 
 
 def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> None:
