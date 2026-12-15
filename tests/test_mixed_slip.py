@@ -401,3 +401,58 @@ def test_settled_messages_change_nothing(db_path):
     M.settled_messages([rec], db_path)
     assert M.dumps_records([rec]) == before
     assert len(M.settled_messages([rec], db_path)) == 1                # not marked as sent by reading
+
+
+# ---------------------------------------------------------------- SportyBet's own wording and the booking-code link
+def test_legs_carry_sportybet_wording_with_the_home_team_first():
+    slip, _ = M.build([NBA["key"], EPL["key"], GHA["key"], LIGA["key"]], _pool(NBA, EPL, GHA, LIGA))
+    got = {r["key"]: (r["sb_match"], r["sb_where"], r["sb_market"], r["sb_pick"])
+           for r in slip.to_dict(orient="records")}
+    assert got[NBA["key"]] == ("Boston Celtics vs New York Knicks", "Basketball > USA NBA", "Winner (incl. overtime)",
+                               "Home (Boston Celtics)")
+    assert got[EPL["key"]] == ("Arsenal vs Everton", "Football > Premier League", "Over/Under", "Over 1.5")
+    assert got[GHA["key"]] == ("Hearts of Oak vs Asante Kotoko", "Football > Ghana Premier League", "Double Chance",
+                               "Draw or Away")
+    assert got[LIGA["key"]][2:] == ("1X2", "Home (Barcelona)")
+
+
+@pytest.mark.parametrize(("side", "market", "pick"), [
+    ("draw", "1X2", "Draw"), ("away", "1X2", "Away (Everton)"), ("dc12", "Double Chance", "Home or Away"),
+    ("dc1x", "Double Chance", "Home or Draw"), ("o25", "Over/Under", "Over 2.5"), ("u35", "Over/Under", "Under 3.5"),
+    ("btts", "GG/NG", "Yes"), ("h1o05", "1st Half - Over/Under", "Over 0.5")])
+def test_every_football_market_has_sportybet_wording(side, market, pick):
+    assert M.sportybet_wording("Soccer", side, "Arsenal vs Everton", "Premier League")[1:] == (market, pick)
+    assert set(M.SB_SOCCER) == set(M.SOCCER_MARKETS) and set(M.SB_NBA) == set(M.NBA_MARKETS)
+
+
+def test_unsupported_legs_get_no_sportybet_wording():
+    slip, _ = M.build([NHL["key"]], _pool(NHL))
+    assert slip.iloc[0][["sb_match", "sb_where", "sb_market", "sb_pick"]].isna().all()
+    assert M.sportybet_wording("Soccer", "corners", "A vs B") == (None, None, None)
+    assert M.sportybet_wording("NBA", "home", None) == (None, None, None)
+    assert M.checklist_text(slip) == ""
+
+
+def test_kickoff_in_sportybet_style_ghana_time():
+    assert M.kickoff_sportybet(pd.Timestamp("2026-12-19T12:30Z")) == "Saturday 19/12 12:30"
+    assert M.kickoff_sportybet("2026-12-17T00:00:00") == "Thursday 17/12 00:00"     # no zone: read as UTC
+    assert M.kickoff_sportybet(None) == "Kick-off time unknown"
+
+
+def test_checklist_lists_legs_in_pick_order_with_typed_odds():
+    slip, _ = M.build([EPL["key"], NBA["key"], NHL["key"]], _pool(NBA, EPL, NHL))
+    v = M.validate(slip, {NBA["key"]: "1.50"}, now=NOW)
+    text = M.checklist_text(v)
+    assert text.splitlines()[0] == "NBA Edge AI slip for SportyBet Ghana (2 legs)"     # NHL left out
+    assert text.index("Arsenal vs Everton") < text.index("Boston Celtics vs New York Knicks")
+    assert "1. Arsenal vs Everton\n   Saturday 12/12 19:00 | Football > Premier League\n   Over/Under: Over 1.5\n" in text
+    assert text.endswith("Winner (incl. overtime): Home (Boston Celtics) @ 1.50")
+
+
+def test_booking_code_link_loads_the_pasted_code_and_refuses_paste_mistakes():
+    assert M.booking_code_link("  SB7Q2K ") == "https://www.sportybet.com/gh/?shareCode=SB7Q2K"
+    assert M.booking_code_link("A&B=C") == "https://www.sportybet.com/gh/?shareCode=A%26B%3DC"
+    assert M.LOAD_LINK_VERIFIED is False
+    for bad in ("", "   ", "two codes", None):
+        with pytest.raises(ValueError):
+            M.booking_code_link(bad)

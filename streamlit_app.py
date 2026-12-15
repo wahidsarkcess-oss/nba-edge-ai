@@ -86,8 +86,9 @@ PERSONAL_NAV = {
           "College basketball, NHL, NFL and soccer: daily predictions from the team-rating models, saved with "
           "the market price (tracking mode)."),
         P("app_pages/mixed_slip.py", "Mixed SportyBet Slip", ":material/receipt:",
-          "Your Accumulator Builder legs as one NBA + football slip to recreate on SportyBet Ghana: SportyBet "
-          "odds you enter, checks for each leg. Not verified with SportyBet; no bets placed."),
+          "Your Accumulator Builder legs as one NBA + football slip to recreate on SportyBet Ghana: a copy-ready "
+          "checklist in SportyBet's own words, SportyBet odds you enter, checks for each leg and a link to reopen "
+          "a booking code. Not verified with SportyBet; no bets placed."),
     ],
     "Intelligence": [
         P("app_pages/intelligence.py", "Performance Intelligence", ":material/insights:",
