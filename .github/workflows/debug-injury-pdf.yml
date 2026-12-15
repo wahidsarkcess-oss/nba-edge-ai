@@ -1,0 +1,32 @@
+# Temporary: prints how pypdf reads one official NBA injury report, to fix the parser. Deleted after use.
+name: Debug injury PDF text
+on:
+  push:
+    branches: [debug/injury-pdf-text]
+permissions:
+  contents: read
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install --quiet pypdf==6.17.0 requests
+      - name: Dump text
+        run: |
+          python - <<'PY'
+          import io, requests
+          from pypdf import PdfReader
+          for name in ["2026-12-14_06_45PM", "2026-12-14_06_30PM", "2026-12-14_05_00PM", "2026-12-14_01_30PM"]:
+              url = f"https://ak-static.cms.nba.com/referee/injury/Injury-Report_{name}.pdf"
+              r = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
+              print("==", url, r.status_code, len(r.content), r.content[:5])
+              if r.ok and r.content.startswith(b"%PDF"):
+                  pages = PdfReader(io.BytesIO(r.content)).pages
+                  for i, p in enumerate(pages[:2]):
+                      t = p.extract_text() or ""
+                      print(f"--- page {i} plain ({len(t)} chars)"); print(repr(t[:3000]))
+                  break
+          PY
