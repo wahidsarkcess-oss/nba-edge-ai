@@ -1,4 +1,4 @@
-# Temporary: prints how pypdf reads one official NBA injury report, to fix the parser. Deleted after use.
+# Temporary: checks the injury report reader against real official NBA reports. Deleted after use.
 name: Debug injury PDF text
 on:
   push:
@@ -10,23 +10,30 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install --quiet pypdf==6.17.0 requests
-      - name: Dump text
+      - run: pip install --quiet pypdf==6.17.0 requests pandas
+      - name: Parse real reports
         run: |
           python - <<'PY'
-          import io, requests
-          from pypdf import PdfReader
-          for name in ["2026-12-14_06_45PM", "2026-12-14_06_30PM", "2026-12-14_05_00PM", "2026-12-14_01_30PM"]:
-              url = f"https://ak-static.cms.nba.com/referee/injury/Injury-Report_{name}.pdf"
-              r = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
-              print("==", url, r.status_code, len(r.content), r.content[:5])
-              if r.ok and r.content.startswith(b"%PDF"):
-                  pages = PdfReader(io.BytesIO(r.content)).pages
-                  for i, p in enumerate(pages[:2]):
-                      t = p.extract_text() or ""
-                      print(f"--- page {i} plain ({len(t)} chars)"); print(repr(t[:3000]))
-                  break
+          import collections
+          from nba_edge.players import injury_reports as ir
+          for name in ["2026-12-14_06_45PM", "2026-12-14_01_30PM"]:
+              url = f"{ir.BASE_URL}{name}.pdf"
+              data = ir._http_get(url)
+              print("==", url, None if data is None else len(data))
+              if data is None:
+                  continue
+              text = ir.pdf_text(data)
+              lines = text.splitlines()
+              print("lines", len(lines), "stamp", ir.report_time(text))
+              for l in lines[:40]:
+                  print("  |", l)
+              rows = ir.parse_report(text)
+              print("rows", len(rows), collections.Counter(r["status"] for r in rows))
+              print("teams", collections.Counter(r["team"] for r in rows))
+              for r in rows[:12]:
+                  print("  row", r)
           PY

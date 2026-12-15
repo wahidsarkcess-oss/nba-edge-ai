@@ -55,8 +55,8 @@ _ROW = re.compile(
     r"(?:(?P<nys>NOT YET SUBMITTED)"
     r"|(?P<player>[^,\d][^,]*?,\s*\S.*?)\s+(?P<status>Out|Doubtful|Questionable|Probable|Available)\b\s*(?P<reason>.*))?"
     r"\s*$")
-_HEADER = re.compile(r"^(Injury Report:|Page \d+ of \d+|Game Date\s+Game Time)")
-_STAMP = re.compile(r"Injury Report:\s*(\d{2})/(\d{2})/(\d{2,4})\s+(\d{1,2}):(\d{2})\s*([AP]M)")
+_HEADER = re.compile(r"^(Injury\s+Report:|Page\s+\d+\s+of\s+\d+|Game\s+Date\s+Game\s+Time)")
+_STAMP = re.compile(r"Injury\s+Report:\s*(\d{2})/(\d{2})/(\d{2,4})\s+(\d{1,2}):(\d{2})\s*([AP]M)")
 
 
 # ---------------------------------------------------------------- parsing
@@ -122,9 +122,38 @@ def parse_report(text: str) -> list[dict]:
 
 
 def pdf_text(data: bytes) -> str:
+    """The report as one text line per printed row.
+
+    pypdf's plain extraction puts every word of the official report on its own line, so the words are put back
+    into rows by where they sit on the page (same height = same row, left to right)."""
     from pypdf import PdfReader
     reader = PdfReader(io.BytesIO(data))
-    return "\n".join(page.extract_text() or "" for page in reader.pages)
+    pages = []
+    for page in reader.pages:
+        lines = _page_lines(page)
+        pages.append("\n".join(lines) if lines else (page.extract_text() or ""))
+    return "\n".join(pages)
+
+
+def _page_lines(page, tol: float = 2.5) -> list[str]:
+    chunks: list[tuple[float, float, str]] = []
+
+    def visit(text, cm, tm, font_dict, font_size):
+        t = " ".join((text or "").split())
+        if not t:
+            return
+        x = tm[4] * cm[0] + tm[5] * cm[2] + cm[4]
+        y = tm[4] * cm[1] + tm[5] * cm[3] + cm[5]
+        chunks.append((x, y, t))
+
+    page.extract_text(visitor_text=visit)
+    rows: list[list] = []                       # [y, [(x, text), ...]]
+    for x, y, t in sorted(chunks, key=lambda c: (-c[1], c[0])):
+        if rows and abs(rows[-1][0] - y) <= tol:
+            rows[-1][1].append((x, t))
+        else:
+            rows.append([y, [(x, t)]])
+    return [" ".join(t for _, t in sorted(parts)) for _, parts in rows]
 
 
 # ---------------------------------------------------------------- finding reports
