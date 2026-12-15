@@ -197,6 +197,13 @@ def _free_data_extras() -> None:
         print("injury backfill:", injury_impact.backfill(), flush=True)
     except Exception as exc:  # noqa: BLE001
         _annotate("warning", f"injury backfill: {type(exc).__name__}: {exc}")
+    try:   # research log: football score model vs the current model on unseen games, every four weeks
+        from nba_edge.leagues import score_experiment
+        if score_experiment.due():
+            res = score_experiment.run(progress=lambda m: None)
+            print("score model experiments:", {k: (v[0], v[1]["verdict"]) for k, v in res.items()}, flush=True)
+    except Exception as exc:  # noqa: BLE001 - research never breaks the pipeline
+        _annotate("warning", f"score model experiment: {type(exc).__name__}: {exc}")
 
 
 def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> None:

@@ -22,13 +22,41 @@ import numpy as np
 import pandas as pd
 
 from nba_edge.db.connection import get_connection, init_db, read_sql
-from nba_edge.ml.walkforward import paired_bootstrap, prob_metrics
 
 MIN_TEST_ROWS = 200          # fewer unseen games than this: the result is logged as too_few_games
 VERDICTS = ("better", "worse", "no_clear_difference", "too_few_games")
 
 # fit_predict(train, test) -> probability of the event (1) for every test row, in test order
 FitPredict = Callable[[pd.DataFrame, pd.DataFrame], np.ndarray]
+
+
+EPS = 1e-6
+
+
+def prob_metrics(y, p) -> dict:
+    """Accuracy, Brier score and log loss of yes/no probabilities (numpy only, so the log stays light to import)."""
+    y = np.asarray(y, int)
+    p = np.clip(np.asarray(p, float), EPS, 1 - EPS)
+    return {"n": len(y), "accuracy": float(np.mean((p >= 0.5) == y)), "brier": float(np.mean((p - y) ** 2)),
+            "log_loss": float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))), "event_rate": float(y.mean()),
+            "mean_prob": float(p.mean())}
+
+
+def paired_bootstrap(y, p_new, p_old, n_boot: int = 2000, seed: int = 0) -> dict:
+    """95 % interval of (new - old) Brier score and log loss on identical rows (negative = new is better)."""
+    y = np.asarray(y, float)
+    p_new = np.clip(np.asarray(p_new, float), EPS, 1 - EPS)
+    p_old = np.clip(np.asarray(p_old, float), EPS, 1 - EPS)
+    db = (p_new - y) ** 2 - (p_old - y) ** 2
+    dl = -(y * np.log(p_new) + (1 - y) * np.log(1 - p_new)) + (y * np.log(p_old) + (1 - y) * np.log(1 - p_old))
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(y), (n_boot, len(y)))
+    out = {}
+    for name, d in (("brier", db), ("log_loss", dl)):
+        bs = d[idx].mean(axis=1)
+        out[name] = {"diff": float(d.mean()), "ci_low": float(np.quantile(bs, 0.025)),
+                     "ci_high": float(np.quantile(bs, 0.975)), "p_new_better": float(np.mean(bs < 0))}
+    return out
 
 
 def _now() -> datetime:

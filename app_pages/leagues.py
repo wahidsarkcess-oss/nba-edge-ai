@@ -107,3 +107,44 @@ else:
         "Prob.": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1),
         "Model - line": st.column_config.NumberColumn(format="%+.1f"),
         "Final total": st.column_config.NumberColumn(format="%.0f")})
+
+# ---------------------------------------------------------------- football: score model markets (research view)
+if LEAGUES[LEAGUE].get("three_way"):
+    from nba_edge.leagues import dixon_coles as DC  # noqa: E402
+    from nba_edge.leagues.store import load_games  # noqa: E402
+
+    @st.cache_data(ttl=1800, show_spinner=False)
+    def _score_markets(league: str, day: str) -> pd.DataFrame:
+        return DC.predict_day(load_games(league), day)
+
+    st.subheader(":material/scoreboard: More markets from the score model", divider="green")
+    st.caption("A Dixon-Coles score model gives a chance for every scoreline, so correct score, both teams to "
+               "score, team goals and Asian handicap all come from one consistent picture. Fitted on earlier games "
+               "only. On about 14,000 past games it was better than the current model for both teams to score, "
+               "about the same for draws and over 2.5, and slightly worse for home wins, so the picks above still "
+               "use the current model. Fair odds = 1 / chance: a price below them is not worth taking. "
+               "**Tracking only:** nothing here is a bet.")
+    sm = _score_markets(LEAGUE, str(day))
+    if sm.empty:
+        st.info("Not enough earlier games to fit the score model for this date.", icon=":material/info:")
+    else:
+        names = v.set_index("game_id")[["home_abbr", "away_abbr"]] if {"home_abbr", "away_abbr"} <= set(v.columns) \
+            else None
+        sm = sm[sm["game_id"].isin(v["game_id"])] if len(v) else sm
+        rows = []
+        for r in sm.to_dict("records"):
+            ah = min(r["asian_handicap"], key=lambda a: abs(a["win"] - a["lose"]))
+            gid = r["game_id"]
+            game = f"{names.loc[gid, 'away_abbr']} @ {names.loc[gid, 'home_abbr']}" \
+                if names is not None and gid in names.index else gid
+            rows.append({"Game": game, "Expected goals": f"{r['exp_home_goals']:.1f} - {r['exp_away_goals']:.1f}",
+                         "Likely scores": ", ".join(f"{c['score']} ({c['prob']:.0%})" for c in r["correct_score"][:3]),
+                         "Both score": r["btts_yes"], "Over 2.5": r["over_2.5"], "Home 2+ goals": r["home_over_1.5"],
+                         "Away 2+ goals": r["away_over_1.5"],
+                         "Fair Asian line (home)": f"{ah['line']:+g} @ {ah['fair_odds']:.2f}" if ah["fair_odds"] else "-",
+                         "Thin data": not (r["home_known"] and r["away_known"])})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
+            "Both score": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1),
+            "Over 2.5": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1),
+            "Home 2+ goals": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1),
+            "Away 2+ goals": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1)})
