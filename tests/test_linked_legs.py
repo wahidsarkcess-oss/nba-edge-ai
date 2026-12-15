@@ -91,7 +91,7 @@ def test_linked_experiment_logs_one_entry_per_pair(db_path):
     assert not X.due(db_path, now) and X.due(db_path, now + pd.Timedelta(days=28))
 
 
-def test_same_match_legs_can_be_added_on_the_page(monkeypatch):
+def test_same_match_legs_can_be_added_on_the_page(db_path, monkeypatch):
     from pathlib import Path
 
     import streamlit as st
