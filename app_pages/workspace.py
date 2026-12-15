@@ -8,11 +8,11 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import __version__, access
-from nba_edge import experiments as EX
 from nba_edge import research_notes as RN
 from nba_edge.active_models import champion_banner
 from nba_edge.db import read_sql
 from nba_edge.ui import intel as U
+from nba_edge.ui.research_log_view import research_log
 
 access.require("system_health")
 access.require("research_notes")
@@ -123,23 +123,5 @@ with t_notes:
                 RN.delete(n["id"])
                 st.rerun()
 
-VERDICT_LABEL = {"better": "Challenger better", "worse": "Challenger worse",
-                 "no_clear_difference": "No clear difference", "too_few_games": "Too few games to judge"}
-
 with t_exp:
-    st.caption("Every model idea is tested as an experiment: both models are fitted only on earlier games and scored "
-               "on the same unseen games. 'Challenger better' means the 95% interval of the score difference "
-               "is entirely below zero: Brier score for yes/no chances, average miss (MAE) for points. Recording only: no experiment changes the live models.")
-    log = EX.load()
-    if log.empty:
-        st.caption("No experiments yet.")
-    else:
-        view = log.assign(verdict=log["verdict"].map(VERDICT_LABEL).fillna(log["status"]))[
-            ["experiment_id", "sport", "market", "hypothesis", "baseline", "challenger", "n_test", "metric", "baseline_score",
-             "challenger_score", "score_diff", "verdict", "data_start", "data_end", "code_version"]]
-        st.dataframe(view, hide_index=True, width="stretch",
-                     column_config={"experiment_id": "ID", "n_test": "Test games",
-                                    "metric": "Score",
-                                    "baseline_score": st.column_config.NumberColumn("Baseline", format="%.4f"),
-                                    "challenger_score": st.column_config.NumberColumn("Challenger", format="%.4f"),
-                                    "score_diff": st.column_config.NumberColumn("Difference", format="%+.4f")})
+    research_log()

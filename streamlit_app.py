@@ -59,81 +59,50 @@ PRO_NAV = [
 ]
 
 
+# The 12 APEX centres. Pages keep their own names; each sits in one centre.
 PERSONAL_NAV = {
-    "Today": [
+    "Overview": [
         P("app_pages/dashboard.py", "Overview", ":material/space_dashboard:",
           "League standings, team form and season trends from your imported games, plus model status.",
           default=True),
-        P("app_pages/daily_games.py", "Daily Games", ":material/event:",
-          "Official NBA fixtures by date with tipoff times and live status; predict scheduled games and save "
-          "them to the tracker."),
-        P("app_pages/ensemble_predictions.py", "Predictions", ":material/online_prediction:",
-          "Win probabilities, projected scores with intervals and lineup information for any matchup, plus the "
-          "out-of-sample record."),
-        P("app_pages/accumulator.py", "Accumulator Builder", ":material/playlist_add_check:",
-          "Combine selections from any sport over the next 1-5 days: combined probability, fair price, combined "
-          "bookmaker price and a history check."),
-        P("app_pages/goals_screener.py", "Goals Screener", ":material/sports_soccer:",
-          "Soccer goals markets (Over 1.5 / 2.5, Under 3.5, BTTS, first-half Over 0.5) for every fixture in "
-          "28 competitions: screening indicators, estimates and track record."),
         P("app_pages/edge_today.py", "Today's Edge", ":material/bolt:",
           "The one page for game day: is there an edge yet, today's bets (often none), the lowest price worth "
           "taking, a check for your bookmaker's price and the record against Pinnacle's closing line."),
-        P("app_pages/live.py", "Live Matches", ":material/live_tv:",
-          "NBA and football games in progress: win chances from the live score, the clock and the team ratings, "
-          "refreshed every 30 seconds. Free live scores only; informational."),
         P("app_pages/today.py", "Today (all sports)", ":material/today:",
           "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
           "the soccer goals Top 10."),
+    ],
+    "NBA Centre": [
+        P("app_pages/daily_games.py", "Daily Games", ":material/event:",
+          "Official NBA fixtures by date with tipoff times and live status; predict scheduled games and save "
+          "them to the tracker."),
+        P("app_pages/match_centre.py", "Match Centre", ":material/stadium:",
+          "Each game's stored moneyline, spread and total predictions with verified prices and limitations."),
+        P("app_pages/team_intelligence.py", "Team Intelligence", ":material/groups_2:",
+          "Team-level prediction accuracy and error: home/away, back-to-backs, opponent strength, matchups."),
+        P("app_pages/team_analytics.py", "Team Analytics", ":material/groups:",
+          "One team in depth: form, efficiency, Elo history, home/away splits and lineup availability."),
+        P("app_pages/players.py", "Player Intelligence", ":material/person_search:",
+          "Player statistics, recent form, usage, expected rotations and player availability tracking."),
+    ],
+    "Football Centre": [
+        P("app_pages/goals_screener.py", "Goals Screener", ":material/sports_soccer:",
+          "Soccer goals markets (Over 1.5 / 2.5, Under 3.5, BTTS, first-half Over 0.5) for every fixture in "
+          "28 competitions: screening indicators, estimates and track record."),
         P("app_pages/leagues.py", "More Leagues", ":material/sports:",
           "College basketball, NHL, NFL and soccer: daily predictions from the team-rating models, saved with "
           "the market price (tracking mode)."),
-        P("app_pages/mixed_slip.py", "Mixed SportyBet Slip", ":material/receipt:",
-          "Your Accumulator Builder legs as one NBA + football slip to recreate on SportyBet Ghana: a copy-ready "
-          "checklist in SportyBet's own words, SportyBet odds you enter, checks for each leg and a link to reopen "
-          "a booking code. Not verified with SportyBet; no bets placed."),
     ],
-    "Intelligence": [
-        P("app_pages/intelligence.py", "Performance Intelligence", ":material/insights:",
-          "Settled performance by market and model version with filters, sample sizes, calibration, forecast error "
-          "and version history."),
-        P("app_pages/team_intelligence.py", "Team Intelligence", ":material/groups_2:",
-          "Team-level prediction accuracy and error: home/away, back-to-backs, opponent strength, matchups."),
-        P("app_pages/match_centre.py", "Match Centre", ":material/stadium:",
-          "Each game's stored moneyline, spread and total predictions with verified prices and limitations."),
-        P("app_pages/performance_record.py", "Performance Record", ":material/workspace_premium:",
-          "The public track record of the active model in each market."),
-    ],
-    "Analytics": [
-        P("app_pages/track_record.py", "Track Record (all)", ":material/fact_check:",
-          "One record for everything: NBA, every other league, the soccer goals screener and the market check, "
-          "with calibration and a weekly trend."),
-        P("app_pages/statistical_intelligence.py", "Statistical Intelligence", ":material/query_stats:",
-          "Data-quality audit, league history, Elo ratings and pre-game feature relationships."),
-        P("app_pages/players.py", "Player Intelligence", ":material/person_search:",
-          "Player statistics, recent form, usage, expected rotations and player availability tracking."),
-        P("app_pages/performance_ledger.py", "Performance Ledger", ":material/receipt_long:",
-          "Records, units, ROI and closing-line value per market, daily / weekly / monthly / all-time, from "
-          "one ledger of settled selections at decision-time prices."),
-        P("app_pages/live_performance.py", "Live Performance", ":material/monitoring:",
-          "Settled outcomes per market and model version: accuracy, Brier, log loss, calibration buckets, "
-          "forecast error, and units / ROI / CLV at verified prices only."),
-        P("app_pages/team_analytics.py", "Team Analytics", ":material/groups:",
-          "One team in depth: form, efficiency, Elo history, home/away splits and lineup availability."),
-    ],
-    "Markets": [
-        P("app_pages/market_evidence.py", "Market Evidence", ":material/verified:",
-          "Evidence lifecycle, eligibility, progress to 200 comparisons and model-vs-bookmaker scoring on "
-          "identical games. Read-only; not betting advice."),
-        P("app_pages/roi_clv.py", "ROI & CLV", ":material/savings:",
-          "Closing-line value of saved predictions and a simulated moneyline record (flat or fractional Kelly "
-          "stakes): profit, ROI, drawdown and bankroll curve. Simulation only."),
-        P("app_pages/markets_dashboard.py", "Market Dashboard", ":material/storefront:",
-          "Read-only odds: provider status, freshness, refresh / CSV import and today's fixtures with odds."),
-        P("app_pages/odds_explorer.py", "Odds Explorer", ":material/table_chart:",
-          "Odds by game, bookmaker and market with implied and no-vig probabilities and snapshot history."),
+    "AI Predictions": [
+        P("app_pages/ensemble_predictions.py", "Predictions", ":material/online_prediction:",
+          "Win probabilities, projected scores with intervals and lineup information for any matchup, plus the "
+          "out-of-sample record."),
+        P("app_pages/prediction_tracker.py", "Prediction Tracker", ":material/receipt_long:",
+          "Permanent history of every prediction with outcomes once games finish."),
         P("app_pages/model_vs_market.py", "Model vs Market", ":material/compare_arrows:",
           "Saved model home-win probabilities beside bookmaker moneyline probabilities. Informational only."),
+    ],
+    "Value Scanner": [
         P("app_pages/market_intelligence.py", "Market Intelligence", ":material/insights:",
           "Time-aligned odds availability, model-market disagreements and today's games with prices."),
         P("app_pages/ev_explorer.py", "Expected Value Explorer", ":material/calculate:",
@@ -141,14 +110,41 @@ PERSONAL_NAV = {
         P("app_pages/totals_spreads.py", "Totals & Spreads", ":material/stacked_line_chart:",
           "Saved predictions against game totals (over/under) and point spreads: model projection, probability, "
           "no-vig and EV per bookmaker. Informational only."),
+        P("app_pages/odds_explorer.py", "Odds Explorer", ":material/table_chart:",
+          "Odds by game, bookmaker and market with implied and no-vig probabilities and snapshot history."),
         P("app_pages/market_movement.py", "Market Movement", ":material/show_chart:",
           "Per-bookmaker price movement: earliest captured, decision-time, latest pregame and closing prices."),
+        P("app_pages/markets_dashboard.py", "Market Dashboard", ":material/storefront:",
+          "Read-only odds: provider status, freshness, refresh / CSV import and today's fixtures with odds."),
+    ],
+    "Accumulator Lab": [
+        P("app_pages/accumulator.py", "Accumulator Builder", ":material/playlist_add_check:",
+          "Combine selections from any sport over the next 1-5 days: combined probability, fair price, combined "
+          "bookmaker price and a history check."),
+        P("app_pages/mixed_slip.py", "Mixed SportyBet Slip", ":material/receipt:",
+          "Your Accumulator Builder legs as one NBA + football slip to recreate on SportyBet Ghana: a copy-ready "
+          "checklist in SportyBet's own words, SportyBet odds you enter, checks for each leg and a link to reopen "
+          "a booking code. Not verified with SportyBet; no bets placed."),
+    ],
+    "Live Centre": [
+        P("app_pages/live.py", "Live Matches", ":material/live_tv:",
+          "NBA and football games in progress: win chances from the live score, the clock and the team ratings, "
+          "refreshed every 30 seconds. Free live scores only; informational."),
+    ],
+    "Research Centre": [
+        P("app_pages/research_log.py", "Research Log", ":material/science:",
+          "Every model experiment: hypothesis, baseline, score on unseen games and verdict. Recording only."),
+        P("app_pages/market_evidence.py", "Market Evidence", ":material/verified:",
+          "Evidence lifecycle, eligibility, progress to 200 comparisons and model-vs-bookmaker scoring on "
+          "identical games. Read-only; not betting advice."),
+        P("app_pages/statistical_intelligence.py", "Statistical Intelligence", ":material/query_stats:",
+          "Data-quality audit, league history, Elo ratings and pre-game feature relationships."),
+        P("app_pages/feature_lab.py", "Feature Lab", ":material/science:",
+          "Phase 1 pre-game features, their definitions and how each relates to winning."),
         P("app_pages/market_backtesting.py", "Market Backtesting", ":material/history_edu:",
           "Model versus market on time-aligned historical predictions with verified results."),
-        P("app_pages/mapping_review.py", "Mapping Review", ":material/rule:",
-          "Unmatched or ambiguous provider events and user-confirmed manual mappings."),
     ],
-    "Models": [
+    "Model Lab": [
         P("app_pages/model_training.py", "Model Training Center", ":material/model_training:",
           "Tune hyper-parameters, train research or production models and manage / roll back versions."),
         P("app_pages/model_comparison.py", "Model Comparison", ":material/leaderboard:",
@@ -156,21 +152,40 @@ PERSONAL_NAV = {
           "comparison."),
         P("app_pages/backtesting_lab.py", "Backtesting Lab", ":material/history:",
           "Rolling-origin backtests across several historical seasons."),
-        P("app_pages/prediction_tracker.py", "Prediction Tracker", ":material/receipt_long:",
-          "Permanent history of every prediction with outcomes once games finish."),
         P("app_pages/performance_monitoring.py", "Performance Monitoring", ":material/monitoring:",
           "Accuracy, log loss, calibration and score error of live and historical out-of-sample predictions "
           "versus Elo and earlier versions."),
+    ],
+    "Performance Lab": [
+        P("app_pages/performance_record.py", "Performance Record", ":material/workspace_premium:",
+          "The public track record of the active model in each market."),
+        P("app_pages/track_record.py", "Track Record (all)", ":material/fact_check:",
+          "One record for everything: NBA, every other league, the soccer goals screener and the market check, "
+          "with calibration and a weekly trend."),
+        P("app_pages/performance_ledger.py", "Performance Ledger", ":material/receipt_long:",
+          "Records, units, ROI and closing-line value per market, daily / weekly / monthly / all-time, from "
+          "one ledger of settled selections at decision-time prices."),
+        P("app_pages/intelligence.py", "Performance Intelligence", ":material/insights:",
+          "Settled performance by market and model version with filters, sample sizes, calibration, forecast error "
+          "and version history."),
+        P("app_pages/live_performance.py", "Live Performance", ":material/monitoring:",
+          "Settled outcomes per market and model version: accuracy, Brier, log loss, calibration buckets, "
+          "forecast error, and units / ROI / CLV at verified prices only."),
+        P("app_pages/roi_clv.py", "ROI & CLV", ":material/savings:",
+          "Closing-line value of saved predictions and a simulated moneyline record (flat or fractional Kelly "
+          "stakes): profit, ROI, drawdown and bankroll curve. Simulation only."),
+    ],
+    "Data Centre": [
         P("app_pages/data_center.py", "Data Center", ":material/database:",
           "Import CSVs or download seasons, review validation issues, rebuild features and manage the database."),
-        P("app_pages/feature_lab.py", "Feature Lab", ":material/science:",
-          "Phase 1 pre-game features, their definitions and how each relates to winning."),
-    ],
-    "System": [
-        P("app_pages/workspace.py", "System Status", ":material/settings:",
-          "App version, cloud data sync, system health and private research notes."),
         P("app_pages/data_collection.py", "Data Collection Monitor", ":material/fact_check:",
           "Evidence coverage: decision-time and closing odds per prediction, readiness, source health and runs."),
+        P("app_pages/mapping_review.py", "Mapping Review", ":material/rule:",
+          "Unmatched or ambiguous provider events and user-confirmed manual mappings."),
+    ],
+    "Admin": [
+        P("app_pages/workspace.py", "System Status", ":material/settings:",
+          "App version, cloud data sync, system health and private research notes."),
     ],
 }
 
