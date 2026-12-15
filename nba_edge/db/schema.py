@@ -706,6 +706,29 @@ CREATE TABLE IF NOT EXISTS injury_report_entries (
 );
 CREATE INDEX IF NOT EXISTS ix_injury_entries_game ON injury_report_entries(game_date, team);
 
+-- research log: one row per experiment (hypothesis, data window, baseline vs challenger, result). Recording only:
+-- nothing here changes a champion model; promotion keeps its own gates.
+CREATE TABLE IF NOT EXISTS research_experiments (
+    experiment_id      TEXT PRIMARY KEY,                 -- EXP-YYYYMMDD-NNN
+    created_at_utc     TEXT NOT NULL,
+    sport              TEXT NOT NULL,                    -- nba, football, ...
+    market             TEXT NOT NULL,                    -- moneyline, 1x2_home, btts, ...
+    hypothesis         TEXT NOT NULL,
+    baseline           TEXT NOT NULL,                    -- name of the model compared against
+    challenger         TEXT NOT NULL,
+    data_start         TEXT,                             -- first test date (YYYY-MM-DD)
+    data_end           TEXT,
+    status             TEXT NOT NULL CHECK (status IN ('planned','done','failed')),
+    n_test             INTEGER,
+    baseline_json      TEXT,                             -- metrics on the identical test rows
+    challenger_json    TEXT,
+    comparison_json    TEXT,                             -- paired bootstrap of the Brier / log-loss differences
+    verdict            TEXT CHECK (verdict IN ('better','worse','no_clear_difference','too_few_games')),
+    code_version       TEXT,
+    notes              TEXT,
+    completed_at_utc   TEXT
+);
+
 CREATE TABLE IF NOT EXISTS team_game_features (
     game_id     TEXT    NOT NULL,
     team_id     INTEGER NOT NULL,

@@ -139,7 +139,7 @@ def test_date_market_and_model_filters(league):
 
 
 def test_coverage_counts_pending_and_settled_games(league):
-    c = I.coverage(league)
+    c = I.coverage(league, NOW)                                                      # fixed clock: G5 stays in the future
     assert c["predicted_games"] == 5 and c["settled_games"] == 3
     assert c["pending_by_reason"] == {"postponed": 1, "not started": 1} and c["pending_games"] == 2
     assert c["coverage"] == 1.0                                                       # every finished game settled

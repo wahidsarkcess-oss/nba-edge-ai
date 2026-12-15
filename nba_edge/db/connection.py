@@ -63,7 +63,7 @@ def read_sql(query: str, params: tuple | dict = (), path: Path | None = None) ->
 PRESERVED_ON_RESET = ("predictions", "odds_refresh_log", "odds_snapshots", "market_quotes", "market_mapping_issues",
                       "market_event_mappings", "market_assessments", "pipeline_runs", "pipeline_operations",
                       "odds_observations", "evidence_audit", "evidence_alerts", "market_predictions",
-                      "market_settlements")  # permanent audit records: predictions and odds history
+                      "market_settlements", "research_experiments")  # permanent records: predictions, odds, research
 
 
 def reset_db(path: Path | None = None) -> None:

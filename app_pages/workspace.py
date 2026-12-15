@@ -8,6 +8,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import __version__, access
+from nba_edge import experiments as EX
 from nba_edge import research_notes as RN
 from nba_edge.active_models import champion_banner
 from nba_edge.db import read_sql
@@ -16,7 +17,8 @@ from nba_edge.ui import intel as U
 access.require("system_health")
 access.require("research_notes")
 
-t_health, t_notes = st.tabs([":material/monitor_heart: System status", ":material/edit_note: Research notes"])
+t_health, t_notes, t_exp = st.tabs([":material/monitor_heart: System status", ":material/edit_note: Research notes",
+                                    ":material/science: Experiment log"])
 
 
 @st.cache_data(ttl=120, show_spinner=False)
@@ -120,3 +122,24 @@ with t_notes:
             if RN.can_save() and st.button("Delete", key=f"rn_del_{n['id']}", icon=":material/delete:"):
                 RN.delete(n["id"])
                 st.rerun()
+
+VERDICT_LABEL = {"better": "Challenger better", "worse": "Challenger worse",
+                 "no_clear_difference": "No clear difference", "too_few_games": "Too few games to judge"}
+
+with t_exp:
+    st.caption("Every model idea is tested as an experiment: both models are fitted only on earlier games and scored "
+               "on the same unseen games. 'Challenger better' means the 95% interval of the Brier-score difference "
+               "is entirely below zero. Recording only: no experiment changes the live models.")
+    log = EX.load()
+    if log.empty:
+        st.caption("No experiments yet.")
+    else:
+        view = log.assign(verdict=log["verdict"].map(VERDICT_LABEL).fillna(log["status"]))[
+            ["experiment_id", "sport", "market", "hypothesis", "baseline", "challenger", "n_test", "baseline_brier",
+             "challenger_brier", "brier_diff", "verdict", "data_start", "data_end", "code_version"]]
+        st.dataframe(view, hide_index=True, width="stretch",
+                     column_config={"experiment_id": "ID", "n_test": "Test games",
+                                    "baseline_brier": st.column_config.NumberColumn("Baseline Brier", format="%.4f"),
+                                    "challenger_brier": st.column_config.NumberColumn("Challenger Brier",
+                                                                                      format="%.4f"),
+                                    "brier_diff": st.column_config.NumberColumn("Difference", format="%+.4f")})
