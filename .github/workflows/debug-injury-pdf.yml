@@ -29,11 +29,11 @@ jobs:
               text = ir.pdf_text(data)
               lines = text.splitlines()
               print("lines", len(lines), "stamp", ir.report_time(text))
-              for l in lines[:40]:
+              for l in lines[:6]:
                   print("  |", l)
               rows = ir.parse_report(text)
               print("rows", len(rows), collections.Counter(r["status"] for r in rows))
               print("teams", collections.Counter(r["team"] for r in rows))
-              for r in rows[:12]:
+              for r in rows[:40]:
                   print("  row", r)
           PY

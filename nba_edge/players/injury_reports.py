@@ -106,7 +106,7 @@ def parse_report(text: str) -> list[dict]:
             rows.append({"game_date": ctx["date"], "game_time_et": ctx["time"], "matchup": ctx["matchup"],
                          "team": ctx["team"], "player_name": "", "status": "not_submitted", "reason": None})
             continue
-        reason = (g["reason"] or "").strip()
+        reason = re.sub(r"(\w)- (\w)", r"\1-\2", (g["reason"] or "").strip())   # "Two- Way" -> "Two-Way"
         last = {"game_date": ctx["date"], "game_time_et": ctx["time"], "matchup": ctx["matchup"],
                 "team": ctx["team"], "player_name": g["player"].strip(), "status": STATUSES[g["status"].lower()],
                 "reason": None if reason in ("", "-") else reason}
@@ -131,11 +131,49 @@ def pdf_text(data: bytes) -> str:
     pages = []
     for page in reader.pages:
         lines = _page_lines(page)
-        pages.append("\n".join(lines) if lines else (page.extract_text() or ""))
+        pages.append("\n".join(_merge_wrapped(lines)) if lines else (page.extract_text() or ""))
     return "\n".join(pages)
 
 
-def _page_lines(page, tol: float = 2.5) -> list[str]:
+def _merge_wrapped(lines: list[tuple[float, str]]) -> list[str]:
+    """Put each wrapped reason back on its player's row.
+
+    A reason that wraps is centred on its row, so its first part sits just above the player's line and the rest
+    just below. Each line that is only part of a reason goes to the player line nearest to it on the page."""
+    kinds = []
+    for _, text in lines:
+        m = _ROW.match(text)
+        if _HEADER.match(text) or _STAMP.search(text):
+            kinds.append("skip")
+        elif m and (m.group("player") or m.group("nys")):
+            kinds.append("player")
+        elif m:
+            kinds.append("context")
+        else:
+            kinds.append("reason")
+    players = [i for i, k in enumerate(kinds) if k == "player"]
+    above: dict[int, list[str]] = {i: [] for i in players}
+    below: dict[int, list[str]] = {i: [] for i in players}
+    for i, k in enumerate(kinds):
+        if k != "reason" or not players:
+            continue
+        y = lines[i][0]
+        j = min(players, key=lambda p: (abs(lines[p][0] - y), p < i))   # nearest; a tie goes to the row above
+        (above if j > i else below)[j].append(lines[i][1])
+    out = []
+    for i, (_, text) in enumerate(lines):
+        if kinds[i] == "reason" and players:
+            continue
+        if kinds[i] == "player":
+            m = _ROW.match(text)
+            head, inline = (text[:m.start("reason")], m.group("reason")) if m.group("player") else (text, "")
+            parts = [p for p in above[i] + [inline] + below[i] if p and p.strip()]
+            text = f"{head.rstrip()} {' '.join(parts)}".strip()
+        out.append(text)
+    return out
+
+
+def _page_lines(page, tol: float = 2.5) -> list[tuple[float, str]]:
     chunks: list[tuple[float, float, str]] = []
 
     def visit(text, cm, tm, font_dict, font_size):
@@ -153,7 +191,7 @@ def _page_lines(page, tol: float = 2.5) -> list[str]:
             rows[-1][1].append((x, t))
         else:
             rows.append([y, [(x, t)]])
-    return [" ".join(t for _, t in sorted(parts)) for _, parts in rows]
+    return [(y, " ".join(t for _, t in sorted(parts))) for y, parts in rows]
 
 
 # ---------------------------------------------------------------- finding reports
@@ -217,7 +255,9 @@ def store_report(url: str, data: bytes, db_path: Path | None = None, now: dateti
 
 
 def _stored(db_path) -> set[str]:
-    return set(read_sql("SELECT report_ts_et FROM injury_report_files", path=db_path)["report_ts_et"])
+    # a report saved with no rows (read by an older version of this reader) is read again
+    return set(read_sql("SELECT report_ts_et FROM injury_report_files WHERE entries > 0",
+                        path=db_path)["report_ts_et"])
 
 
 def cutoffs_for_day(day: date, db_path: Path | None = None) -> list[datetime]:
