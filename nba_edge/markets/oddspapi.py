@@ -69,6 +69,46 @@ def bookmakers() -> list[str]:
     return [b.strip() for b in raw.split(",") if b.strip()][:3]
 
 
+def book_family(slug: str) -> str:
+    """'pinnacle+30' -> 'pinnacle': several slugs of one bookmaker count as one."""
+    return str(slug).split("+")[0]
+
+
+def value_books() -> list[str]:
+    """Bookmakers for today's prices (NBA_EDGE_VALUE_BOOKS): Pinnacle first, then the books you bet with."""
+    raw = os.environ.get("NBA_EDGE_VALUE_BOOKS", "pinnacle,sportybet,betway")
+    books = [b.strip() for b in raw.split(",") if b.strip()]
+    return books if any(book_family(b) == "pinnacle" for b in books) else ["pinnacle"] + books
+
+
+def monthly_budget() -> int:
+    """Quota requests the app may spend a month (NBA_EDGE_ODDSPAPI_MONTHLY_BUDGET; the free plan has 250)."""
+    try:
+        return max(0, int(os.environ.get("NBA_EDGE_ODDSPAPI_MONTHLY_BUDGET", "235")))
+    except ValueError:
+        return 235
+
+
+def _quota_key(now: datetime) -> str:
+    return f"oddspapi_quota_{now.astimezone(UTC):%Y-%m}"
+
+
+def quota_used(db_path: Path | None, now: datetime) -> int:
+    df = read_sql("SELECT value FROM schema_meta WHERE key = ?", (_quota_key(now),), path=db_path)
+    try:
+        return int(df["value"].iloc[0]) if not df.empty else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _add_quota(db_path: Path | None, now: datetime, n: int) -> None:
+    if n <= 0:
+        return
+    total = quota_used(db_path, now) + n
+    with get_connection(db_path) as conn:
+        conn.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)", (_quota_key(now), str(total)))
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -148,6 +188,10 @@ class OddsPapiClient:
     def markets(self) -> list[dict]:
         data = self.get("markets")
         return [m for m in (data or []) if isinstance(m, dict) and m.get("sportId") in (SPORT_ID, None)]
+
+    def odds(self, fixture_id: str, books: list[str]) -> dict | None:
+        """Current pre-game prices of one fixture (one quota request)."""
+        return self.get("odds", fixtureId=fixture_id, bookmakers=",".join(books))
 
     def historical(self, fixture_id: str, books: list[str] | None = None) -> dict | None:
         books = books or bookmakers()
@@ -324,7 +368,7 @@ def pair_sides(rows: list[dict], p1_is_home: bool) -> list[dict]:
     pref = {b: i for i, b in enumerate(bookmakers())}
     best: dict[tuple, dict] = {}
     for o in sorted(out, key=lambda o: pref.get(o["bookmaker"], 99)):
-        best.setdefault((o["market"], o["line"]), o)
+        best.setdefault((book_family(o["bookmaker"]), o["market"], o["line"]), o)
     return list(best.values())
 
 
@@ -445,7 +489,110 @@ def refresh(db_path: Path | None = None, days: int = 3, client: OddsPapiClient |
             counts[store_fixture(client, f, games, classified, db_path, now)] += 1
         t = t_end
     counts["quota_requests"] = client.quota_requests
+    _add_quota(db_path, now, client.quota_requests)
     return counts
+
+
+# ---------------------------------------------------------------- today's prices (value finder)
+
+def _as_history(odds: dict) -> dict:
+    """/odds answers carry one current price per outcome; shape it like /historical-odds for closing_prices."""
+    books = {}
+    for slug, book in ((odds or {}).get("bookmakerOdds") or {}).items():
+        if not isinstance(book, dict) or book.get("suspended") or book.get("bookmakerIsActive") is False:
+            continue
+        markets = {}
+        for mid, market in (book.get("markets") or {}).items():
+            if not isinstance(market, dict) or market.get("marketActive") is False:
+                continue
+            outcomes = {}
+            for oid, outcome in (market.get("outcomes") or {}).items():
+                entries = []
+                for e in _entries(outcome or {}):
+                    at = (e.get("changedAt") or e.get("bookmakerChangedAt") or (odds or {}).get("updatedAt")
+                          or _iso(_now()))
+                    entries.append({"createdAt": at, "price": e.get("price"), "active": e.get("active")})
+                outcomes[oid] = {"players": {"0": entries}}
+            markets[mid] = {"outcomes": outcomes}
+        books[slug] = {"markets": markets}
+    return {"bookmakers": books}
+
+
+def pregame(db_path: Path | None = None, hours: int = 30, client: OddsPapiClient | None = None,
+            now: datetime | None = None, refresh_hours: float = 20.0) -> dict:
+    """Today's prices from Pinnacle and your bookmakers for NBA games starting in the next ``hours`` hours.
+
+    One quota request for the fixtures list and one per game, at most once per game every ``refresh_hours``,
+    and never past the monthly budget (a request a day is kept back for the closing-line refresh)."""
+    if client is None and not api_key():
+        return {"skipped": "no NBA_EDGE_ODDSPAPI_KEY"}
+    init_db(db_path)
+    now = now or _now()
+    client = client or OddsPapiClient()
+    counts = {"fixtures": 0, "stored": 0, "no_prices": 0, "unmatched": 0, "error": 0, "fresh": 0, "budget": 0}
+    used = quota_used(db_path, now)
+    nxt = (now.astimezone(UTC).replace(day=1) + timedelta(days=32)).replace(day=1)
+    reserve = (nxt.date() - now.astimezone(UTC).date()).days        # one a day for the closing-line refresh
+    allowed = monthly_budget() - used - reserve
+    if allowed < 2:
+        return {**counts, "budget": 1, "quota_used": used}
+    classified = load_markets(client, db_path, now)
+    fixtures = client.fixtures(now - timedelta(hours=1), now + timedelta(hours=hours), status=None)
+    games = our_games(db_path, (now - timedelta(days=1)).astimezone(ET).date(),
+                      (now + timedelta(hours=hours) + timedelta(days=1)).astimezone(ET).date())
+    fresh_since = _iso(now - timedelta(hours=refresh_hours))
+    recent = set(read_sql("SELECT DISTINCT game_id FROM sharp_quotes WHERE fetched_at_utc >= ?", (fresh_since,),
+                          path=db_path)["game_id"])
+    books = value_books()
+    for f in sorted(fixtures, key=lambda f: str(f.get("startTime"))):
+        start = _ts(f.get("startTime"))
+        if f.get("tournamentId") not in (None, tournament_id()) or start is None or start <= now:
+            continue
+        counts["fixtures"] += 1
+        m = match_fixture(f, games)
+        if m is None:
+            counts["unmatched"] += 1
+            continue
+        game_id, p1_home = m
+        if game_id in recent:
+            counts["fresh"] += 1
+            continue
+        if client.quota_requests >= allowed:
+            counts["budget"] += 1
+            continue
+        try:
+            odds = client.odds(str(f.get("fixtureId")), books)
+        except OddsPapiError:
+            counts["error"] += 1
+            continue
+        rows = closing_prices(_as_history(odds or {}), now + timedelta(days=2), classified)
+        sides = pair_sides_all(rows, p1_home)
+        with get_connection(db_path) as conn:
+            conn.execute("DELETE FROM sharp_quotes WHERE game_id = ?", (game_id,))
+            for x in sides:
+                conn.execute("""INSERT OR REPLACE INTO sharp_quotes(game_id, bookmaker, market, line, line_key,
+                                    first_odds, second_odds, quoted_at_utc, tipoff_utc, external_fixture_id,
+                                    fetched_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                             (game_id, book_family(x["bookmaker"]), x["market"], x["line"],
+                              "" if x["line"] is None else f"{x['line']:g}", x["first_odds"], x["second_odds"],
+                              _iso(x["closing_at"]), _iso(start), str(f.get("fixtureId")), _iso(now)))
+        counts["stored" if sides else "no_prices"] += 1
+    counts["quota_requests"] = client.quota_requests
+    _add_quota(db_path, now, client.quota_requests)
+    counts["quota_used"] = quota_used(db_path, now)
+    return counts
+
+
+def pair_sides_all(rows: list[dict], p1_is_home: bool) -> list[dict]:
+    """pair_sides for every bookmaker asked for, not only the Pinnacle slugs."""
+    fams = sorted({r["bookmaker"] for r in rows})
+    out = []
+    for slug in fams:
+        out += pair_sides([r for r in rows if r["bookmaker"] == slug], p1_is_home)
+    best: dict[tuple, dict] = {}
+    for o in out:                        # pinnacle and pinnacle+30: keep the first slug that priced the line
+        best.setdefault((book_family(o["bookmaker"]), o["market"], o["line"]), o)
+    return list(best.values())
 
 
 def load_closes(db_path: Path | None = None) -> pd.DataFrame:

@@ -664,6 +664,20 @@ CREATE TABLE IF NOT EXISTS sharp_closes (
     fetched_at_utc      TEXT NOT NULL,
     PRIMARY KEY (game_id, source, bookmaker, market, line_key)
 );
+CREATE TABLE IF NOT EXISTS sharp_quotes (
+    game_id             TEXT NOT NULL,
+    bookmaker           TEXT NOT NULL,       -- book family: pinnacle, sportybet, betway ...
+    market              TEXT NOT NULL CHECK (market IN ('moneyline','spread','total')),
+    line                REAL,                -- home spread line / total line; NULL for moneyline
+    line_key            TEXT NOT NULL,
+    first_odds          REAL NOT NULL,       -- home (moneyline, spread) or over (total)
+    second_odds         REAL NOT NULL,       -- away or under
+    quoted_at_utc       TEXT,
+    tipoff_utc          TEXT,
+    external_fixture_id TEXT,
+    fetched_at_utc      TEXT NOT NULL,
+    PRIMARY KEY (game_id, bookmaker, market, line_key)
+);
 CREATE TABLE IF NOT EXISTS sharp_fetch_log (
     external_fixture_id TEXT PRIMARY KEY,
     game_id             TEXT,

@@ -164,7 +164,9 @@ def _leagues_cycle() -> None:
 def _free_data_extras() -> None:
     """Free data that sharpens the evidence; a failure is a warning and never fails the NBA pipeline.
     * official NBA injury report as it stood before yesterday's games (US Eastern);
-    * Pinnacle closing lines from OddsPapi's free plan, only when NBA_EDGE_ODDSPAPI_KEY is set.
+    * Pinnacle closing lines and today's prices from OddsPapi's free plan, only when NBA_EDGE_ODDSPAPI_KEY is set;
+    * phone alerts for prices above Pinnacle's fair odds (NBA_EDGE_VALUE_ALERTS=off turns them off);
+    * a few days of older injury reports per run (NBA_EDGE_INJURY_BACKFILL_SINCE, default 2025-10-21).
     NBA_EDGE_FREE_EXTRAS=off turns both off (the tests do, so they never touch the network)."""
     if os.environ.get("NBA_EDGE_FREE_EXTRAS", "on").strip().lower() in ("off", "0", "false", "no"):
         return
@@ -179,6 +181,22 @@ def _free_data_extras() -> None:
         print("pinnacle closes:", oddspapi.refresh(days=3), flush=True)
     except Exception as exc:  # noqa: BLE001
         _annotate("warning", f"pinnacle closes: {type(exc).__name__}: {exc}")
+    try:   # today's prices at Pinnacle and your bookmakers: the value finder (budget-guarded)
+        print("pinnacle today:", oddspapi.pregame(), flush=True)
+    except Exception as exc:  # noqa: BLE001
+        _annotate("warning", f"pinnacle today: {type(exc).__name__}: {exc}")
+    try:   # value bets vs Pinnacle -> one phone message, each bet once; held in quiet hours
+        if notify.configured() and not notify.quiet_now():
+            from nba_edge.markets import value
+            today = datetime.now(UTC).astimezone(ET).date()
+            print("value alerts:", value.send_alerts(today), flush=True)
+    except Exception as exc:  # noqa: BLE001
+        _annotate("warning", f"value alerts: {type(exc).__name__}: {exc}")
+    try:   # older injury reports, a few days per run, so injury impact can be tested
+        from nba_edge.players import injury_impact
+        print("injury backfill:", injury_impact.backfill(), flush=True)
+    except Exception as exc:  # noqa: BLE001
+        _annotate("warning", f"injury backfill: {type(exc).__name__}: {exc}")
 
 
 def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> None:
