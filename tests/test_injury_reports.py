@@ -93,3 +93,28 @@ def test_daily_run_calls_the_free_extras_and_survives_their_failure(db_path, mon
     called.clear()
     J._free_data_extras()
     assert called == []
+
+
+def test_rows_rebuilt_from_page_positions_put_wrapped_reasons_back():
+    """Real reports centre a wrapped reason on its row: part above the player's line, the rest below it."""
+    lines = [(120, "Injury Report: 12/14/26 06:45 PM"),
+             (110, "Game Date Game Time Matchup Team Player Name Current Status Reason"),
+             (100, "12/14/2026 07:00 (ET) BKN@DET Brooklyn Nets Jefferson, Joshua Out G League - On Assignment"),
+             (91, "Injury/Illness - Bilateral Patellar"), (86.5, "Murphy III, Trey Out"),
+             (82, "Tendinopathy Injury Management"),
+             (73, "Traore, Nolan Out Injury/Illness - Right Hamstring Strain"),
+             (64, "Injury/Illness - Left Knee Injury"), (59.5, "Wagner, Moritz Out"), (55, "Management"),
+             (46, "Saraf, Ben Out G League - Two- Way"),
+             (37, "Injury/Illness - Right Knee"), (32.5, "Detroit Pistons Jackson- Davis, Trayce Out"),
+             (28, "Tendinopathy"), (20, "Page 1 of 8")]
+    text = "\n".join(ir._merge_wrapped(lines))
+    assert ir.report_time("Injury\nReport:\n12/14/26\n06:45\nPM").hour == 18
+    rows = {r["player_name"]: r for r in ir.parse_report(text)}
+    assert list(rows) == ["Jefferson, Joshua", "Murphy III, Trey", "Traore, Nolan", "Wagner, Moritz", "Saraf, Ben",
+                          "Jackson-Davis, Trayce"]
+    assert rows["Murphy III, Trey"]["reason"] == "Injury/Illness - Bilateral Patellar Tendinopathy Injury Management"
+    assert rows["Traore, Nolan"]["reason"] == "Injury/Illness - Right Hamstring Strain"
+    assert rows["Wagner, Moritz"]["reason"] == "Injury/Illness - Left Knee Injury Management"
+    assert rows["Saraf, Ben"]["reason"] == "G League - Two-Way"
+    assert rows["Jackson-Davis, Trayce"]["team"] == "DET"
+    assert rows["Jackson-Davis, Trayce"]["reason"] == "Injury/Illness - Right Knee Tendinopathy"

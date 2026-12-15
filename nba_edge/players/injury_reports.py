@@ -55,8 +55,8 @@ _ROW = re.compile(
     r"(?:(?P<nys>NOT YET SUBMITTED)"
     r"|(?P<player>[^,\d][^,]*?,\s*\S.*?)\s+(?P<status>Out|Doubtful|Questionable|Probable|Available)\b\s*(?P<reason>.*))?"
     r"\s*$")
-_HEADER = re.compile(r"^(Injury Report:|Page \d+ of \d+|Game Date\s+Game Time)")
-_STAMP = re.compile(r"Injury Report:\s*(\d{2})/(\d{2})/(\d{2,4})\s+(\d{1,2}):(\d{2})\s*([AP]M)")
+_HEADER = re.compile(r"^(Injury\s+Report:|Page\s+\d+\s+of\s+\d+|Game\s+Date\s+Game\s+Time)")
+_STAMP = re.compile(r"Injury\s+Report:\s*(\d{2})/(\d{2})/(\d{2,4})\s+(\d{1,2}):(\d{2})\s*([AP]M)")
 
 
 # ---------------------------------------------------------------- parsing
@@ -106,9 +106,9 @@ def parse_report(text: str) -> list[dict]:
             rows.append({"game_date": ctx["date"], "game_time_et": ctx["time"], "matchup": ctx["matchup"],
                          "team": ctx["team"], "player_name": "", "status": "not_submitted", "reason": None})
             continue
-        reason = (g["reason"] or "").strip()
+        reason = re.sub(r"(\w)- (\w)", r"\1-\2", (g["reason"] or "").strip())   # "Two- Way" -> "Two-Way"
         last = {"game_date": ctx["date"], "game_time_et": ctx["time"], "matchup": ctx["matchup"],
-                "team": ctx["team"], "player_name": g["player"].strip(), "status": STATUSES[g["status"].lower()],
+                "team": ctx["team"], "player_name": re.sub(r"(\w)- (\w)", r"\1-\2", g["player"].strip()), "status": STATUSES[g["status"].lower()],
                 "reason": None if reason in ("", "-") else reason}
         rows.append(last)
     # one row per (game day, team, player): a player can appear once per report
@@ -122,9 +122,76 @@ def parse_report(text: str) -> list[dict]:
 
 
 def pdf_text(data: bytes) -> str:
+    """The report as one text line per printed row.
+
+    pypdf's plain extraction puts every word of the official report on its own line, so the words are put back
+    into rows by where they sit on the page (same height = same row, left to right)."""
     from pypdf import PdfReader
     reader = PdfReader(io.BytesIO(data))
-    return "\n".join(page.extract_text() or "" for page in reader.pages)
+    pages = []
+    for page in reader.pages:
+        lines = _page_lines(page)
+        pages.append("\n".join(_merge_wrapped(lines)) if lines else (page.extract_text() or ""))
+    return "\n".join(pages)
+
+
+def _merge_wrapped(lines: list[tuple[float, str]]) -> list[str]:
+    """Put each wrapped reason back on its player's row.
+
+    A reason that wraps is centred on its row, so its first part sits just above the player's line and the rest
+    just below. Each line that is only part of a reason goes to the player line nearest to it on the page."""
+    kinds = []
+    for _, text in lines:
+        m = _ROW.match(text)
+        if _HEADER.match(text) or _STAMP.search(text):
+            kinds.append("skip")
+        elif m and (m.group("player") or m.group("nys")):
+            kinds.append("player")
+        elif m:
+            kinds.append("context")
+        else:
+            kinds.append("reason")
+    players = [i for i, k in enumerate(kinds) if k == "player"]
+    above: dict[int, list[str]] = {i: [] for i in players}
+    below: dict[int, list[str]] = {i: [] for i in players}
+    for i, k in enumerate(kinds):
+        if k != "reason" or not players:
+            continue
+        y = lines[i][0]
+        j = min(players, key=lambda p: (abs(lines[p][0] - y), p < i))   # nearest; a tie goes to the row above
+        (above if j > i else below)[j].append(lines[i][1])
+    out = []
+    for i, (_, text) in enumerate(lines):
+        if kinds[i] == "reason" and players:
+            continue
+        if kinds[i] == "player":
+            m = _ROW.match(text)
+            head, inline = (text[:m.start("reason")], m.group("reason")) if m.group("player") else (text, "")
+            parts = [p for p in above[i] + [inline] + below[i] if p and p.strip()]
+            text = f"{head.rstrip()} {' '.join(parts)}".strip()
+        out.append(text)
+    return out
+
+
+def _page_lines(page, tol: float = 2.5) -> list[tuple[float, str]]:
+    chunks: list[tuple[float, float, str]] = []
+
+    def visit(text, cm, tm, font_dict, font_size):
+        t = " ".join((text or "").split())
+        if not t:
+            return
+        x = tm[4] * cm[0] + tm[5] * cm[2] + cm[4]
+        y = tm[4] * cm[1] + tm[5] * cm[3] + cm[5]
+        chunks.append((x, y, t))
+
+    page.extract_text(visitor_text=visit)
+    rows: list[list] = []                       # [y, [(x, text), ...]]
+    for x, y, t in sorted(chunks, key=lambda c: (-c[1], c[0])):
+        if rows and abs(rows[-1][0] - y) <= tol:
+            rows[-1][1].append((x, t))
+        else:
+            rows.append([y, [(x, t)]])
+    return [(y, " ".join(t for _, t in sorted(parts))) for y, parts in rows]
 
 
 # ---------------------------------------------------------------- finding reports
@@ -188,7 +255,9 @@ def store_report(url: str, data: bytes, db_path: Path | None = None, now: dateti
 
 
 def _stored(db_path) -> set[str]:
-    return set(read_sql("SELECT report_ts_et FROM injury_report_files", path=db_path)["report_ts_et"])
+    # a report saved with no rows (read by an older version of this reader) is read again
+    return set(read_sql("SELECT report_ts_et FROM injury_report_files WHERE entries > 0",
+                        path=db_path)["report_ts_et"])
 
 
 def cutoffs_for_day(day: date, db_path: Path | None = None) -> list[datetime]:
