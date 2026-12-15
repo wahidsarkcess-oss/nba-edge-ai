@@ -208,6 +208,9 @@ def _leg_card(r: dict) -> None:
                     f"Market to find: {r['slip_market'] or '-'}  \n"
                     f"Selection: {r['slip_outcome'] or '-'}  \n"
                     f"App's pick: {r['market'] or '-'} ({_fmt(r['model_prob'], '{:.0%}')} model probability)")
+        if isinstance(r.get("sb_market"), str):                   # unsupported legs have no SportyBet wording
+            st.markdown(f"On SportyBet: **{r['sb_match']}** ({r['sb_where']}, "
+                        f"{M.kickoff_sportybet(r['t'])}), under **{r['sb_market']}** tap **{r['sb_pick']}**")
         with st.container(horizontal=True, vertical_alignment="bottom"):
             st.metric("Reference price (app, not SportyBet)", _fmt(r["reference_price"]),
                       help="The price stored with this leg from the app's odds source. Not SportyBet's odds.")
@@ -318,6 +321,14 @@ def _saved_card(r: dict, can_remove: bool) -> None:
             color, label = VOID_LEG
         st.markdown(f"**Booking code** · App result: :{color}[**{label}**]")
         st.code(r["booking_code"], language=None)
+        try:
+            link = M.booking_code_link(r["booking_code"])
+        except ValueError:
+            link = None
+        if link:
+            st.link_button("Open on SportyBet", link, icon=":material/open_in_new:",
+                           help="Opens SportyBet Ghana with this booking code. If the betslip stays empty, paste the "
+                                "code into SportyBet's Booking Code box and tap Load. Nothing is placed or staked.")
         st.caption(f"Not checked with SportyBet. Saved {M.kickoff_gh(r.get('created_at'))} (Ghana time) · "
                    f"{len(r['legs'])} legs")
         if void_leg:
@@ -478,11 +489,15 @@ def _builder(load_error: str | None) -> None:
                  column_config={"Reference price (app)": st.column_config.NumberColumn(format="%.2f"),
                                 "SportyBet odds (you entered)": st.column_config.NumberColumn(format="%.2f")})
     usable = v[~v["blocking"]]
-    if not usable.empty:
-        st.caption("Legs to add on SportyBet (copy to your phone):" if ready else
+    checklist = M.checklist_text(usable)
+    if checklist:
+        st.caption("Legs to add on SportyBet, in SportyBet's own words (tap the copy icon, then add each leg on "
+                   "SportyBet and check its total):" if ready else
                    "Legs that have passed so far. The slip is not ready, so this is not the whole slip:")
-        st.code("\n".join(f"{M.kickoff_gh(r['t'])} | {r['match']} | {r['slip_market']} -> {r['slip_outcome']}"
-                          for r in usable.to_dict(orient="records")), language=None)
+        st.code(checklist, language=None, wrap_lines=True)
+        st.caption(f"SportyBet's wording was read on its public pages on {M.SPORTYBET_WORDING_CHECKED} and can "
+                   "change. Team and league names on SportyBet can be shorter (for example Man City). Times are "
+                   "Ghana time, the same as SportyBet Ghana shows.")
     st.caption(f"{s['limitation']} Market names above are plain descriptions; SportyBet's own wording can differ. "
                "Reference prices come from the app's odds source, not SportyBet. Nothing on this page places a bet "
                "or moves money.")

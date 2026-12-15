@@ -101,6 +101,8 @@ def test_every_leg_shows_sport_event_market_selection_kickoff_and_status(monkeyp
                      "Picked leg: `epl:99:o15`", "Blocked: missing leg",
                      "Not ready", "Not verified with SportyBet", "never creates a booking code"):
         assert expected in text, expected
+    assert "under **Winner (incl. overtime)** tap **Home (Boston Celtics)**" in text
+    assert "On SportyBet: **Boston Celtics vs New York Knicks** (Basketball > USA NBA" in text
     assert len([k for k in at.text_input if k.key.startswith("mix_odds_")]) == 4
     assert at.text_input(key=f"mix_odds_{NHL['key']}").disabled           # unsupported legs take no odds
     assert not at.success
@@ -121,7 +123,11 @@ def test_reference_and_sportybet_odds_stay_separate_and_slip_becomes_ready(monke
     assert table["Reference price (app)"].tolist()[:2] == [1.45, 1.80] and pd.isna(table["Reference price (app)"][2])
     assert table["SportyBet odds (you entered)"].tolist() == [1.50, 1.60, 1.30]
     assert table["Status"].tolist() == ["Ready", "Odds differ from the reference", "Ready"]
-    assert "Arsenal vs Everton | Total goals over/under 2.5 (90 minutes) -> Over 2.5" in at.code[0].value
+    checklist = at.code[0].value                                           # in SportyBet's own words
+    assert "Boston Celtics vs New York Knicks" in checklist
+    assert "Winner (incl. overtime): Home (Boston Celtics) @ 1.50" in checklist
+    assert "Arsenal vs Everton" in checklist and "Over/Under: Over 2.5 @ 1.60" in checklist
+    assert "Double Chance: Home or Draw @ 1.30" in checklist and "Saturday 05/01 20:00" in checklist
     assert at.session_state["acc_legs"] == [NBA["key"], EPL["key"], GHA["key"]]
 
 
@@ -517,6 +523,8 @@ def test_saving_a_ready_slip_stores_the_code_and_lists_it(monkeypatch, db_path, 
     assert [x["key"] for x in rec["legs"]] == [NBA["key"], EPL["key"]]
     assert [x["sportybet_odds"] for x in rec["legs"]] == [1.5, 1.8] and rec["legs"][0]["reference_price"] == 1.45
     assert "SB7Q2K" in [c.value for c in at.code]
+    links = [e.proto.url for e in at.get("link_button")]                # opens SportyBet with the code to load
+    assert links == ["https://www.sportybet.com/gh/?shareCode=SB7Q2K"]
     text = _text(at)
     assert "Not checked with SportyBet" in text and "No result yet" in text
     legs = next(d.value for d in at.dataframe if "App result (provisional)" in d.value.columns)

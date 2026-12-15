@@ -10,8 +10,10 @@ Two kinds of price, never mixed up:
                    NBA moneyline). A REFERENCE only - never SportyBet's odds.
   sportybet_odds   odds the user read on SportyBet and typed in. Only these count as SportyBet odds.
 
-Each leg is described in plain words (market to find, outcome to pick). SportyBet's exact market wording and its
-event / market / outcome ids are not verified (there is no official interface), so nothing here claims them, and a
+Each leg is described in plain words (market to find, outcome to pick) and, for the copy-ready checklist, in the
+words SportyBet Ghana's public pages showed on 2026-12-15 (``sportybet_wording``). SportyBet's event / market /
+outcome ids are not known to the app (there is no official interface, and SportyBet's terms forbid robots on its
+site, so nothing here reads SportyBet's pages or calls its servers), so nothing here claims them, and a
 leg whose market has no description is flagged, never swapped for another market. Booking codes are never generated
 or simulated: ``normalize_booking_code`` only catches obvious paste mistakes in a code the user copied from SportyBet;
 SportyBet's code format is not documented, so a stored code is always marked as not verified. No network requests.
@@ -29,6 +31,7 @@ import uuid
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -71,9 +74,31 @@ NBA_MARKETS = {
     "away": ("Winner, including overtime", "Away: {away}"),
 }
 
+# SportyBet Ghana's own wording, read on its public (signed-out) pages on 2026-12-15: the market heading on a game's
+# page and the button to tap under it. Used for the checklist below so each leg can be found by what SportyBet shows.
+# SportyBet can rename things at any time; nothing here is fetched from SportyBet or checked against it.
+SPORTYBET_WORDING_CHECKED = "2026-12-15"
+SB_SOCCER = {
+    "home": ("1X2", "Home"), "draw": ("1X2", "Draw"), "away": ("1X2", "Away"),
+    "dc1x": ("Double Chance", "Home or Draw"), "dc12": ("Double Chance", "Home or Away"),
+    "dcx2": ("Double Chance", "Draw or Away"),
+    "o05": ("Over/Under", "Over 0.5"), "o15": ("Over/Under", "Over 1.5"), "o25": ("Over/Under", "Over 2.5"),
+    "u35": ("Over/Under", "Under 3.5"), "u45": ("Over/Under", "Under 4.5"), "u55": ("Over/Under", "Under 5.5"),
+    "btts": ("GG/NG", "Yes"),
+    "h1o05": ("1st Half - Over/Under", "Over 0.5"),
+}
+SB_NBA = {"home": ("Winner (incl. overtime)", "Home"), "away": ("Winner (incl. overtime)", "Away")}
+SB_NBA_LEAGUE = "USA NBA"     # SportyBet's heading for NBA games (Basketball > USA NBA)
+
+# SportyBet Ghana loads a shared slip from a booking code in its betslip ("Booking Code" box, then "Load"). Links of
+# this form appear in SportyBet Ghana's own posts; the app has not opened one, so the link is offered as a shortcut
+# and the code is always shown for pasting by hand.
+SPORTYBET_GH = "https://www.sportybet.com/gh/"
+LOAD_LINK_VERIFIED = False
+
 MIXED_COLS = ["key", "match_key", "sport", "sportybet_sport", "competition", "match", "t", "market", "side",
               "model_prob", "reference_price", "slip_market", "slip_outcome", "supported", "unsupported_reason",
-              "malformed_fields"]
+              "malformed_fields", "sb_match", "sb_where", "sb_market", "sb_pick"]
 
 # validation statuses, in order of precedence; the first that applies is the leg's status
 MESSAGES = {
@@ -163,6 +188,63 @@ def describe(sport: str, side: str, match: str) -> tuple[str | None, str | None,
     return market, outcome.format(home=home, away=away), None
 
 
+def sportybet_match(sport: str | None, match: str | None) -> str | None:
+    """The game as SportyBet lists it: home team first, "Home vs Away" (the pool writes NBA games "Away @ Home")."""
+    if not match:
+        return None
+    if sport != "Soccer" and " @ " in match:
+        away, home = match.split(" @ ", 1)
+        return f"{home} vs {away}"
+    return match
+
+
+def sportybet_wording(sport: str | None, side: str | None, match: str | None,
+                      competition: str | None = None) -> tuple[str | None, str | None, str | None]:
+    """(where to look, market heading, button to tap) in SportyBet's own words, or (None, None, None) for a leg the
+    slip does not support. Home and Away carry the team's name so the right button is clear even if SportyBet lists
+    the teams in another order."""
+    table = SB_SOCCER if sport == "Soccer" else SB_NBA if sport == "NBA" else None
+    if table is None or side not in table or not match:
+        return None, None, None
+    home, away = _teams(sport, match)
+    market, pick = table[side]
+    pick = {"Home": f"Home ({home})", "Away": f"Away ({away})"}.get(pick, pick)
+    where = f"Basketball > {SB_NBA_LEAGUE}" if sport == "NBA" else f"Football > {competition or 'its league'}"
+    return where, market, pick
+
+
+def kickoff_sportybet(t) -> str:
+    """Kick-off the way SportyBet Ghana writes it (Ghana time, GMT), e.g. 'Saturday 19/12 12:30'."""
+    ts = _kickoff(t)
+    if ts is None:
+        return "Kick-off time unknown"
+    return ts.tz_convert(GH).strftime("%A %d/%m %H:%M")
+
+
+def checklist_text(legs: pd.DataFrame) -> str:
+    """A copy-ready list of the legs to add on SportyBet, in SportyBet's own words, one block per leg in pick order.
+    SportyBet odds the user typed are shown when present. Legs without SportyBet wording are left out (they are
+    blocked on the slip anyway)."""
+    blocks = []
+    rows = [r for r in legs.to_dict(orient="records") if _text(r.get("sb_market"))]   # NaN or None: no wording
+    for i, r in enumerate(rows, 1):
+        odds = _number(r.get("sportybet_odds"))
+        price = f" @ {odds:.2f}" if odds is not None and odds > 1.0 else ""
+        blocks.append(f"{i}. {r['sb_match']}\n"
+                      f"   {kickoff_sportybet(r.get('t'))} | {r['sb_where']}\n"
+                      f"   {r['sb_market']}: {r['sb_pick']}{price}")
+    if not blocks:
+        return ""
+    head = f"NBA Edge AI slip for SportyBet Ghana ({len(blocks)} leg{'s' if len(blocks) != 1 else ''})"
+    return head + "\n\n" + "\n".join(blocks)
+
+
+def booking_code_link(code: str | None) -> str:
+    """SportyBet Ghana's address with the booking code to load (the code itself is never created here). Raises
+    ValueError for an obvious paste mistake, like ``normalize_booking_code``."""
+    return f"{SPORTYBET_GH}?shareCode={quote(normalize_booking_code(code), safe='')}"
+
+
 def build(acc_legs: Iterable[str] | None, pool: pd.DataFrame | None) -> tuple[pd.DataFrame, list[str]]:
     """The mixed slip for the legs picked in the Accumulator Builder.
 
@@ -188,13 +270,17 @@ def build(acc_legs: Iterable[str] | None, pool: pd.DataFrame | None) -> tuple[pd
         else:
             market, outcome, reason = describe(fields["sport"], fields["side"], fields["match"])
         t = _kickoff(r.get("t"))
+        where, sb_market, sb_pick = (None, None, None) if reason else sportybet_wording(
+            fields["sport"], fields["side"], fields["match"], _text(r.get("competition")))
         rows.append({"key": k, "match_key": fields["match_key"], "sport": fields["sport"],
                      "sportybet_sport": SPORTS.get(fields["sport"]), "competition": _text(r.get("competition")),
                      "match": fields["match"], "t": pd.NaT if t is None else t, "market": _text(r.get("market")),
                      "side": fields["side"], "model_prob": fields["prob"],
                      "reference_price": _reference(r.get("price")), "slip_market": market, "slip_outcome": outcome,
                      "supported": reason is None, "unsupported_reason": reason,
-                     "malformed_fields": ", ".join(bad) if bad else None})
+                     "malformed_fields": ", ".join(bad) if bad else None,
+                     "sb_match": sportybet_match(fields["sport"], fields["match"]) if sb_market else None,
+                     "sb_where": where, "sb_market": sb_market, "sb_pick": sb_pick})
     return pd.DataFrame(rows, columns=MIXED_COLS), missing
 
 
