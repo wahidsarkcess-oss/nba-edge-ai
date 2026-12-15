@@ -79,6 +79,9 @@ PERSONAL_NAV = {
         P("app_pages/edge_today.py", "Today's Edge", ":material/bolt:",
           "The one page for game day: is there an edge yet, today's bets (often none), the lowest price worth "
           "taking, a check for your bookmaker's price and the record against Pinnacle's closing line."),
+        P("app_pages/live.py", "Live Matches", ":material/live_tv:",
+          "NBA and football games in progress: win chances from the live score, the clock and the team ratings, "
+          "refreshed every 30 seconds. Free live scores only; informational."),
         P("app_pages/today.py", "Today (all sports)", ":material/today:",
           "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
           "the soccer goals Top 10."),

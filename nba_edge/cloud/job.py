@@ -219,6 +219,13 @@ def _free_data_extras() -> None:
             print("points experiments:", {k: (v[0], v[1]["verdict"]) for k, v in res.items()}, flush=True)
     except Exception as exc:  # noqa: BLE001 - research never breaks the pipeline
         _annotate("warning", f"points experiment: {type(exc).__name__}: {exc}")
+    try:   # research log: live football chances from half-time vs the half-time score table, every four weeks
+        from nba_edge.leagues import live_experiment
+        if live_experiment.due():
+            res = live_experiment.run(progress=lambda m: None)
+            print("live experiments:", {k: (v[0], v[1]["verdict"]) for k, v in res.items()}, flush=True)
+    except Exception as exc:  # noqa: BLE001 - research never breaks the pipeline
+        _annotate("warning", f"live experiment: {type(exc).__name__}: {exc}")
 
 
 def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> None:

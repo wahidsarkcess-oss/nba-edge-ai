@@ -43,6 +43,7 @@ class PointsFit:
     sd_team: float
     sd_total: float
     n_games: int
+    sd_margin: float = 12.0   # spread of the final margin around the predicted margin (points)
 
     def predict(self, home, away, neutral: int = 0) -> tuple[float, float]:
         ih, ia = self.teams.get(home), self.teams.get(away)
@@ -96,7 +97,8 @@ def fit(games: pd.DataFrame, as_of, xi: float = XI, ridge: float = RIDGE, window
     tot = res[:m] + res[m:]
     return PointsFit(teams=teams, attack=beta[2:2 + n], defence=beta[2 + n:], mu=float(beta[0]),
                      home_adv=float(beta[1]), sd_team=float(np.sqrt(np.average(res ** 2, weights=ww))),
-                     sd_total=float(np.sqrt(np.average(tot ** 2, weights=w))), n_games=m)
+                     sd_total=float(np.sqrt(np.average(tot ** 2, weights=w))), n_games=m,
+                     sd_margin=float(np.sqrt(np.average((res[:m] - res[m:]) ** 2, weights=w))))
 
 
 def p_over(expected: float, line: float, sd: float) -> float:
