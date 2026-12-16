@@ -53,6 +53,12 @@ class TrainingConfig:
     elo_k: float = 20.0
     elo_home_advantage: float = 100.0
     elo_season_regression: float = 0.25
+    # --- recency ---
+    # weight of a training game halves every ``season_half_life`` seasons back from the newest fitted season
+    # (None = every season counts the same, the original behaviour)
+    season_half_life: float | None = None
+    # add the in-progress season's finished games to the final fit (the out-of-sample check is unchanged)
+    include_current_season: bool = False
     extra: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:

@@ -68,7 +68,7 @@ def record_prediction(pred: dict, game_id: str | None = None, tipoff_utc: str | 
     details = {k: pred.get(k) for k in ("model_probs", "weights", "models_agreeing", "models_total", "model_spread",
                                         "confidence_downgrades", "reliability", "inputs", "interval_source",
                                         "lineup_scenarios", "data_through", "raw_home_win_prob",
-                                        "live_calibration")}
+                                        "live_calibration", "neutral_site")}
     lu = pred.get("lineup") or {}
     details["lineup"] = {"uses_lineup": lu.get("uses_lineup"), "notes": lu.get("notes"),
                          "out": {s: t.get("out") for s, t in (lu.get("teams") or {}).items()},

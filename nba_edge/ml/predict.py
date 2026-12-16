@@ -111,9 +111,46 @@ def _evaluate(bundle: dict, X: pd.DataFrame) -> tuple[dict, dict, dict]:
     return probs, summarize_game(probs, bundle["class_weights"]), _score(bundle, X)
 
 
+def _matchup_row(cfg: TrainingConfig, home_id: int, away_id: int, game_date: str, tg: pd.DataFrame) -> pd.DataFrame:
+    aug = add_placeholder_games(tg, [(home_id, away_id, game_date)])
+    m, _ = build_matchups(aug, elo_kwargs=elo_kwargs(cfg))
+    row = m[m["game_id"] == "PRED000000"].reset_index(drop=True)
+    if row.empty:
+        raise ValueError("Could not build matchup features for this game.")
+    return row
+
+
+def _set_lineup(frame: pd.DataFrame, vals: dict) -> None:
+    for side in ("home", "away"):
+        for k, v in vals[side].items():
+            frame[f"{side}_{k}"] = v
+    frame["lineup_missing_value_diff"] = frame["home_lineup_missing_value"] - frame["away_lineup_missing_value"]
+    frame["lineup_available_value_diff"] = frame["home_lineup_available_value"] - frame["away_lineup_available_value"]
+
+
+def _swap_sides(vals: dict) -> dict:
+    return {"home": vals["away"], "away": vals["home"]}
+
+
+def _evaluate_site(bundle: dict, X: pd.DataFrame, X_swap: pd.DataFrame | None) -> tuple[dict, dict, dict]:
+    """Probabilities and scores for the listed home team. With ``X_swap`` (the same game with the teams' sides
+    swapped) the game is on a neutral court: each model's chance and each score is the average of the two
+    orientations, which removes the home-court effect the models learned."""
+    probs, summary, scores = _evaluate(bundle, X)
+    if X_swap is None:
+        return probs, summary, scores
+    p2, _, s2 = _evaluate(bundle, X_swap)
+    probs = {n: (probs[n] + 1.0 - p2[n]) / 2 for n in probs}
+    out = {}
+    for target, other in (("home_pts", "away_pts"), ("away_pts", "home_pts")):
+        per = {n: (scores[target]["models"][n] + s2[other]["models"][n]) / 2 for n in scores[target]["models"]}
+        out[target] = {"models": per, "ensemble": (scores[target]["ensemble"] + s2[other]["ensemble"]) / 2}
+    return probs, summarize_game(probs, bundle["class_weights"]), out
+
+
 def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, version: str | None = None,
                     db_path: Path | None = None, tg: pd.DataFrame | None = None,
-                    statuses: pd.DataFrame | None = None) -> dict:
+                    statuses: pd.DataFrame | None = None, neutral: bool = False) -> dict:
     if home_team_id == away_team_id:
         raise ValueError("Home and away teams must be different.")
     kind = None
@@ -126,21 +163,18 @@ def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, versio
     kind = kind or meta.get("kind", "research")
     cfg = TrainingConfig.from_dict(meta["config"])
     tg = load_team_games(db_path) if tg is None else tg
-    aug = add_placeholder_games(tg, [(home_team_id, away_team_id, game_date)])
-    m, _ = build_matchups(aug, elo_kwargs=elo_kwargs(cfg))
-    row = m[m["game_id"] == "PRED000000"].reset_index(drop=True)
-    if row.empty:
-        raise ValueError("Could not build matchup features for this game.")
-
+    row = _matchup_row(cfg, home_team_id, away_team_id, game_date, tg)
     lineup = _lineup_block(cfg, home_team_id, away_team_id, game_date, db_path, tg, statuses)
     if lineup["uses_lineup"]:
-        for side in ("home", "away"):
-            for k, v in lineup["headline"][side].items():
-                row[f"{side}_{k}"] = v
-        row["lineup_missing_value_diff"] = row["home_lineup_missing_value"] - row["away_lineup_missing_value"]
-        row["lineup_available_value_diff"] = row["home_lineup_available_value"] - row["away_lineup_available_value"]
+        _set_lineup(row, lineup["headline"])
     X = row[bundle["feature_columns"]]
-    probs, summary, scores = _evaluate(bundle, X)
+    X_swap = None
+    if neutral:   # no home court: score both orientations and average them (works for any model version)
+        row_swap = _matchup_row(cfg, away_team_id, home_team_id, game_date, tg)
+        if lineup["uses_lineup"]:
+            _set_lineup(row_swap, _swap_sides(lineup["headline"]))
+        X_swap = row_swap[bundle["feature_columns"]]
+    probs, summary, scores = _evaluate_site(bundle, X, X_swap)
     record = livecal.load_live_record(meta["version"], before=game_date, db_path=db_path)
     cal = livecal.live_calibration(meta["version"], before=game_date, record=record)
     raw_p = summary["home_win_prob"]
@@ -150,12 +184,12 @@ def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, versio
     if lineup["uses_lineup"]:
         for name, vals in lineup["scenarios"].items():
             Xs = X.copy()
-            for side in ("home", "away"):
-                for k, v in vals[side].items():
-                    Xs[f"{side}_{k}"] = v
-            Xs["lineup_missing_value_diff"] = Xs["home_lineup_missing_value"] - Xs["away_lineup_missing_value"]
-            Xs["lineup_available_value_diff"] = Xs["home_lineup_available_value"] - Xs["away_lineup_available_value"]
-            _, s2, sc2 = _evaluate(bundle, Xs)
+            _set_lineup(Xs, vals)
+            Xs_swap = None
+            if X_swap is not None:
+                Xs_swap = X_swap.copy()
+                _set_lineup(Xs_swap, _swap_sides(vals))
+            _, s2, sc2 = _evaluate_site(bundle, Xs, Xs_swap)
             scenarios[name] = {"home_win_prob": livecal.adjust(s2["home_win_prob"], cal),
                                "pred_home_pts": sc2["home_pts"]["ensemble"],
                                "pred_away_pts": sc2["away_pts"]["ensemble"]}
@@ -185,7 +219,7 @@ def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, versio
         "intervals": intervals, "interval_level": INTERVAL_LEVEL,
         "interval_source": q.get("source") if q else None, "interval_n": q.get("n") if q else None,
         "score_models": scores, "reliability": _reliability(meta, max(raw_p, 1 - raw_p), record),
-        "raw_home_win_prob": raw_p, "live_calibration": cal,
+        "raw_home_win_prob": raw_p, "live_calibration": cal, "neutral_site": bool(neutral),
         "lineup": {k: v for k, v in lineup.items() if k not in ("headline", "scenarios")},
         "lineup_scenarios": scenarios,
         "data_through": str(pd.to_datetime(tg["game_date"]).max().date()),
