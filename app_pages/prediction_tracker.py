@@ -61,12 +61,12 @@ if len(missed):
     with st.expander(f"{len(missed)} game(s) started with no prediction", icon=":material/warning:"):
         st.caption("No prediction was saved before tipoff, so these games are missing from the record. A phone "
                    "alert goes out when this happens, and when a game is due within 6 hours with no prediction yet.")
-        st.dataframe(missed.assign(
-            Score=[f"{a:.0f}-{h:.0f}" if pd.notna(h) and pd.notna(a) else "" for h, a in
-                   zip(missed["home_score"], missed["away_score"])])[
-            ["game_date", "away_team", "home_team", "Score", "status"]].rename(columns={
-                "game_date": "Date", "away_team": "Away", "home_team": "Home", "status": "Status"}),
-            hide_index=True, width="stretch")
+        lines = []
+        for r in missed.itertuples():
+            score = (f", final {r.away_score:.0f}-{r.home_score:.0f}"
+                     if pd.notna(r.home_score) and pd.notna(r.away_score) else "")
+            lines.append(f"- {r.game_date}: {r.away_team} @ {r.home_team}{score}")
+        st.markdown("\n".join(lines))
 
 with st.container(horizontal=True, vertical_alignment="bottom"):
     layout = st.segmented_control("View", ["Cards", "Table"], default="Cards", key="tr_layout")
