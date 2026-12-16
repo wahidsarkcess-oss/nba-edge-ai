@@ -140,7 +140,8 @@ def test_total_prices_parsed():
     assert (r["total_line"], r["total_over"], r["total_under"]) == (3.5, 2.2, 1.6667)
 
 
-def test_market_check_novig_flags_and_grading(league):
+def test_market_check_novig_flags_and_grading(league, monkeypatch):
+    monkeypatch.setenv("NBA_EDGE_GOALS_MODEL_WEIGHT", "1")   # the screener's own estimate, unshrunk
     with sqlite3.connect(league) as con:   # price the upcoming A v B at 2.5: over 2.10 / under 1.75
         con.execute("UPDATE league_games SET total_line=2.5, total_over=2.10, total_under=1.75 WHERE status='scheduled' "
                     "AND home_id='A'")
@@ -204,3 +205,22 @@ def test_morning_briefing_soccer(league, monkeypatch):
     _, body = notify.morning_message(league, now=up["t"] - timedelta(hours=2))
     assert "**Today's most likely pick**" in body and "1. ⚽ **2 or more goals** · " in body
     assert "A v B · 11:00 AM ET" in body and "C v D" not in body
+
+
+def test_estimate_is_pulled_toward_the_market(league, monkeypatch):
+    with sqlite3.connect(league) as con:
+        con.execute("UPDATE league_games SET total_line=2.5, total_over=2.10, total_under=1.75 WHERE status='scheduled' "
+                    "AND home_id='A'")
+    monkeypatch.delenv("NBA_EDGE_GOALS_MODEL_WEIGHT", raising=False)
+    df = goals.screen_league("epl", league)
+    r = df[(df["status"] == "scheduled") & (df["home_id"] == "A")].iloc[0]
+    w = goals.MODEL_WEIGHT_DEFAULT
+    assert r["est_over_raw"] == pytest.approx(r["p_o25"])
+    assert r["est_over"] == pytest.approx(r["mkt_over"] + w * (r["p_o25"] - r["mkt_over"]))
+    assert abs(r["est_over"] - r["mkt_over"]) <= abs(r["p_o25"] - r["mkt_over"])
+    monkeypatch.setenv("NBA_EDGE_GOALS_MODEL_WEIGHT", "0")
+    r0 = goals.screen_league("epl", league)
+    r0 = r0[(r0["status"] == "scheduled") & (r0["home_id"] == "A")].iloc[0]
+    assert r0["est_over"] == pytest.approx(r0["mkt_over"]) and not r0["value"]
+    monkeypatch.setenv("NBA_EDGE_GOALS_MODEL_WEIGHT", "oops")
+    assert goals.model_weight() == w

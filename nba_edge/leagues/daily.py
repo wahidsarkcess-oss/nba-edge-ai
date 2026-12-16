@@ -152,7 +152,13 @@ def predict(league: str, db_path: Path | None = None, now: datetime | None = Non
         probables = read_sql("SELECT * FROM league_probables WHERE league = ?", (league,),
                              path=db_path).set_index("game_id")
     rows = []
+    record = None
     for day, day_games in todo.groupby("date"):
+        cal = None
+        if params.dist == "soccer" and not hockey_league:   # match stated draw chances to the live record
+            from nba_edge.leagues import draw_calibration as drawcal
+            record = drawcal.load_record(db_path) if record is None else record
+            cal = drawcal.draw_calibration(day, db_path, record=record)
         season = int(day_games["season"].iloc[0])
         f = hockey.fit(hg, day, season, hockey.HockeyParams()) if hockey_league else model.fit(fit_games, day, season,
                                                                                               params)
@@ -168,6 +174,9 @@ def predict(league: str, db_path: Path | None = None, now: datetime | None = Non
             else:
                 pr = f.predict(r["home_id"], r["away_id"], int(r["neutral"]), params)
                 f_n = f.n_games
+                if cal and cal["active"] and pr.get("draw_prob") is not None:
+                    h, d, _ = drawcal.scale_draw(pr["home_win_prob"], pr["draw_prob"], cal["k"])
+                    pr = {**pr, "home_win_prob": h, "draw_prob": d}
             rows.append({**{k: r.get(k) for k in PRED_COLS if k in r}, "league": league, "created_at": stamp,
                          "model_version": version, "home_win_prob": pr["home_win_prob"],
                          "pred_home_pts": pr["pred_home_pts"], "pred_away_pts": pr["pred_away_pts"],
