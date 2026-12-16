@@ -61,7 +61,7 @@ def test_challenger_predicts_only_upcoming_games_the_live_model_predicted(db_pat
     _pred(db_path, "up", (NOW + timedelta(hours=5)).date().isoformat())
     _fx(db_path, "paris", 8, neutral=1)
     _pred(db_path, "paris", (NOW + timedelta(hours=8)).date().isoformat())
-    _fx(db_path, "started", -1, status="in_progress")
+    _fx(db_path, "started", -1, status="live")
     _pred(db_path, "started", NOW.date().isoformat())
     _fx(db_path, "nopred", 6)
     res = S.predict_shadows(db_path, NOW, version="v005")
