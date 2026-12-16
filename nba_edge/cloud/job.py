@@ -124,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if argv[0] in ("auto", "cycle", "run"):
         _leagues_cycle()
+        _nba_gap_check()
     if "run" in jobs:                 # once a day, with the daily run
         _free_data_extras()
 
@@ -159,6 +160,22 @@ def _leagues_cycle() -> None:
             health.mark_sent(msg[2])
     except Exception as exc:  # noqa: BLE001 - monitoring never breaks the pipeline
         _annotate("warning", f"league health check: {type(exc).__name__}: {exc}")
+
+
+def _nba_gap_check() -> None:
+    """NBA games that started with no prediction, or start soon without one -> a workflow warning every run and one
+    phone alert per game (held in quiet hours, not marked sent, so the first run after quiet hours sends it)."""
+    try:
+        from nba_edge import missed_games
+        msg = missed_games.gap_alert()
+        if not msg:
+            return
+        _annotate("warning", f"NBA predictions missing: {msg[0]}")
+        if notify.configured() and not notify.quiet_now() and notify.send(msg[0], msg[1], priority="high",
+                                                                           tags="warning", page="prediction_tracker"):
+            missed_games.mark_sent(msg[2])
+    except Exception as exc:  # noqa: BLE001 - monitoring never breaks the pipeline
+        _annotate("warning", f"NBA gap check: {type(exc).__name__}: {exc}")
 
 
 def _free_data_extras() -> None:

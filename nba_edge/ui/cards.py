@@ -57,7 +57,8 @@ def prediction_card(r: dict) -> str:
         if settled:
             score += f' · Final <b>{float(r["actual_away_pts"]):.0f}–{float(r["actual_home_pts"]):.0f}</b>'
     conf = str(r.get("uncertainty") or "")
-    conf_chip = f'<span class="edge-chip {CONF_COLOR.get(conf, "gray")}">{_e(conf)}</span>' if conf else ""
+    conf_txt = str(r.get("conf_text") or conf)   # 'lean · 60% live (48)' when the page adds the live record
+    conf_chip = f'<span class="edge-chip {CONF_COLOR.get(conf, "gray")}">{_e(conf_txt)}</span>' if conf else ""
     return (f'<div class="edge-card"><div class="edge-card-head"><div>'
             f'<div class="edge-teams">{_e(r["away_team"])}<span class="at">@</span>{_e(r["home_team"])}</div>'
             f'<div class="edge-meta">{_e(matchup(r["away_team"], r["home_team"], " at "))}</div>'

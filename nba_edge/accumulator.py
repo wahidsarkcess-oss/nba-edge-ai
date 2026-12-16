@@ -6,6 +6,9 @@ Pool of legs (upcoming only):
 * soccer match result - home / draw / away and double chance from the soccer model (predicted ~36 h ahead), with
   DraftKings prices for home / draw / away;
 * NBA, NFL, NHL and college basketball - the model's pick with the price saved at prediction (~24-36 h ahead).
+  NBA chances are adjusted for the model's live record (``ml.live_calibration``), and each NBA leg says whether
+  its price beats the market's fair price under the moneyline rule (``markets.moneyline_rule``); without that the
+  NBA pick is a lean, not a value bet.
 
 Legs from different matches are treated as independent: combined probability = product of the legs' probabilities;
 combined price = product of the legs' prices when every leg has one. Full-time football legs from the same match are
@@ -28,6 +31,8 @@ from nba_edge.leagues import LEAGUES
 
 ET = ZoneInfo("America/New_York")
 COLS = ["key", "match_key", "sport", "competition", "match", "t", "market", "side", "prob", "price", "source"]
+# NBA legs also carry these (other legs get NaN / False): the price check of the moneyline rule
+NBA_EXTRA = ["value", "beats_market"]
 
 
 def _soccer_goals(now, end, db_path) -> pd.DataFrame:
@@ -96,16 +101,82 @@ def _nba_picks(now, end, db_path) -> pd.DataFrame:
     p["t"] = pd.to_datetime(p["tipoff_utc"], utc=True, errors="coerce")
     p = p[(p["t"] > now) & (p["t"] <= end) & p["settled_at"].isna()]
     prices = _nba_prices(p, db_path)
+    fair = _nba_fair(p, db_path)
     rows = []
     for r in p.to_dict(orient="records"):
-        home = r["home_win_prob"] >= 0.5
+        ph = _nba_shown_prob(r, db_path)
+        home = ph >= 0.5
+        side = "home" if home else "away"
         team = r["home_team"] if home else r["away_team"]
+        price = prices.get((r["game_id"], side), np.nan)
+        f_home = fair.get(r["game_id"])
+        value = (price * (f_home if home else 1 - f_home) - 1) if f_home is not None and pd.notna(price) else np.nan
         rows.append({"key": f"nba:{r['game_id']}:pick", "match_key": f"nba:{r['game_id']}", "sport": "NBA",
                      "competition": "NBA", "match": f"{full_name(r['away_team'])} @ {full_name(r['home_team'])}",
-                     "t": r["t"], "market": f"{full_name(team)} to win", "side": "home" if home else "away",
-                     "prob": float(r["home_win_prob"] if home else 1 - r["home_win_prob"]),
-                     "price": prices.get((r["game_id"], "home" if home else "away"), np.nan), "source": "model"})
-    return pd.DataFrame(rows, columns=COLS)
+                     "t": r["t"], "market": f"{full_name(team)} to win", "side": side,
+                     "prob": float(ph if home else 1 - ph), "price": price, "source": "model",
+                     "value": value, "beats_market": _passes_price_rule(value)})
+    return pd.DataFrame(rows, columns=COLS + NBA_EXTRA)
+
+
+def _nba_shown_prob(r: dict, db_path) -> float:
+    """The NBA home-win chance adjusted for the model's live record (``ml.live_calibration``).
+
+    Predictions saved since that change already hold the adjusted chance (the raw one is in details_json); older
+    ones are adjusted here with the calibration fitted on games before the leg's date. The picked side never
+    changes."""
+    import json
+
+    from nba_edge.ml import live_calibration as LC
+    p = float(r["home_win_prob"])
+    try:
+        if json.loads(r.get("details_json") or "{}").get("raw_home_win_prob") is not None:
+            return p
+    except (TypeError, ValueError):
+        pass
+    try:
+        cal = _cal_cache(r["model_version"], str(r["game_date"])[:10], db_path)
+    except Exception:  # noqa: BLE001 - fall back to the stored chance
+        return p
+    return LC.adjust(p, cal)
+
+
+_CAL: dict = {}
+
+
+def _cal_cache(version: str, before: str, db_path) -> dict:
+    from nba_edge.ml import live_calibration as LC
+    k = (version, before, str(db_path))
+    if k not in _CAL:
+        _CAL[k] = LC.live_calibration(version, before=before, db_path=db_path)
+    return _CAL[k]
+
+
+def _nba_fair(p: pd.DataFrame, db_path) -> dict:
+    """{game_id: the market's fair home-win chance} (Pinnacle's no-vig chance, else the median of 3+ bookmakers),
+    as used by the moneyline price rule."""
+    if p.empty:
+        return {}
+    try:
+        from nba_edge.cloud.notify import moneyline_edges
+        edges = moneyline_edges(p, db_path)
+    except Exception:  # noqa: BLE001 - prices are optional
+        return {}
+    out = {}
+    for r in p.itertuples():
+        e = edges.get(r.prediction_id)
+        if e and e.get("fair") is not None and e.get("value_side"):
+            out[r.game_id] = float(e["fair"]) if e["value_side"] == "home" else 1 - float(e["fair"])
+    return out
+
+
+def _passes_price_rule(value) -> bool:
+    """True when the leg's price beats the market's fair price by the moneyline rule's margin (2-10 % by default)."""
+    from nba_edge.markets import moneyline_rule as ML
+    if value is None or pd.isna(value):
+        return False
+    hi = ML.max_value()
+    return bool(value >= ML.min_value() and (hi <= 0 or value <= hi))
 
 
 def _nba_prices(p: pd.DataFrame, db_path) -> dict:
@@ -135,13 +206,24 @@ def pool(days: int = 5, now: datetime | None = None, db_path: Path | None = None
         return pd.DataFrame(columns=COLS)
     out = pd.concat(parts, ignore_index=True)
     out["price"] = pd.to_numeric(out["price"], errors="coerce")
+    for c in NBA_EXTRA:
+        if c not in out:
+            out[c] = np.nan
+    out["value"] = pd.to_numeric(out["value"], errors="coerce")
+    out["beats_market"] = out["beats_market"].eq(True)
     return out.sort_values(["prob", "t"], ascending=[False, True]).reset_index(drop=True)
+
+
+def beats(x) -> bool:
+    """True only for a real True flag (NaN, None and missing are False)."""
+    return isinstance(x, (bool, np.bool_)) and bool(x)
 
 
 def label(r: dict) -> str:
     when = pd.Timestamp(r["t"]).tz_convert(ET).strftime("%a %b %d %I:%M %p").replace(" 0", " ")
     price = f" @ {r['price']:.2f}" if pd.notna(r.get("price")) else ""
-    return f"{when} · {r['match']} · {r['market']} ({r['prob']:.0%}){price}"
+    tag = " · beats market price" if beats(r.get("beats_market")) else ""
+    return f"{when} · {r['match']} · {r['market']} ({r['prob']:.0%}){price}{tag}"
 
 
 def combine(legs: pd.DataFrame, grid_fn=None, db_path: Path | None = None) -> dict:

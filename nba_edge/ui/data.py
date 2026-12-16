@@ -6,6 +6,8 @@ database. Any write (import, rebuild, reset) must call ``clear_caches``.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pandas as pd
 import streamlit as st
 
@@ -135,3 +137,25 @@ def teams(db: str) -> pd.DataFrame:
     tg = team_games(db)
     return (tg.sort_values("game_date").groupby("team_id")[["team_abbreviation", "team_name"]].last()
             .sort_values("team_abbreviation"))
+
+
+@st.cache_data(show_spinner=False, ttl=600)
+def label_rates(db: str) -> dict:
+    """Live won/settled counts per confidence label, per model version ({version: {label: {...}}})."""
+    from nba_edge.ml.live_calibration import label_hit_rates
+    try:
+        vers = read_sql("SELECT DISTINCT model_version FROM predictions WHERE settled_at IS NOT NULL",
+                        path=Path(db))["model_version"]
+    except Exception:
+        return {}
+    return {v: label_hit_rates(v, Path(db)) for v in vers}
+
+
+def with_label_rates(rows: pd.DataFrame, db: str) -> pd.DataFrame:
+    """Add ``conf_text`` ('lean · 60% live (48)') to prediction rows for the cards."""
+    from nba_edge.ml.live_calibration import label_chip_text
+    if rows is None or len(rows) == 0 or "uncertainty" not in rows or "model_version" not in rows:
+        return rows
+    rates = label_rates(db)
+    return rows.assign(conf_text=[label_chip_text(str(u or ""), rates.get(v, {})) if u else ""
+                                  for u, v in zip(rows["uncertainty"], rows["model_version"])])
