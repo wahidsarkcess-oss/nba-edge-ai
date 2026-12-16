@@ -549,6 +549,24 @@ BEGIN SELECT RAISE(ABORT, 'pregame updates are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS trg_pregame_updates_no_delete BEFORE DELETE ON pregame_updates
 BEGIN SELECT RAISE(ABORT, 'pregame updates cannot be deleted'); END;
 
+-- side-by-side monitoring (nba_edge.shadow): a challenger model predicts the same fixtures as the live model at
+-- the same moment, without being shown or used. Lets the two be compared on identical games. Append-only.
+CREATE TABLE IF NOT EXISTS shadow_predictions (
+    game_id          TEXT NOT NULL,
+    model_version    TEXT NOT NULL,
+    champion_version TEXT,
+    champion_prediction_id INTEGER,
+    created_at       TEXT NOT NULL,
+    game_date        TEXT NOT NULL,
+    home_team_id     INTEGER, away_team_id INTEGER,
+    home_win_prob    REAL NOT NULL,              -- as it would have been shown (live adjustment applied, if any)
+    raw_home_win_prob REAL,
+    pred_home_pts    REAL, pred_away_pts REAL,
+    PRIMARY KEY (game_id, model_version)
+);
+CREATE TRIGGER IF NOT EXISTS trg_shadow_predictions_immutable BEFORE UPDATE ON shadow_predictions
+BEGIN SELECT RAISE(ABORT, 'shadow predictions are immutable'); END;
+
 -- other leagues (nba_edge/leagues): ESPN scoreboard games; odds are the latest captured before tipoff
 CREATE TABLE IF NOT EXISTS league_games (
     league        TEXT NOT NULL,

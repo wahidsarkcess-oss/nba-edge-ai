@@ -268,7 +268,8 @@ def _models_tar(out: Path) -> list[str]:
     if not reg_path.exists():
         raise StorageError(f"no model registry at {reg_path}")
     reg = json.loads(reg_path.read_text(encoding="utf-8"))
-    active = {reg.get("active"), reg.get("active_production")} - {None}
+    # the side-by-side challenger (nba_edge.shadow) keeps its model file too, so it can keep predicting
+    active = {reg.get("active"), reg.get("active_production"), reg.get("challenger")} - {None}
     with tarfile.open(out, "w:gz") as tar:
         tar.add(reg_path, arcname="registry.json")
         for v in reg.get("versions", []):

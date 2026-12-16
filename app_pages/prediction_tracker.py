@@ -68,6 +68,33 @@ if len(missed):
             lines.append(f"- {r.game_date}: {r.away_team} @ {r.home_team}{score}")
         st.markdown("\n".join(lines))
 
+@st.cache_data(ttl=300, show_spinner=False)
+def _side_by_side_cached(db: str) -> dict:
+    from pathlib import Path
+
+    from nba_edge import shadow
+    return shadow.side_by_side(Path(db))
+
+
+try:
+    sbs = _side_by_side_cached(D.db_key())
+except Exception:  # noqa: BLE001 - informational
+    sbs = {"challenger": None}
+if sbs.get("challenger"):
+    with st.expander(f"Challenger {sbs['challenger']} vs the live model, same games", icon=":material/compare_arrows:"):
+        st.caption("The challenger predicts every game the live model predicts, at the same time, but its picks are "
+                   "never shown or used. Both are scored only on games both predicted. " + sbs.get("note", ""))
+        if sbs.get("metrics"):
+            from nba_edge.shadow import summary_table
+            t = summary_table(sbs)
+            lines = ["| " + " | ".join(t.columns) + " |", "|" + "---|" * len(t.columns)]
+            lines += ["| " + " | ".join(str(v) for v in row) + " |" for row in t.itertuples(index=False)]
+            b = sbs["comparison"]["brier"]
+            lines += ["", f"Brier difference (challenger minus live): {b['diff']:+.4f}, 95% range "
+                          f"{b['ci_low']:+.4f} to {b['ci_high']:+.4f}. Below zero means the challenger did better. "
+                          f"The live model changes only on the owner's say-so."]
+            st.markdown("\n".join(lines))
+
 with st.container(horizontal=True, vertical_alignment="bottom"):
     layout = st.segmented_control("View", ["Cards", "Table"], default="Cards", key="tr_layout")
     status = st.segmented_control("Show", ["All", "Pending", "Settled"], default="All", key="tr_filter")
