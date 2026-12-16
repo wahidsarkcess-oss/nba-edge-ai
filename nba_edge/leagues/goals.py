@@ -190,12 +190,27 @@ def screen_league(league: str, db_path: Path | None = None) -> pd.DataFrame:
 # side). So where a price exists the market is the better estimate; disagreements are only *tracked* (goals_flags)
 # to measure whether they ever pay. Nothing here is labelled value.
 VALUE_MIN_EDGE_PP = 5.0
+# Second check (2026-12-16, 352 priced finished fixtures, Dec 3-16): blending est = no-vig + w * (estimate - no-vig),
+# log loss was 0.679 at w=0 (market only), 0.680 at w=0.2, 0.683 at w=0.5 and 0.693 at w=1 (estimate only); the
+# 195 settled flags won 50.3% against an average stated 59.4%. So where a price exists the estimate is pulled most
+# of the way to the market: only a large disagreement still leaves a 5-point gap, and the stated chance is honest.
+MODEL_WEIGHT_DEFAULT = 0.2
+
+
+def model_weight() -> float:
+    """Share of the screener's disagreement with the no-vig price that is kept (0 = market only, 1 = unchanged)."""
+    import os
+    try:
+        return min(max(float(os.environ.get("NBA_EDGE_GOALS_MODEL_WEIGHT", MODEL_WEIGHT_DEFAULT)), 0.0), 1.0)
+    except ValueError:
+        return MODEL_WEIGHT_DEFAULT
 
 
 def _add_value(out: pd.DataFrame) -> None:
     """Compare the estimate with the bookmaker's over/under price at the posted line (2.5 or 3.5 goals).
 
-    Adds mkt_over / mkt_under (no-vig), est_over / est_under, value_side, value_edge_pp, value_price, value_ev
+    Adds mkt_over / mkt_under (no-vig), est_over / est_under (the screener's estimate pulled toward the no-vig
+    price, see ``model_weight``; est_over_raw is the unshrunk one), value_side, value_edge_pp, value_price, value_ev
     and value (disagreement >= VALUE_MIN_EDGE_PP and EV > 0). Other lines and markets have no price."""
     num = lambda c: pd.to_numeric(out[c], errors="coerce").to_numpy(float) if c in out else np.full(len(out), np.nan)  # noqa: E731
     o, u, line = num("total_over"), num("total_under"), num("total_line")
@@ -203,13 +218,15 @@ def _add_value(out: pd.DataFrame) -> None:
     with np.errstate(divide="ignore", invalid="ignore"):
         io, iu = 1 / o, 1 / u
         mo = np.where(ok, io / (io + iu), np.nan)
-    eo = np.where(ok, np.where(line == 2.5, out["p_o25"].to_numpy(float), 1 - out["p_u35"].to_numpy(float)), np.nan)
+    raw = np.where(ok, np.where(line == 2.5, out["p_o25"].to_numpy(float), 1 - out["p_u35"].to_numpy(float)), np.nan)
+    eo = mo + model_weight() * (raw - mo)   # shrunk toward the market (see MODEL_WEIGHT_DEFAULT)
     mu, eu = 1 - mo, 1 - eo
     over = (eo - mo) >= (eu - mu)
     edge = np.where(over, eo - mo, eu - mu) * 100
     price = np.where(over, o, u)
     est = np.where(over, eo, eu)
     out["mkt_over"], out["mkt_under"], out["est_over"], out["est_under"] = mo, mu, eo, eu
+    out["est_over_raw"] = raw
     out["value_side"] = np.where(ok, np.where(over, "over", "under"), None)
     out["value_edge_pp"] = np.where(ok, edge, np.nan)
     out["value_price"] = np.where(ok, price, np.nan)
