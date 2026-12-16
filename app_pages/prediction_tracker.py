@@ -21,6 +21,21 @@ st.button("Settle finished games", icon=":material/done_all:", on_click=_settle,
 if st.session_state.tr_msg:
     st.info(st.session_state.tr_msg, icon=":material/info:")
 
+@st.cache_data(ttl=300, show_spinner=False)
+def _missed_cached(db: str) -> pd.DataFrame:
+    from pathlib import Path
+
+    from nba_edge.missed_games import missed_games
+    return missed_games(Path(db))
+
+
+def _missed() -> pd.DataFrame:
+    try:
+        return _missed_cached(D.db_key())
+    except Exception:  # noqa: BLE001 - the list is informational
+        return pd.DataFrame(columns=["game_date", "away_team", "home_team", "home_score", "away_score", "status"])
+
+
 p = load_predictions()
 if p.empty:
     st.info("No predictions recorded yet. Use Daily Games or Predictions to make one.", icon=":material/fact_check:")
@@ -37,6 +52,21 @@ with st.container(horizontal=True):
     st.metric("Settled", len(settled), border=True)
     st.metric("Pending", len(p) - len(settled), border=True)
     st.metric("Accuracy (settled)", f"{settled['correct'].mean():.1%}" if len(settled) else "—", border=True)
+    missed = _missed()
+    st.metric("Not predicted", len(missed), border=True,
+              help="Games that started with no saved prediction (the pipeline did not run in time). They are not "
+                   "in the accuracy above, so the record is shown with them listed below.")
+
+if len(missed):
+    with st.expander(f"{len(missed)} game(s) started with no prediction", icon=":material/warning:"):
+        st.caption("No prediction was saved before tipoff, so these games are missing from the record. A phone "
+                   "alert goes out when this happens, and when a game is due within 6 hours with no prediction yet.")
+        st.dataframe(missed.assign(
+            Score=[f"{a:.0f}-{h:.0f}" if pd.notna(h) and pd.notna(a) else "" for h, a in
+                   zip(missed["home_score"], missed["away_score"])])[
+            ["game_date", "away_team", "home_team", "Score", "status"]].rename(columns={
+                "game_date": "Date", "away_team": "Away", "home_team": "Home", "status": "Status"}),
+            hide_index=True, width="stretch")
 
 with st.container(horizontal=True, vertical_alignment="bottom"):
     layout = st.segmented_control("View", ["Cards", "Table"], default="Cards", key="tr_layout")
@@ -55,7 +85,8 @@ if layout != "Table":
 
     n = st.session_state.setdefault("tr_cards", 24)
     recent = view.sort_values("prediction_id", ascending=False)
-    st.markdown(cards.cards_html(recent.head(n), cards.prediction_card), unsafe_allow_html=True)
+    st.markdown(cards.cards_html(D.with_label_rates(recent.head(n), D.db_key()), cards.prediction_card),
+                unsafe_allow_html=True)
     if len(recent) > n:
         st.button(f"Show more ({len(recent) - n} left)", icon=":material/expand_more:", key="tr_more", width="stretch",
                   on_click=lambda: st.session_state.update(tr_cards=n + 24))

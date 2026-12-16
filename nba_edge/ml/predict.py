@@ -8,7 +8,10 @@ disagreement, projected home/away scores, total and margin with intervals estima
 genuine out-of-sample residuals, lineup information (if the model uses it) and an
 uncertainty assessment.
 
-Confidence is derived from the calibrated probability only and is *downgraded* (never
+The win chance shown and recorded is the ensemble's chance adjusted for this model version's own
+live record (nba_edge.ml.live_calibration); the raw ensemble chance is kept as raw_home_win_prob.
+
+Confidence is derived from that adjusted probability only and is *downgraded* (never
 upgraded) when models disagree or lineup information is incomplete. Agreement between
 models is reported as a descriptive statistic; it is not evidence of correctness.
 """
@@ -24,6 +27,7 @@ from nba_edge.features import load_team_games
 from nba_edge.ml import registry
 from nba_edge.ml.config import TrainingConfig
 from nba_edge.ml.ensemble import summarize_game
+from nba_edge.ml import live_calibration as livecal
 from nba_edge.ml.evaluation import residual_quantiles, score_interval, wilson_interval
 from nba_edge.ml.matchups import build_matchups
 from nba_edge.ml.pregame import add_placeholder_games
@@ -63,7 +67,15 @@ def _residuals(meta: dict) -> dict:
     return q
 
 
-def _reliability(meta: dict, confidence: float) -> dict | None:
+def _reliability(meta: dict, confidence: float, record: pd.DataFrame | None = None) -> dict | None:
+    """Record of earlier picks at a similar confidence.
+
+    The live record of this model version comes first. The 2025-26 test season is used only when
+    there are too few live picks in the band, and it is labelled as scored with lineups known after
+    the game (so it tends to look better than live play)."""
+    live = livecal.live_band(confidence, record) if record is not None else None
+    if live:
+        return live
     preds = registry.load_test_predictions(meta["version"])
     if preds.empty:
         return None
@@ -75,7 +87,14 @@ def _reliability(meta: dict, confidence: float) -> dict | None:
     lo, hi = wilson_interval(correct, len(sub))
     season = meta["split"]["test_season"] or meta["split"]["validation_season"]
     return {"games": int(len(sub)), "correct": correct, "accuracy": correct / len(sub), "ci_low": lo, "ci_high": hi,
-            "band": [confidence - 0.05, confidence + 0.05], "test_season": season}
+            "band": [confidence - 0.05, confidence + 0.05], "test_season": season, "source": "test_season",
+            "label": f"Test season {season}, scored with lineups known after the game (likely better than live)"}
+
+
+def _apply_live(summary: dict, cal: dict) -> dict:
+    """Swap in the chance adjusted for the live record (same picked side, never further from 50%)."""
+    p = livecal.adjust(summary["home_win_prob"], cal)
+    return {**summary, "home_win_prob": p, "away_win_prob": 1.0 - p, "confidence": max(p, 1 - p)}
 
 
 def _score(bundle: dict, X: pd.DataFrame) -> dict:
@@ -122,6 +141,10 @@ def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, versio
         row["lineup_available_value_diff"] = row["home_lineup_available_value"] - row["away_lineup_available_value"]
     X = row[bundle["feature_columns"]]
     probs, summary, scores = _evaluate(bundle, X)
+    record = livecal.load_live_record(meta["version"], before=game_date, db_path=db_path)
+    cal = livecal.live_calibration(meta["version"], before=game_date, record=record)
+    raw_p = summary["home_win_prob"]
+    summary = _apply_live(summary, cal)
 
     scenarios = {}
     if lineup["uses_lineup"]:
@@ -133,7 +156,8 @@ def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, versio
             Xs["lineup_missing_value_diff"] = Xs["home_lineup_missing_value"] - Xs["away_lineup_missing_value"]
             Xs["lineup_available_value_diff"] = Xs["home_lineup_available_value"] - Xs["away_lineup_available_value"]
             _, s2, sc2 = _evaluate(bundle, Xs)
-            scenarios[name] = {"home_win_prob": s2["home_win_prob"], "pred_home_pts": sc2["home_pts"]["ensemble"],
+            scenarios[name] = {"home_win_prob": livecal.adjust(s2["home_win_prob"], cal),
+                               "pred_home_pts": sc2["home_pts"]["ensemble"],
                                "pred_away_pts": sc2["away_pts"]["ensemble"]}
         if "no_absences" in scenarios:
             base = scenarios["no_absences"]
@@ -160,7 +184,8 @@ def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, versio
         "pred_home_pts": hp, "pred_away_pts": ap, "pred_total": hp + ap, "pred_margin": hp - ap,
         "intervals": intervals, "interval_level": INTERVAL_LEVEL,
         "interval_source": q.get("source") if q else None, "interval_n": q.get("n") if q else None,
-        "score_models": scores, "reliability": _reliability(meta, summary["confidence"]),
+        "score_models": scores, "reliability": _reliability(meta, max(raw_p, 1 - raw_p), record),
+        "raw_home_win_prob": raw_p, "live_calibration": cal,
         "lineup": {k: v for k, v in lineup.items() if k not in ("headline", "scenarios")},
         "lineup_scenarios": scenarios,
         "data_through": str(pd.to_datetime(tg["game_date"]).max().date()),

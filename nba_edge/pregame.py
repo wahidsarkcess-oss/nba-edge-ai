@@ -81,7 +81,8 @@ def run_updates(db_path: Path | None = None, now=None, refresh_injuries: bool = 
         outs = {s: t.get("out") for s, t in (lu.get("teams") or {}).items()}
         details = {"estimated_effect": lu.get("estimated_effect"), "notes": lu.get("notes"),
                    "uncertain": {s: t.get("uncertain_rotation_players") for s, t in (lu.get("teams") or {}).items()},
-                   "injuries": out["injuries"]}
+                   "injuries": out["injuries"], "raw_home_win_prob": pred.get("raw_home_win_prob"),
+                   "live_calibration": pred.get("live_calibration")}
         row = (int(r.prediction_id), r.game_id, datetime.now(UTC).isoformat(timespec="seconds"), pred["version"],
                r.tipoff_utc, float(pred["home_win_prob"]), float(pred["pred_home_pts"]), float(pred["pred_away_pts"]),
                float(pred["pred_total"]), float(pred["pred_margin"]), int(bool(lu.get("complete"))),
@@ -105,7 +106,29 @@ def load_updates(db_path: Path | None = None, since_iso: str | None = None) -> p
     params: tuple = ()
     if since_iso:
         q, params = q + " WHERE u.created_at >= ?", (since_iso,)
-    return read_sql(q + " ORDER BY u.tipoff_utc, u.update_id", params, path=db_path)
+    return _same_scale(read_sql(q + " ORDER BY u.tipoff_utc, u.update_id", params, path=db_path))
+
+
+def _same_scale(df: pd.DataFrame) -> pd.DataFrame:
+    """Put the original chance on the same scale as the re-check.
+
+    Since the live-record adjustment (``ml.live_calibration``) a re-check holds the adjusted chance, while a
+    prediction saved before that change holds the raw one; comparing the two would show a move that no injury
+    caused. For such rows the original chance is adjusted with the re-check's own calibration."""
+    if df.empty:
+        return df
+    from nba_edge.ml.live_calibration import adjust
+    out = df.copy()
+    for i, r in out.iterrows():
+        try:
+            orig = json.loads(r["orig_details"] or "{}")
+            upd = json.loads(r["details_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        cal = upd.get("live_calibration")
+        if orig.get("raw_home_win_prob") is None and cal and cal.get("active"):
+            out.at[i, "orig_home_win_prob"] = adjust(float(r["orig_home_win_prob"]), cal)
+    return out
 
 
 def lineup_changes(row) -> dict:

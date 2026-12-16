@@ -9,6 +9,7 @@ import streamlit as st
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES
 from nba_edge.ui import cards
+from nba_edge.ui import data as D
 
 ET = ZoneInfo("America/New_York")
 now = datetime.now(UTC)
@@ -52,7 +53,7 @@ st.subheader(":material/sports_basketball: NBA", divider="orange")
 nba = _on_day(_nba())
 if len(nba):
     nba = nba.drop_duplicates("game_id", keep="last")   # latest model version per game
-    st.markdown(cards.cards_html(nba, cards.prediction_card), unsafe_allow_html=True)
+    st.markdown(cards.cards_html(D.with_label_rates(nba, D.db_key()), cards.prediction_card), unsafe_allow_html=True)
 else:
     st.caption("No NBA predictions for this day yet (made about 24 hours before tip-off).")
 

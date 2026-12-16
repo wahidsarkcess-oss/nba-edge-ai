@@ -94,7 +94,13 @@ def build() -> None:
         markets = st.multiselect("Markets", sorted(p["market"].unique(), key=str), placeholder="All markets",
                                  key="acc_markets", width=360)
         find = st.text_input("Team contains", key="acc_find", width=200)
+        nba_value = st.toggle("NBA: only prices that beat the market", value=False, key="acc_nba_value",
+                              help="Keep an NBA leg only when its price beats the market's fair price by 2-10% "
+                                   "(the moneyline rule). The model's NBA winner picks lost money at the prices "
+                                   "on offer (Nov 15 - Dec 15: 78-57, -21 units).")
     v = p[p["prob"] >= min_p]
+    if nba_value and "beats_market" in v:
+        v = v[(v["sport"] != "NBA") | v["beats_market"]]
     if sports:
         v = v[v["sport"].isin(sports)]
     if markets:
@@ -102,7 +108,9 @@ def build() -> None:
     if find:
         v = v[v["match"].str.contains(find, case=False, na=False)]
     st.caption(f"{len(v):,} selections match the filters (most likely first). Match-winner predictions appear about "
-               "24-36 hours before kick-off; soccer goals markets cover the whole window.")
+               "24-36 hours before kick-off; soccer goals markets cover the whole window. NBA chances are adjusted "
+               "for the model's live record (it was too sure of itself), and an NBA leg whose price does not beat the "
+               "market is a lean, not a value pick.")
     allp = p.set_index("key")
     # legs live in session state so they survive filter changes and can be added with a tap (phones)
     st.session_state["acc_legs"] = [k for k in st.session_state.get("acc_legs", []) if k in allp.index]
@@ -146,7 +154,10 @@ def build() -> None:
     st.dataframe(pd.DataFrame({
         "Kick-off (ET)": legs["t"].dt.tz_convert(A.ET).dt.strftime("%a %b %d %I:%M %p"),
         "Sport": legs["sport"], "Competition": legs["competition"], "Match": legs["match"],
-        "Selection": legs["market"], "Probability": legs["prob"], "Price": legs["price"]}).sort_values("Kick-off (ET)"),
+        "Selection": legs["market"], "Probability": legs["prob"], "Price": legs["price"],
+        "Beats market price": [("yes" if A.beats(b) else "no") if s == "NBA" else "-"
+                               for s, b in zip(legs["sport"], legs.get("beats_market", [None] * len(legs)))]})
+        .sort_values("Kick-off (ET)"),
         hide_index=True, width="stretch", column_config={
             "Probability": st.column_config.NumberColumn(format="percent"),
             "Price": st.column_config.NumberColumn(format="%.2f")})

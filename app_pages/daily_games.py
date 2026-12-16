@@ -13,6 +13,7 @@ from nba_edge.fixtures import (
 )
 from nba_edge.active_models import active_champions, active_total, champion_banner, short_version
 from nba_edge.ml import registry
+from nba_edge.ml.live_calibration import label_chip_text
 from nba_edge.players.availability import fetch_espn_injuries, injury_freshness
 from nba_edge.tracker import load_predictions
 from nba_edge.teams import matchup
@@ -253,7 +254,8 @@ def _card(r: dict) -> str:
         if pd.notna(p["actual_home_pts"]):
             result = (f'<span class="edge-chip {"green" if p["correct"] else "red"}">'
                       f'{"Correct" if p["correct"] else "Wrong"} · {e(str(p["actual_winner"]))} won</span>')
-        out.append(f'<div class="edge-foot"><span class="edge-chip {CONF_COLOR.get(conf, "gray")}">{e(conf)}</span>'
+        conf_txt = label_chip_text(conf, D.label_rates(DB).get(p["model_version"], {})) if conf else conf
+        out.append(f'<div class="edge-foot"><span class="edge-chip {CONF_COLOR.get(conf, "gray")}">{e(conf_txt)}</span>'
                    f'{lineup}{result}<span>#{int(p["prediction_id"])} · {e(str(p["model_version"]))} · 80% ranges'
                    '</span></div>')
         out.append(_market_row(p["prediction_id"], p["model_version"]))

@@ -131,11 +131,23 @@ elif r:
             st.caption(f"Scenario — questionable/doubtful players sit: {r['home_team']} {sc['home_win_prob']:.1%}, "
                        f"projected {sc['pred_home_pts']:.0f}–{sc['pred_away_pts']:.0f}.")
 
+    cal = r.get("live_calibration") or {}
+    if cal.get("active") and r.get("raw_home_win_prob") is not None:
+        raw = float(r["raw_home_win_prob"])
+        st.caption(f"Shown chance is adjusted for the model's live record: the ensemble said "
+                   f"{r['home_team']} {raw:.1%}, shown as {r['home_win_prob']:.1%}. {cal.get('note', '')}")
+    elif cal.get("note"):
+        st.caption(cal["note"])
     rel = r.get("reliability")
     if rel:
-        st.info(f"Out-of-sample record ({rel['test_season']}): {rel['games']} picks at similar confidence "
-                f"({rel['band'][0]:.0%}–{rel['band'][1]:.0%}) were {rel['accuracy']:.1%} correct "
-                f"(95% CI {rel['ci_low']:.1%}–{rel['ci_high']:.1%}).", icon=":material/history:")
+        where = rel.get("label") or f"Test season {rel.get('test_season')}"
+        msg = (f"{where}: {rel['games']} picks at similar confidence "
+               f"({rel['band'][0]:.0%}–{rel['band'][1]:.0%}) were {rel['accuracy']:.1%} correct "
+               f"(95% range {rel['ci_low']:.1%}–{rel['ci_high']:.1%}).")
+        if rel.get("source") == "live":
+            st.info(msg, icon=":material/history:")
+        else:
+            st.warning(msg, icon=":material/history:")
 
     c1, c2 = st.columns(2, gap="medium")
     with c1:
@@ -145,11 +157,15 @@ elif r:
             mp = pd.DataFrame({"model": [MODEL_LABELS[k] for k in r["model_probs"]],
                                "probability": list(r["model_probs"].values()),
                                "weight": [r["weights"].get(k, 0) for k in r["model_probs"]]})
-            mp = pd.concat([mp, pd.DataFrame([{"model": "Ensemble", "probability": r["home_win_prob"], "weight": 1}])])
+            ens = [{"model": "Ensemble", "probability": r.get("raw_home_win_prob", r["home_win_prob"]), "weight": 1}]
+            if (r.get("live_calibration") or {}).get("active"):
+                ens.append({"model": "Shown (live-adjusted)", "probability": r["home_win_prob"], "weight": 1})
+            mp = pd.concat([mp, pd.DataFrame(ens)])
             bars = alt.Chart(mp).mark_bar().encode(
                 x=alt.X("probability:Q", scale=alt.Scale(domain=[0, 1]), title=f"P({r['home_team']} win)"),
                 y=alt.Y("model:N", sort=None, title=None),
-                color=alt.condition("datum.model == 'Ensemble'", alt.value("#FF7A1A"), alt.value("#3BA3FF")),
+                color=alt.condition("datum.model == 'Ensemble' || datum.model == 'Shown (live-adjusted)'",
+                                    alt.value("#FF7A1A"), alt.value("#3BA3FF")),
                 tooltip=["model", alt.Tooltip("probability:Q", format=".3f"), alt.Tooltip("weight:Q", format=".2f")])
             rule = alt.Chart(pd.DataFrame({"x": [0.5]})).mark_rule(strokeDash=[4, 4], color="#8892a0").encode(x="x:Q")
             st.altair_chart(bars + rule, height=230, alt="Model probabilities")
@@ -180,6 +196,10 @@ st.caption(("Every game of the held-out test season, predicted by models that ne
             if kind == "research" else
             f"Every game of {season}, predicted by models fitted only on earlier seasons before the final refit.")
            + " These are the real historical results the evaluation metrics come from.")
+if meta.get("config", {}).get("lineup_features"):
+    st.warning("These games were scored with lineup inputs built from who actually played, which is not known "
+               "before tipoff, so this record tends to look better than live picks. The live record on the "
+               "Prediction Tracker is the fairer guide.", icon=":material/info:")
 pred = D.test_predictions(version)
 if pred.empty:
     st.caption("No out-of-sample predictions stored for this version.")
