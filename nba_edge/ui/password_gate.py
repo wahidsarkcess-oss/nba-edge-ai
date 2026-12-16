@@ -51,6 +51,8 @@ def require_password() -> None:
     if st.session_state.get(_OK) and st.session_state.get(access.ROLE_KEY) in access.ROLES:
         return
     st.session_state[_OK] = False      # signed in before roles existed: sign in again to get a role
+    from nba_edge.ui import theme
+    st.html(theme.CSS)                 # same look on the sign-in screen
     _, mid, _ = st.columns([1, 2, 1])
     with mid:
         st.title(":material/sports_basketball: NBA EDGE AI")
