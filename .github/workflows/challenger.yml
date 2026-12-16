@@ -1,0 +1,74 @@
+name: NBA challenger
+
+# Trains a challenger NBA model and compares it with the deployed one on the same live games.
+# Read-only for production: it downloads public copies of the database and the deployed model from the
+# "data-store" release, trains into a scratch folder, and uploads the report and the challenger as a
+# workflow artifact. It never writes to the data store, the repo or the app. The challenger replaces the
+# deployed model only after the owner says yes.
+# Runs on pushes to claude/phase2-* branches (and by hand once this file is on the default branch).
+on:
+  push:
+    branches:
+      - "claude/phase2-*"
+    paths:
+      - "scripts/nba_challenger.py"
+      - "nba_edge/ml/**"
+      - ".github/workflows/challenger.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: challenger-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  challenger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHONUNBUFFERED: "1"
+      NBA_EDGE_STORAGE_REPO: ""
+      NBA_EDGE_NTFY_TOPIC: ""
+      STORE: https://github.com/${{ github.repository }}/releases/download/data-store
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.15"
+
+      - name: Restore virtual environment
+        id: venv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: test-venv-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.txt') }}
+
+      - name: Install dependencies
+        if: steps.venv.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip
+          .venv/bin/pip install --quiet -r requirements.txt
+
+      - name: Download read-only copies of the database and the deployed model
+        run: |
+          mkdir -p work/base
+          curl -fsSL "$STORE/nba_edge.db.gz" -o work/nba_edge.db.gz
+          gunzip work/nba_edge.db.gz
+          curl -fsSL "$STORE/models.tar.gz" -o work/models.tar.gz
+          tar -xzf work/models.tar.gz -C work/base
+
+      - name: Train and compare
+        run: |
+          .venv/bin/python scripts/nba_challenger.py --db work/nba_edge.db --base-models work/base --out work/out
+          cat work/out/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nba-challenger
+          path: work/out
+          retention-days: 30
