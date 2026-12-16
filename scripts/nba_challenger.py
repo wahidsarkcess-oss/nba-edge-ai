@@ -117,6 +117,8 @@ def main(argv=None) -> int:
     ap.add_argument("--half-life", type=float, default=3.0)
     ap.add_argument("--split-date", default="2026-12-01")
     ap.add_argument("--quick", action="store_true", help="fewer trees (for a smoke test)")
+    ap.add_argument("--weights", choices=("robust", "optimal"), default="robust",
+                    help="ensemble weights: robust (guards against weak models and small samples) or optimal")
     a = ap.parse_args(argv)
     a.out.mkdir(parents=True, exist_ok=True)
 
@@ -140,12 +142,12 @@ def main(argv=None) -> int:
     current = current_seasons(audit)
     hca, hca_scores = choose_hca(a.db, base_cfg, complete[-3:])
     cfg = replace(base_cfg, lineup_features=False, season_half_life=a.half_life, elo_home_advantage=hca,
-                  include_current_season=True)
+                  include_current_season=True, weight_method=a.weights)
     report = {"deployed_version": deployed, "complete_seasons": complete, "current_seasons": current,
               "hca_log_loss_last_3_completed": hca_scores, "chosen_hca": hca,
               "challenger_config": {k: v for k, v in cfg.to_dict().items()
                                     if k in ("lineup_features", "season_half_life", "elo_home_advantage",
-                                             "include_current_season", "n_estimators")}}
+                                             "include_current_season", "n_estimators", "weight_method")}}
 
     m_all, mstats = load_matchups(a.db, cfg)
     mp, Xp = _prepare(m_all, cfg)

@@ -163,6 +163,9 @@ def side_by_side(db_path: Path | None = None, version: str | None = None, min_ga
                    "no_clear_difference": "No clear difference yet on the same games.",
                    "too_few_games": f"{len(d)} of {min_games} paired games so far; too early to judge."}[out["verdict"]]
     out["brier_diff"] = b["diff"]
+    from nba_edge.ml.champion_gate import evaluate as gate   # the stricter promotion checks, never automatic
+    g = gate(d)
+    out["gate"] = {k: g.get(k) for k in ("decision", "passed", "checks", "reasons")}
     return out
 
 

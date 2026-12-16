@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from nba_edge import score_engine, uncertainty
 from nba_edge.features import load_team_games
 from nba_edge.ml import registry
 from nba_edge.ml.config import TrainingConfig
@@ -150,7 +151,8 @@ def _evaluate_site(bundle: dict, X: pd.DataFrame, X_swap: pd.DataFrame | None) -
 
 def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, version: str | None = None,
                     db_path: Path | None = None, tg: pd.DataFrame | None = None,
-                    statuses: pd.DataFrame | None = None, neutral: bool = False) -> dict:
+                    statuses: pd.DataFrame | None = None, neutral: bool = False,
+                    stale_reasons: list | None = None) -> dict:
     if home_team_id == away_team_id:
         raise ValueError("Home and away teams must be different.")
     kind = None
@@ -209,6 +211,32 @@ def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, versio
             intervals[key] = score_interval(point, q[key], INTERVAL_LEVEL)
     level, downgrades = confidence_level(summary["home_win_prob"], summary["model_spread"], lineup["complete"])
     r = row.iloc[0]
+    data_through = str(pd.to_datetime(tg["game_date"]).max().date())
+    # part 2: what is missing or old, wider ranges when information is incomplete (raw ranges kept)
+    fresh = lineup.get("injury_freshness") or {}
+    unc = uncertainty.assess(game_date, data_through=data_through,
+                             lineup_complete=lineup["complete"] if lineup["uses_lineup"] else None,
+                             injury_stale=fresh.get("stale") if fresh else None,
+                             games_played=(r["home_games_played_season"], r["away_games_played_season"]),
+                             neutral=neutral, calibration_active=bool(cal.get("active")),
+                             stale_reasons=stale_reasons)
+    intervals_raw = dict(intervals)
+    intervals = uncertainty.widen_intervals(intervals, unc["widen"])
+    level, more = uncertainty.adjust_confidence(level, CONFIDENCE_LEVELS, unc["info_quality"])
+    downgrades = downgrades + more
+    reliability = _reliability(meta, max(raw_p, 1 - raw_p), record)
+    score_challenger = None
+    try:   # side-by-side NBA score challenger; never allowed to break the prediction
+        score_challenger = score_engine.nba_score_challenger(tg, home_team_id, away_team_id, game_date, hp, ap,
+                                                             neutral=neutral, widen=unc["widen"])
+    except Exception as exc:  # noqa: BLE001
+        score_challenger = {"error": f"{type(exc).__name__}: {exc}"}
+    champion_scores = {"pred_home_pts": hp, "pred_away_pts": ap}
+    score_source = "champion"
+    if score_engine.nba_score_mode() == "blend" and score_challenger and "pred_home_pts" in score_challenger:
+        hp, ap = score_challenger["pred_home_pts"], score_challenger["pred_away_pts"]
+        intervals = {k: tuple(v) for k, v in score_challenger["intervals"].items()}
+        score_source = "blend"
     return {
         "version": meta["version"], "model_kind": kind,
         "home_team": r["home_team"], "away_team": r["away_team"], "game_date": game_date,
@@ -218,11 +246,15 @@ def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, versio
         "pred_home_pts": hp, "pred_away_pts": ap, "pred_total": hp + ap, "pred_margin": hp - ap,
         "intervals": intervals, "interval_level": INTERVAL_LEVEL,
         "interval_source": q.get("source") if q else None, "interval_n": q.get("n") if q else None,
-        "score_models": scores, "reliability": _reliability(meta, max(raw_p, 1 - raw_p), record),
+        "intervals_raw": intervals_raw, "score_source": score_source, "champion_scores": champion_scores,
+        "score_challenger": score_challenger,
+        "uncertainty": unc, "uncertainty_report": uncertainty.report(summary["home_win_prob"], probs,
+                                                                     summary.get("model_spread"), reliability, unc),
+        "score_models": scores, "reliability": reliability,
         "raw_home_win_prob": raw_p, "live_calibration": cal, "neutral_site": bool(neutral),
         "lineup": {k: v for k, v in lineup.items() if k not in ("headline", "scenarios")},
         "lineup_scenarios": scenarios,
-        "data_through": str(pd.to_datetime(tg["game_date"]).max().date()),
+        "data_through": data_through,
         "inputs": {"home_elo": r["home_elo_pre"], "away_elo": r["away_elo_pre"],
                    "elo_home_prob": r["elo_home_prob"], "home_net_rtg_l10": r["home_net_rtg_l10"],
                    "away_net_rtg_l10": r["away_net_rtg_l10"], "home_rest_days": r["home_rest_days"],

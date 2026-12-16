@@ -59,6 +59,11 @@ class TrainingConfig:
     season_half_life: float | None = None
     # add the in-progress season's finished games to the final fit (the out-of-sample check is unchanged)
     include_current_season: bool = False
+    # --- ensemble weights ---
+    # "optimal": log-loss-optimal weights on the validation rows (the original behaviour, kept so older versions
+    # retrain identically); "robust": the same, with ensemble.robust_weights' guards (weak models dropped, small
+    # samples get equal weights, shrinkage toward equal weights, a cap per model). Used by new challengers.
+    weight_method: str = "optimal"
     extra: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
