@@ -118,6 +118,8 @@ def live_calibration(model_version: str | None, before: str | None = None, db_pa
                      record: pd.DataFrame | None = None) -> dict:
     """Calibration for one model version, fitted only on games before ``before``."""
     rec = load_live_record(model_version, before, db_path) if record is None else record
+    if record is not None and before is not None and len(rec):   # a passed-in record never leaks later games
+        rec = rec[rec["game_date"].astype(str) < str(before)[:10]]
     n = int(len(rec))
     out = {"model_version": model_version, "games": n, "min_games": MIN_GAMES, "slope": 1.0, "active": False,
            "through": str(rec["game_date"].max()) if n else None}

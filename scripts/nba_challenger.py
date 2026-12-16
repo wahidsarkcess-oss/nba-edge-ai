@@ -206,7 +206,9 @@ def to_markdown(r: dict) -> str:
         lines += ["", f"Brier difference (challenger minus deployed): {b['mean']:+.4f}, 95% range "
                       f"{b['ci95'][0]:+.4f} to {b['ci95'][1]:+.4f}. Below zero means the challenger did better.",
                   ""]
-    lines += [f"Deployable challenger saved as **{r.get('C2_version')}** (not activated)."]
+    lines += [f"Deployable challenger saved as **{r.get('C2_version')}** (not activated).", "",
+              "The live adjustment is fitted per model version on that version's own settled live picks, so a "
+              "newly deployed model starts unadjusted until it has its own record."]
     return "\n".join(lines) + "\n"
 
 
