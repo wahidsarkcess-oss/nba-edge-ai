@@ -27,7 +27,7 @@ import pandas as pd
 from nba_edge.features import load_team_games
 from nba_edge.ml.audit import AuditReport, audit_database
 from nba_edge.ml.config import TrainingConfig
-from nba_edge.ml.ensemble import combine, optimize_weights
+from nba_edge.ml.ensemble import combine, optimize_weights, robust_weights
 from nba_edge.ml.evaluation import (
     baseline_average_scores,
     baseline_elo,
@@ -135,7 +135,11 @@ def _fit_phase(m: pd.DataFrame, X: pd.DataFrame, fit: pd.Series, score: pd.Serie
 def _weights(ph: _Phase, m: pd.DataFrame, fit: pd.Series, score: pd.Series, cfg: TrainingConfig):
     names = list(cfg.classifiers)
     y = m.loc[score, "home_win"].astype(int).to_numpy()
-    w = optimize_weights(np.column_stack([ph.probs[n] for n in names]), y, "logloss")
+    preds = np.column_stack([ph.probs[n] for n in names])
+    if getattr(cfg, "weight_method", "optimal") == "robust":
+        w, _ = robust_weights(preds, y, names)
+    else:
+        w = optimize_weights(preds, y, "logloss")
     class_w = dict(zip(names, map(float, w)))
     score_w = {}
     for target in SCORE_TARGETS:

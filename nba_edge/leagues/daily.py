@@ -129,6 +129,13 @@ def predict(league: str, db_path: Path | None = None, now: datetime | None = Non
     now = now or datetime.now(UTC)
     params = params or model.params_for(league)
     version = MODEL_VERSION[league]
+    # part 2: optional mixed goal rates (home from this model, away from Dixon-Coles), off by default and
+    # recorded under its own version so its record never mixes with the current model's
+    from nba_edge import score_engine
+    mixed = score_engine.football_rates_mode() == "mixed" and bool(LEAGUES[league].get("three_way")) \
+        and LEAGUES[league].get("model") != "hockey"
+    if mixed:
+        version = version + score_engine.MIXED_VERSION_SUFFIX
     games = model.prepare(store.load_games(league, db_path))
     if games.empty:
         return 0
@@ -164,6 +171,10 @@ def predict(league: str, db_path: Path | None = None, now: datetime | None = Non
                                                                                               params)
         if f is None:
             continue
+        dcf = None
+        if mixed:
+            from nba_edge.leagues import dixon_coles
+            dcf = dixon_coles.fit(fit_games, day)
         for r in day_games.to_dict(orient="records"):
             if hockey_league:
                 pb = probables.loc[r["game_id"]] if r["game_id"] in probables.index else {}
@@ -174,6 +185,12 @@ def predict(league: str, db_path: Path | None = None, now: datetime | None = Non
             else:
                 pr = f.predict(r["home_id"], r["away_id"], int(r["neutral"]), params)
                 f_n = f.n_games
+                if dcf is not None and dcf.known(r["away_id"]):
+                    dh, da = dcf.rates(r["home_id"], r["away_id"], int(r["neutral"]))
+                    hp, ap = score_engine.football_goal_rates(pr["pred_home_pts"], pr["pred_away_pts"], dh, da)
+                    ph, pd_, _ = model.outcome_probs(hp, ap, params)
+                    pr = {**pr, "pred_home_pts": hp, "pred_away_pts": ap, "pred_margin": hp - ap,
+                          "pred_total": hp + ap, "home_win_prob": ph, "draw_prob": pd_}
                 if cal and cal["active"] and pr.get("draw_prob") is not None:
                     h, d, _ = drawcal.scale_draw(pr["home_win_prob"], pr["draw_prob"], cal["k"])
                     pr = {**pr, "home_win_prob": h, "draw_prob": d}

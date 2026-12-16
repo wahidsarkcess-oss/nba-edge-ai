@@ -567,6 +567,28 @@ CREATE TABLE IF NOT EXISTS shadow_predictions (
 CREATE TRIGGER IF NOT EXISTS trg_shadow_predictions_immutable BEFORE UPDATE ON shadow_predictions
 BEGIN SELECT RAISE(ABORT, 'shadow predictions are immutable'); END;
 
+-- champion/challenger decisions (nba_edge.ml.champion_gate): every review of a challenger against the live model
+-- on identical settled games, with the reasons it passed or failed. A promotion is only ever done by hand and
+-- refers to a passed decision (or records why it was forced). Append-only.
+CREATE TABLE IF NOT EXISTS model_decisions (
+    decision_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    decided_at     TEXT NOT NULL,
+    sport          TEXT NOT NULL,
+    market         TEXT NOT NULL,
+    champion       TEXT,
+    challenger     TEXT NOT NULL,
+    games          INTEGER NOT NULL,
+    decision       TEXT NOT NULL,              -- passed / rejected / too_few_games / promoted / promotion_refused
+    reasons_json   TEXT NOT NULL,
+    metrics_json   TEXT,
+    code_version   TEXT,
+    refers_to      INTEGER                     -- the review a promotion relied on
+);
+CREATE TRIGGER IF NOT EXISTS trg_model_decisions_immutable BEFORE UPDATE ON model_decisions
+BEGIN SELECT RAISE(ABORT, 'model decisions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_model_decisions_no_delete BEFORE DELETE ON model_decisions
+BEGIN SELECT RAISE(ABORT, 'model decisions cannot be deleted'); END;
+
 -- other leagues (nba_edge/leagues): ESPN scoreboard games; odds are the latest captured before tipoff
 CREATE TABLE IF NOT EXISTS league_games (
     league        TEXT NOT NULL,
