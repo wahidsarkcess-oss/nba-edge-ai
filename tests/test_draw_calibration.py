@@ -61,7 +61,7 @@ def test_load_record_rebuilds_the_models_own_chances(tmp_path):
     init_db(db)
     with sqlite3.connect(db) as con:
         con.execute("INSERT INTO league_games(league, game_id, season, game_date, home_id, away_id, status, "
-                    "home_score, away_score) VALUES ('epl','g1',2026,'2026-12-01','A','B','final',1,1)")
+                    "home_score, away_score, updated_at) VALUES ('epl','g1',2026,'2026-12-01','A','B','final',1,1,'2026-12-01')")
         con.execute("INSERT INTO league_predictions(league, game_id, created_at, model_version, game_date, home_id, "
                     "away_id, home_win_prob, pred_home_pts, pred_away_pts, draw_prob) VALUES "
                     "('epl','g1','2026-11-30T10:00:00','epl-goals-v1','2026-12-01','A','B',0.9,1.6,1.1,0.05)")
