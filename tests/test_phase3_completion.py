@@ -189,6 +189,20 @@ def test_results_staleness_detects_unimported_finals(db_path, sample_csv):
     assert s["missing_final_games"] == 1 and "not imported" in s["warnings"][0]
 
 
+def test_results_staleness_ignores_the_cup_final(db_path, sample_csv):
+    """The NBA Cup final (game id 006...) is never imported as a result, so it must not block predictions."""
+    from nba_edge.daily import results_staleness
+    from nba_edge.ingestion import import_csv_file
+    import_csv_file(sample_csv, db_path=db_path)
+    df = _sched(status=3, text="Final")
+    df["gameId"] = "0062600001"
+    rows = normalize_schedule(df, "2029-30")
+    assert rows.iloc[0]["game_type"] == "cup"
+    upsert_fixtures(rows, db_path)
+    s = results_staleness(db_path, [1, 2])
+    assert s["missing_final_games"] == 0 and s["warnings"] == []
+
+
 def test_refresh_all_continues_after_failures(db_path, monkeypatch):
     from nba_edge.daily import refresh_all
 
