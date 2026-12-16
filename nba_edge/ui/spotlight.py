@@ -76,15 +76,20 @@ def build(db_path=None, now=None) -> dict:
             "total_model": r.act_total_model,
             "margin": None if pd.isna(r.pred_margin) else float(r.pred_margin),
             "confidence": r.uncertainty or "", "lineup_complete": bool(r.lineup_complete),
-            # edge only when it is on the model's own pick
+            # model edge on its own pick (information only: the model alone is never a moneyline bet)
             "edge_pp": e["edge_pp"] if e and e["team"] == (r.home_team if home else r.away_team) else None,
             "odds": e["odds"] if e and e["team"] == (r.home_team if home else r.away_team) else None,
+            # a price that beats the market's fair odds (markets.moneyline_rule), on either team
+            "value": e["value"] if e and e.get("is_value") else None,
+            "value_team": e["value_team"] if e and e.get("is_value") else None,
+            "value_odds": e["value_odds"] if e and e.get("is_value") else None,
             "tip_ts": r.tip_ts,
         })
-    # spotlight: largest positive edge, else the most confident pick
-    with_edge = [x for x in picks if x["edge_pp"] is not None and x["edge_pp"] > 0]
-    top = max(with_edge, key=lambda x: x["edge_pp"]) if with_edge else max(picks, key=lambda x: x["prob"])
-    top["spotlight"] = "Top edge" if with_edge else "Most confident"
+    # spotlight: the largest value price (moneyline rule), else the most confident pick. The model's own edge is not
+    # used: its biggest disagreements with the bookmakers lost most often (Dec 2026 review, 3-14 at 10+ points).
+    with_value = [x for x in picks if x.get("value") is not None]
+    top = max(with_value, key=lambda x: x["value"]) if with_value else max(picks, key=lambda x: x["prob"])
+    top["spotlight"] = "Value price" if with_value else "Most confident"
     rest = sorted((x for x in picks if x is not top), key=lambda x: (x["tip_ts"], -x["prob"]))
     out["picks"] = [top, *rest]
     return out
@@ -124,8 +129,9 @@ def html_for(d: dict) -> str:
         return "".join(parts)
     t = picks[0]
     chips = []
-    if t["edge_pp"] is not None and t["edge_pp"] > 0:
-        chips.append(f'<span class="edge-chip green">Edge +{t["edge_pp"]:.1f} pp @ {t["odds"]:.2f}</span>')
+    if t.get("value") is not None:
+        chips.append(f'<span class="edge-chip green">Value: {e(str(t["value_team"]))} @ {t["value_odds"]:.2f} '
+                     f'(+{t["value"]:.1%})</span>')
     if t["confidence"]:
         chips.append(f'<span class="edge-chip {CONF_COLOR.get(t["confidence"], "gray")}">{e(t["confidence"])}</span>')
     if not t["lineup_complete"]:
@@ -145,8 +151,8 @@ def html_for(d: dict) -> str:
     if len(picks) > 1:
         cards = []
         for x in picks[1:]:
-            edge = (f'<span class="edge-chip green">+{x["edge_pp"]:.1f} pp</span>'
-                    if x["edge_pp"] is not None and x["edge_pp"] > 0 else "")
+            edge = (f'<span class="edge-chip green">Value {e(str(x["value_team"]))} @ {x["value_odds"]:.2f}</span>'
+                    if x.get("value") is not None else "")
             cards.append(
                 f'<div class="edge-mini">{_ring(x["prob"], 58)}<div><div class="edge-mini-pick">{e(x["pick"])}</div>'
                 f'<div class="edge-meta">{"vs" if x["pick_home"] else "@"} {e(x["opp"])} · {x["tip_et"]}</div>'

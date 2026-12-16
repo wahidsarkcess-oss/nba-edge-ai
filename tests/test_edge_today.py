@@ -49,8 +49,10 @@ def test_todays_bets_puts_bets_first_and_keeps_latest_model(db_path):
 
 def test_staked_rows_and_record_table():
     lg = pd.DataFrame([
-        {"source": "legacy", "tier": "LEGACY (every game)", "active_for_market": True, "market": "moneyline",
+        {"source": "ml_value", "tier": "VALUE PRICE", "active_for_market": True, "market": "moneyline",
          "status": "settled", "result": "win", "units": 0.8, "staked": 1.0, "clv": -0.02, "sharp_clv": 0.01},
+        {"source": "legacy", "tier": "LEGACY (every game)", "active_for_market": True, "market": "moneyline",
+         "status": "settled", "result": "loss", "units": -1.0, "staked": 1.0, "clv": -0.05, "sharp_clv": None},
         {"source": "v2", "tier": "LOW", "active_for_market": True, "market": "total", "status": "settled",
          "result": "loss", "units": -1.0, "staked": 1.0, "clv": None, "sharp_clv": None},
         {"source": "v2", "tier": "HIGH", "active_for_market": True, "market": "total", "status": "settled",
@@ -58,7 +60,7 @@ def test_staked_rows_and_record_table():
         {"source": "v2", "tier": "HIGH", "active_for_market": False, "market": "total", "status": "settled",
          "result": "win", "units": 0.9, "staked": 1.0, "clv": 0.02, "sharp_clv": None}])
     rows = et.staked_rows(lg)
-    assert len(rows) == 2                                   # LOW tier and the retired model are left out
+    assert len(rows) == 2               # LOW tier, the retired model and the legacy winner lean are left out
     t = et.record_table(rows).set_index("Market")
     assert t.loc["Moneyline", "CLV vs Pinnacle"] == pytest.approx(0.01)
     assert t.loc["Total", "Units"] == -1.0 and pd.isna(t.loc["Total", "CLV vs Pinnacle"])

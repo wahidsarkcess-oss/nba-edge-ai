@@ -92,7 +92,8 @@ def blend_weight(db_path: Path | None = None, ledger: pd.DataFrame | None = None
         try:
             from nba_edge.markets import sharp
             from nba_edge.performance import build_ledger
-            ledger = sharp.attach(build_ledger(db_path), sharp.load_closes(db_path), db_path)
+            ledger = sharp.attach(build_ledger(db_path, sources=("legacy", "v2")), sharp.load_closes(db_path),
+                                   db_path)
         except Exception:  # noqa: BLE001 - no ledger yet: keep the cautious default
             ledger = None
     return fit_weight(ledger)

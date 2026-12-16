@@ -56,14 +56,18 @@ def test_message_annotates_edge_without_filter(edb, monkeypatch):
 
 
 def test_filter_keeps_only_value_picks(edb, monkeypatch):
-    _game(edb, "0022500105", BOS, LAL, 0.60, [("A", "1.90", "2.00")])   # edge ~ +8.7 pp
-    _game(edb, "0022500106", NYK, MIA, 0.50, [("A", "1.95", "1.95")])   # edge 0
+    # model edge ~ +8.7 pp with one bookmaker: a lean, never a value bet (the moneyline price rule)
+    _game(edb, "0022500105", BOS, LAL, 0.60, [("A", "1.90", "2.00")])
+    # four bookmakers, D prices LAL 7.5% above the market's fair odds: the one value bet
+    _game(edb, "0022500106", NYK, MIA, 0.50, [("A", "1.90", "1.90"), ("B", "1.91", "1.91"), ("C", "1.92", "1.92"),
+                                              ("D", "1.75", "2.15")])
     _predict(edb, "0022500107", MIA, BOS, CREATED, 0.80)               # no odds -> never a value pick
     monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "3")
     title, body = notify.predictions_message(SINCE, edb)
     assert title == "NBA picks · Fri Jan 9: 1 value bet in 1 of 3 games"
-    assert "Los Angeles Lakers @ Boston Celtics" in body and "Miami Heat @ New York Knicks" not in body and "🔥" in body
-    monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "20")
+    assert "Miami Heat @ New York Knicks" in body and "Los Angeles Lakers @ Boston Celtics" not in body
+    assert "🔥 Value price: Miami Heat to win at 2.15 (D)" in body
+    monkeypatch.setenv("NBA_EDGE_ML_MIN_VALUE", "0.2")
     title, body = notify.predictions_message(SINCE, edb)
     assert title == "NBA picks · Fri Jan 9: no value bets" and "3 games predicted" in body
 
@@ -135,7 +139,7 @@ def test_message_adds_spread_and_total_picks(edb, monkeypatch):
     assert title == "NBA picks · Fri Jan 9: 1 value bet in 1 of 1 game"
     assert "⚠️ Spread: **BOS -5.5** at 1.91 · 62% likely, edge +12.0%" in body and "🔥 Spread" not in body
     assert "🔥 Los Angeles Lakers @ Boston Celtics: **Under 221.5** at 1.91 · 60% likely" in body
-    assert "Price: BOS to win" in body and "🔥 Value: BOS" not in body
+    assert "Model vs market: BOS to win" in body and "🔥 Value price:" not in body
     assert "⚠️ Big disagreement = our chance and the bookmakers' differ by more than 10 points" in body
     monkeypatch.setenv("NBA_EDGE_NTFY_MAX_EDGE_PP", "0")                   # 0 = no cap: as before
     title, body = notify.predictions_message(SINCE, edb)
@@ -165,13 +169,13 @@ def test_big_moneyline_disagreement_is_not_value(edb, monkeypatch):
     monkeypatch.delenv("NBA_EDGE_NTFY_MIN_EDGE_PP", raising=False)
     monkeypatch.delenv("NBA_EDGE_NTFY_MAX_EDGE_PP", raising=False)
     _game(edb, "0022500120", BOS, LAL, 0.75, [("A", "1.90", "2.00")])   # model 75% vs market ~51%: +24 pts
-    _game(edb, "0022500121", NYK, MIA, 0.60, [("A", "1.90", "2.00")])   # +8.7 pts: ordinary value
+    _game(edb, "0022500121", NYK, MIA, 0.60, [("A", "1.90", "2.00")])   # +8.7 pts: once value, now a lean
     title, body = notify.predictions_message(SINCE, edb)
-    assert "⚠️ Big disagreement: BOS to win at 1.90 · edge +" in body and "🔥 Value: BOS" not in body
-    assert "🔥 Value: NYK to win at 1.90" in body
+    assert "⚠️ Big disagreement: BOS to win at 1.90 · edge +" in body
+    assert "Model vs market: NYK to win at 1.90" in body and "🔥 Value price:" not in body  # the model alone is never a bet
     assert "so far the model has mostly been wrong in these games" in body
-    monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "3")                 # value-only filter: big ones excluded
+    monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "3")                 # value-only filter: no price beats fair
     title, body = notify.predictions_message(SINCE, edb)
-    assert title == "NBA picks · Fri Jan 9: 1 value bet in 1 of 2 games" and "BOS to win at" not in body
+    assert title == "NBA picks · Fri Jan 9: no value bets"
     monkeypatch.setenv("NBA_EDGE_NTFY_MAX_EDGE_PP", "junk")
     assert notify.max_edge_pp() == 10.0

@@ -7,10 +7,12 @@ Notification failures never fail a pipeline job.
 Messages: new predictions after the daily run, yesterday's settled record after the daily report (plus a
 weekly summary of the previous Monday-Sunday with Monday's report), and an urgent alert when a job fails.
 
-Each prediction line shows the model's moneyline edge over the market when odds exist: model probability minus
-the median no-vig probability across bookmakers (latest complete pre-tipoff moneyline per bookmaker), with the
-best available price and its EV. ``NBA_EDGE_NTFY_MIN_EDGE_PP`` (e.g. ``3``) limits the message to predictions
-whose edge on either side is at least that many percentage points; unset or 0 sends every prediction.
+Each prediction line shows the model's moneyline edge over the market when odds exist (model probability minus
+the median no-vig probability across bookmakers, latest complete pre-tipoff moneyline per bookmaker), labelled a
+lean: since Dec 2026 the model's edge alone never makes a moneyline value bet, because those picks lost money.
+A moneyline 🔥 value price is a bookmaker price that beats the market's fair odds (``markets.moneyline_rule``).
+``NBA_EDGE_NTFY_MIN_EDGE_PP`` (e.g. ``3``) limits the message to games with a value price (moneyline rule, or a
+spread/total edge of that many points in ``value`` mode); unset or 0 sends every prediction.
 """
 
 from __future__ import annotations
@@ -82,20 +84,43 @@ def is_big_disagreement(edge_pp: float) -> bool:
     return cap > 0 and edge_pp > cap
 
 
+def _pinnacle_moneylines(game_ids, db_path=None) -> dict:
+    """{game_id: (home_odds, away_odds)} from the latest stored Pinnacle moneyline (free OddsPapi feed), if any."""
+    try:
+        from nba_edge.markets.value import load_quotes as sharp_quotes
+        q = sharp_quotes(db_path, game_ids)
+    except Exception:  # noqa: BLE001 - Pinnacle prices are optional
+        return {}
+    if q is None or q.empty:
+        return {}
+    q = q[(q["market"] == "moneyline") & (q["bookmaker"] == "pinnacle")]
+    if q.empty:
+        return {}
+    q = q.sort_values("quoted_at_utc").drop_duplicates("game_id", keep="last")
+    return {r.game_id: (float(r.first_odds), float(r.second_odds)) for r in q.itertuples()}
+
+
 def moneyline_edges(p, db_path=None) -> dict:
-    """{prediction_id: {"team", "side", "edge_pp", "odds", "ev", "books"}} for the side with the larger edge,
-    from the latest complete pre-tipoff moneyline of each bookmaker. Predictions without odds are absent."""
+    """{prediction_id: {...}} from the latest complete pre-tipoff moneyline of each bookmaker.
+
+    Model fields (for information only): "team", "side", "edge_pp", "odds", "ev", "books" for the side with the
+    larger model edge. Rule fields (``markets.moneyline_rule``, the only thing that makes a moneyline bet):
+    "is_value", "value_side", "value_team", "value_odds", "value_book", "value", "fair", "fair_source" - the best
+    price compared with the market's fair price (Pinnacle's no-vig chance, else the median of 3+ bookmakers).
+    Predictions without odds are absent."""
+    from nba_edge.markets import moneyline_rule as ML
     from nba_edge.markets.ingest import load_quotes
     q = load_quotes(db_path)
     if q.empty:
         return {}
     q = q[(q["market_key"] == "moneyline") & (q["pre_tipoff"] == 1) & q["effective_game_id"].isin(p["game_id"])
           & q["selection"].isin(["home", "away"])]
+    pin = _pinnacle_moneylines(list(p["game_id"]), db_path)
     out = {}
     for r in p.itertuples():
         g = q[q["effective_game_id"] == r.game_id]
-        nv, price = {"home": [], "away": []}, {"home": [], "away": []}
-        for _, b in g.groupby("bookmaker"):
+        nv, price, books = {"home": [], "away": []}, {"home": [], "away": []}, {}
+        for book, b in g.groupby("bookmaker"):
             for _, snap in b.sort_values("captured_at_utc", ascending=False).groupby("sid", sort=False):
                 odds = snap.drop_duplicates("selection", keep="last").set_index("selection")["decimal_odds"]
                 if {"home", "away"} <= set(odds.index) and (odds > 1).all():
@@ -103,6 +128,7 @@ def moneyline_edges(p, db_path=None) -> dict:
                     for side, imp in (("home", h), ("away", a)):
                         nv[side].append(imp / (h + a))
                         price[side].append(float(odds[side]))
+                    books[str(book)] = (float(odds["home"]), float(odds["away"]))
                     break
         if not nv["home"]:
             continue
@@ -115,6 +141,13 @@ def moneyline_edges(p, db_path=None) -> dict:
                     "edge_pp": (prob - mid) * 100, "odds": odds, "ev": prob * odds - 1, "books": len(nv[side])}
             if best is None or cand["edge_pp"] > best["edge_pp"]:
                 best = cand
+        rule = ML.assess(books, pin.get(r.game_id))
+        best.update({"is_value": bool(rule and rule["is_value"]),
+                     "value_side": rule["side"] if rule else None,
+                     "value_team": (r.home_team if rule["side"] == "home" else r.away_team) if rule else None,
+                     "value_odds": rule["odds"] if rule else None, "value_book": rule["bookmaker"] if rule else None,
+                     "value": rule["value"] if rule else None, "fair": rule["fair"] if rule else None,
+                     "fair_source": rule["fair_source"] if rule else None})
         out[r.prediction_id] = best
     return out
 
@@ -161,18 +194,20 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
 
     mode = spread_total_mode()
 
-    def game_edges(pid) -> list[float]:
-        e = [edges[pid]["edge_pp"]] if pid in edges else []
-        return e + ([x["edge_pp"] for x in (picks.get(pid) or {}).values()] if mode == "value" else [])
+    def game_has_value(pid) -> bool:
+        """Moneyline: only a price that passes the price rule. Spread/total (value mode): model edge as before."""
+        if (edges.get(pid) or {}).get("is_value"):
+            return True
+        return mode == "value" and any(x["edge_pp"] >= threshold and not is_big_disagreement(x["edge_pp"])
+                                       for x in (picks.get(pid) or {}).values())
 
     if threshold > 0:
-        p = p[[any(x >= threshold and not is_big_disagreement(x) for x in game_edges(pid))
-               for pid in p["prediction_id"]]]
+        p = p[[game_has_value(pid) for pid in p["prediction_id"]]]
         if p.empty:
             what = "moneyline, spread or total" if mode == "value" else "moneyline"
             return (f"NBA picks · {_nice_day(day)}: no value bets",
-                    f"{_n(total, 'game')} predicted, but no {what} pick beats the bookmakers' chance by "
-                    f"{threshold:g}+ percentage points today.\n\n_Informational only - not betting advice._")
+                    f"{_n(total, 'game')} predicted, but no {what} price beats the bookmakers' fair odds "
+                    "today.\n\n_Informational only - not betting advice._")
     hot = 3.0 if threshold <= 0 else threshold
     nice = _nice_day(day)
     blocks, ou_lines, n_value, n_big = [], [], 0, 0
@@ -191,12 +226,14 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
         e = edges.get(r.prediction_id)
         if e is not None:
             big = is_big_disagreement(e["edge_pp"])
-            fire = e["edge_pp"] >= hot and not big
-            n_value += fire
             n_big += big
-            label = "⚠️ Big disagreement: " if big else ("🔥 Value: " if fire else "Price: ")
+            label = "⚠️ Big disagreement: " if big else "Model vs market: "
             rows.append(f"{label}{e['team']} to win at {e['odds']:.2f} · "
-                        f"edge {e['edge_pp']:+.1f}% (EV {e['ev']:+.0%})")
+                        f"edge {e['edge_pp']:+.1f}% (EV {e['ev']:+.0%}) _(lean, not a bet)_")
+            if e.get("is_value"):
+                n_value += 1
+                rows.append(f"🔥 Value price: {full_name(e['value_team'])} to win at {e['value_odds']:.2f} "
+                            f"({e['value_book']}) · fair odds {1 / e['fair']:.2f}, {e['value']:+.1%} above")
         for market in ("spread", "total") if mode != "off" else ():
             m = (picks.get(r.prediction_id) or {}).get(market)
             if m is None:
@@ -225,10 +262,13 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
         title = f"NBA picks · {nice}: {_n(n_value, 'value bet')} in {len(p)} of {_n(total, 'game')}"
     else:
         title = f"NBA picks · {nice}: {_n(len(p), 'game')}"
-    which = "moneyline, spread or total" if mode == "value" else "moneyline"
-    foot = (f"\n\n_🔥 Value = our chance beats the bookmakers' (margin removed) by at least "
-            f"{hot:g} percentage points on the {which}. Edge = our chance minus theirs; EV = expected return per "
-            "unit staked.")
+    from nba_edge.markets.moneyline_rule import min_value
+    foot = ("\n\n_🔥 Value price = a bookmaker's moneyline price beats the market's fair odds (Pinnacle, or the "
+            f"middle of 3+ bookmakers, margin removed) by {min_value():.0%} or more; the model's chance alone is never a moneyline bet "
+            "because those picks lost money. Edge = our chance minus the bookmakers'; EV = expected return per unit "
+            "staked.")
+    if mode == "value":
+        foot += (f" Spread/total 🔥 = our chance beats the bookmakers' by at least {hot:g} percentage points.")
     body = "\n\n".join(blocks)
     tracked = mode == "track" and (ou_lines or "_(tracking only)_" in body)
     foot += (" Tracking only = shown to build a record, not rated yet." if tracked else "")
