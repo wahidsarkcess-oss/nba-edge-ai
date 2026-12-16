@@ -40,6 +40,11 @@ def _day(day):
 
 
 @st.cache_data(ttl=300, show_spinner=False)
+def _ml_value(day):
+    return et.todays_moneyline_value(day)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
 def _value(day):
     return value.todays_value(day), value.blend_weight()
 
@@ -147,10 +152,29 @@ if len(inj):
             column_config={"Away missing": st.column_config.NumberColumn(format="percent"),
                            "Home missing": st.column_config.NumberColumn(format="percent")})
 
+try:
+    mlv = _ml_value(day)
+except Exception:  # noqa: BLE001 - odds are optional
+    mlv = pd.DataFrame()
+st.markdown("**Moneyline prices that beat the market**")
+if mlv.empty:
+    st.caption("None right now. A moneyline bet needs a bookmaker price above the market's fair odds (Pinnacle, or "
+               "the middle of 3+ bookmakers, margin removed); the model's chance alone is never enough.")
+else:
+    st.dataframe(pd.DataFrame({
+        "Team to win": mlv["team"], "Bookmaker": mlv["bookmaker"], "Price": mlv["odds"],
+        "Fair price": mlv["fair_odds"], "Above fair": mlv["value"], "Model chance": mlv["model_chance"],
+        "Fair from": mlv["fair_source"]}), hide_index=True, width="stretch",
+        column_config={"Above fair": st.column_config.NumberColumn(format="percent"),
+                       "Model chance": st.column_config.NumberColumn(format="percent")})
+    st.caption("Only take it at that price or higher. These bets keep their own record (Performance Ledger, "
+               "'Moneyline price rule'); too few have settled to prove the rule yet.")
+
 if len(leans):
     with st.expander(f"Model leans for every game ({len(leans)}), not bets"):
-        st.caption("The winner pick the original model makes for every game, with no filter. Its record so far is "
-                   "below; treat these as information only.")
+        st.caption("The winner pick the original model makes for every game, with no filter. Backing every lean "
+                   "lost money (Nov 15 to Dec 15: 78-57, -21 units), because the prices on favourites were too "
+                   "short and the bookmakers were more accurate than the model. Information only.")
         st.dataframe(pd.DataFrame({
             "Game": [f"{full_name(a)} at {full_name(h)}" for a, h in zip(leans["away_team"], leans["home_team"])],
             "Lean": leans["lean"], "Chance": leans["chance"], "Fair price": leans["fair_odds"]}),

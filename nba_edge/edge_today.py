@@ -4,7 +4,8 @@ for your own bookmaker, and the record that says whether any of it works. No Str
 * Bets = market-champion selections in the HIGH or MODERATE tier (the same rows the Performance Ledger stakes).
 * Fair price = 1 / model probability. Worth taking at = (1 + minimum edge) / model probability, so a price at or
   above it has at least the minimum expected value BY THE MODEL'S NUMBERS (which are not yet proven).
-* Leans = the legacy winner pick for every game: shown apart, because that engine has no filter.
+* Leans = the legacy winner pick for every game: shown apart, because that engine has no filter and lost money.
+* Moneyline bets = prices that beat the market's fair price (``markets.moneyline_rule``), never the model alone.
 """
 
 from __future__ import annotations
@@ -100,14 +101,44 @@ def todays_leans(day: date, db_path: Path | None = None) -> pd.DataFrame:
 
 def staked_rows(ledger: pd.DataFrame) -> pd.DataFrame:
     """Ledger rows the app would have you bet: the current champion's rows, tiers HIGH/MODERATE for the filtered
-    engine and every row of the legacy engine (it has no filter). Needs ``active_for_market`` (annotate_ledger)."""
+    engine, moneyline bets under the price rule ("ml_value") and the legacy engine's spread and total sides (it has
+    no filter). The legacy winner pick is a lean, not a bet, since the moneyline rule (Dec 2026). Needs
+    ``active_for_market`` (annotate_ledger)."""
     if ledger.empty:
         return ledger
     lg = ledger
     if "active_for_market" in lg.columns:
         lg = lg[lg["active_for_market"].astype(bool)]
-    keep = (lg["source"] == "legacy") | lg["tier"].isin(BET_TIERS)
+    keep = (((lg["source"] == "legacy") & (lg["market"] != "moneyline")) | (lg["source"] == "ml_value")
+            | ((lg["source"] == "v2") & lg["tier"].isin(BET_TIERS)))
     return lg[keep]
+
+
+def todays_moneyline_value(day: date, db_path: Path | None = None) -> pd.DataFrame:
+    """Moneyline prices for ``day`` that pass the price rule (``markets.moneyline_rule``): one row per game whose
+    best price beats the market's fair price. Columns: game_id, tipoff_utc, team, bookmaker, odds, fair_odds,
+    value, model_chance, fair_source."""
+    cols = ["game_id", "tipoff_utc", "team", "bookmaker", "odds", "fair_odds", "value", "model_chance", "fair_source"]
+    p = read_sql("""SELECT prediction_id, game_id, game_date, tipoff_utc, home_team, away_team, home_win_prob
+                    FROM predictions WHERE game_date = ? AND game_id IS NOT NULL ORDER BY prediction_id""",
+                 (day.isoformat(),), path=db_path)
+    if p.empty:
+        return pd.DataFrame(columns=cols)
+    p = p.drop_duplicates("game_id", keep="last")
+    from nba_edge.cloud.notify import moneyline_edges
+    edges = moneyline_edges(p, db_path)
+    out = []
+    for r in p.itertuples():
+        e = edges.get(r.prediction_id)
+        if not e or not e.get("is_value"):
+            continue
+        home = e["value_side"] == "home"
+        out.append({"game_id": r.game_id, "tipoff_utc": r.tipoff_utc,
+                    "team": full_name(r.home_team if home else r.away_team), "bookmaker": e["value_book"],
+                    "odds": e["value_odds"], "fair_odds": round(1 / e["fair"], 2), "value": e["value"],
+                    "model_chance": r.home_win_prob if home else 1 - r.home_win_prob,
+                    "fair_source": e["fair_source"]})
+    return pd.DataFrame(out, columns=cols)
 
 
 def record_table(rows: pd.DataFrame) -> pd.DataFrame:

@@ -144,7 +144,7 @@ def evaluate(db_path: Path | None = None, now=None) -> dict:
     if not ready:                                      # nothing newly final: no ledger build at all
         return {"rows": pd.DataFrame(columns=COLUMNS), "pending": pd.DataFrame(pending, columns=pend_cols),
                 "already_settled": already}
-    lg = build_ledger(db_path, now=now, game_ids=ready)
+    lg = build_ledger(db_path, now=now, game_ids=ready, sources=("legacy", "v2"))  # P and M refs only
     lg = lg.assign(key=list(zip(lg["prediction_ref"], lg["market"])))
     lg = lg[~lg["key"].isin(done)]
     legacy = read_sql("""SELECT prediction_id, game_date, created_at, home_win_prob, pred_margin, pred_total,

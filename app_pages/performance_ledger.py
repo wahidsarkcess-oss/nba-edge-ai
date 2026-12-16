@@ -37,7 +37,9 @@ lg = annotate_ledger(lg, champions)
 sources = sorted(lg["source"].unique())
 c1, c2, c3 = st.columns([1, 1, 2])
 source = c1.selectbox("Engine", sources, format_func=lambda s: {"legacy": "Legacy model (every game, no filter)",
-                                                               "v2": "Market champions (selection filter)"}[s])
+                                                               "v2": "Market champions (selection filter)",
+                                                               "ml_value": "Moneyline price rule (beats the market)"
+                                                               }.get(s, s))
 period = c2.segmented_control("Period", ["daily", "weekly", "monthly", "all-time"], default="all-time")
 sub = lg[lg["source"] == source]
 tiers = sorted(sub["tier"].dropna().unique())
