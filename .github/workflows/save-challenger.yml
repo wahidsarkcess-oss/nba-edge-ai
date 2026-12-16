@@ -1,0 +1,92 @@
+name: Save NBA challenger
+
+# One-off, approved by the owner on Dec 16 2026 ("Save it"): trains the NBA challenger and adds it to the
+# data store's models.tar.gz with the registry's "challenger" pointer, so the pipeline's side-by-side step
+# (nba_edge.shadow) can predict the same upcoming games in the background. The live model pointers
+# (active, active_production) are checked unchanged before anything is uploaded. Nothing else in the data
+# store is written.
+on:
+  push:
+    branches:
+      - "claude/save-challenger"
+    paths:
+      - ".github/workflows/save-challenger.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nba-edge-pipeline   # same group as the data pipeline, so the two never overlap
+  cancel-in-progress: false
+
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHONUNBUFFERED: "1"
+      NBA_EDGE_NTFY_TOPIC: ""
+      STORE: https://github.com/${{ github.repository }}/releases/download/data-store
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.15"
+
+      - name: Restore virtual environment
+        id: venv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: test-venv-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.txt') }}
+
+      - name: Install dependencies
+        if: steps.venv.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip
+          .venv/bin/pip install --quiet -r requirements.txt
+
+      - name: Download the database and the deployed models
+        run: |
+          mkdir -p work/base
+          curl -fsSL "$STORE/nba_edge.db.gz" -o work/nba_edge.db.gz
+          gunzip work/nba_edge.db.gz
+          curl -fsSL "$STORE/models.tar.gz" -o work/models.tar.gz
+          tar -xzf work/models.tar.gz -C work/base
+          cp -a work/base work/live
+
+      - name: Train the challenger into a copy of the deployed registry
+        run: |
+          .venv/bin/python scripts/nba_challenger.py --db work/nba_edge.db --base-models work/base \
+            --out work/out --save-into work/live
+          cat work/out/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Point the challenger at it and check the live model is untouched
+        env:
+          NBA_EDGE_MODELS_DIR: work/live
+        run: |
+          V=$(.venv/bin/python -c "import json;print(json.load(open('work/out/report.json'))['C2_version'])")
+          .venv/bin/python -m nba_edge.shadow set "$V"
+          .venv/bin/python - <<'PY'
+          import json
+          base = json.load(open("work/base/registry.json"))
+          live = json.load(open("work/live/registry.json"))
+          for k in ("active", "active_production"):
+              assert base.get(k) == live.get(k), f"{k} changed: {base.get(k)} -> {live.get(k)}"
+          assert set(base["versions"]) <= set(live["versions"]), "a deployed version went missing"
+          c = live["challenger"]
+          assert c not in (live.get("active"), live.get("active_production"))
+          print("live model unchanged:", live.get("active_production"), "| challenger:", c)
+          PY
+          echo "Challenger saved as **$V** (live model unchanged)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload models.tar.gz to the data store
+        env:
+          NBA_EDGE_MODELS_DIR: work/live
+          NBA_EDGE_STORAGE_REPO: ${{ github.repository }}
+          NBA_EDGE_STORAGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .venv/bin/python -m nba_edge.cloud.storage push models

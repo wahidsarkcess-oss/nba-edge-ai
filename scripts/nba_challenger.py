@@ -117,6 +117,9 @@ def main(argv=None) -> int:
     ap.add_argument("--half-life", type=float, default=3.0)
     ap.add_argument("--split-date", default="2026-12-01")
     ap.add_argument("--quick", action="store_true", help="fewer trees (for a smoke test)")
+    ap.add_argument("--save-into", type=Path, default=None,
+                    help="model folder (a copy of the deployed registry) to save C2 into, so its version number "
+                         "follows the deployed ones; it is never activated there")
     a = ap.parse_args(argv)
     a.out.mkdir(parents=True, exist_ok=True)
 
@@ -167,7 +170,7 @@ def main(argv=None) -> int:
 
     print("C2: deployable challenger on every finished game", flush=True)
     res2 = run_production(m_all, complete, cfg, final_extra=current)
-    os.environ["NBA_EDGE_MODELS_DIR"] = str((a.out / "models").resolve())
+    os.environ["NBA_EDGE_MODELS_DIR"] = str((a.save_into or a.out / "models").resolve())
     from nba_edge.ml.registry import save_version
     report["C2_version"] = save_version(res2, cfg, audit, mstats, activate=False)
     report["C2_out_of_sample_check"] = {k: res2.validation.get(k) for k in ("ensemble", "baseline_elo")}
