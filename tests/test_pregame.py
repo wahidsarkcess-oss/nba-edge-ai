@@ -23,7 +23,7 @@ def fake_model(monkeypatch):
     from nba_edge.players import availability
     probs, calls = {}, []
 
-    def fake(home, away, game_date, version=None, db_path=None, tg=None, statuses=None):
+    def fake(home, away, game_date, version=None, db_path=None, tg=None, statuses=None, neutral=False):
         calls.append(version)
         p, outs = probs.get((home, away), (0.6, {}))
         return {"version": version, "home_win_prob": p, "pred_home_pts": 110.0, "pred_away_pts": 104.0,

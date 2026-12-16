@@ -21,16 +21,16 @@ class _Clf:
 
 
 class _Reg:
-    def __init__(self, base):
-        self.base = base
+    def __init__(self, base, sign):
+        self.base, self.sign = base, sign
 
-    def predict(self, X):
-        return self.base + 2 * X["edge"].to_numpy()
+    def predict(self, X):   # the listed home side scores more as its edge grows; its opponent scores less
+        return self.base + self.sign * 2 * X["edge"].to_numpy()
 
 
 def _bundle():
     return {"classifiers": {"a": _Clf(0.06), "b": _Clf(0.04)}, "class_weights": {"a": 0.5, "b": 0.5},
-            "regressors": {"home_pts": {"r": _Reg(115.0)}, "away_pts": {"r": _Reg(110.0)}},
+            "regressors": {"home_pts": {"r": _Reg(115.0, 1)}, "away_pts": {"r": _Reg(110.0, -1)}},
             "score_weights": {"home_pts": {"r": 1.0}, "away_pts": {"r": 1.0}}}
 
 
