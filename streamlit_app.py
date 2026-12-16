@@ -205,5 +205,10 @@ theme = fresh.reloaded(theme)
 fresh.reloaded(spotlight)
 fresh.reloaded(cards)
 theme.apply(page, theme.MOBILE_TABS if ROLE == access.PERSONAL else theme.PRO_TABS)
+if ROLE == access.PERSONAL:   # small section label above the title ("NBA Centre", "Value Scanner", ...)
+    SECTION = next((sec for sec, pages in PERSONAL_NAV.items() for p in pages if p.url_path == page.url_path), "")
+else:
+    SECTION = "NBA EDGE Pro"
+theme.page_kicker(SECTION if SECTION != page.title else "")
 st.title(page.title, icon=page.icon)
 page.run()
