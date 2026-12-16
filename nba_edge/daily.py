@@ -87,11 +87,14 @@ def results_staleness(db_path: Path | None = None, team_ids: list[int] | None = 
     """Detect finished games (per the fixture feed) that are not yet in the imported results.
 
     Pre-game features are built from imported results, so missing recent games make them stale.
+    Only regular-season games count: the results import is regular season only, so the NBA Cup final
+    (game_type 'cup', not a regular-season game) never arrives and would block both finalists' predictions
+    for the rest of the season (Dec 2026: every Boston and San Antonio game skipped after the Dec 11 final).
     """
     from nba_edge.db import read_sql
     last = read_sql("SELECT MAX(game_date) d FROM team_games", path=db_path)["d"].iloc[0]
     q = ("SELECT f.game_id, f.game_date, f.home_team, f.away_team, f.home_team_id, f.away_team_id FROM fixtures f "
-         "WHERE f.status='final' AND f.game_type IN ('regular','cup') "
+         "WHERE f.status='final' AND f.game_type = 'regular' "
          "AND NOT EXISTS (SELECT 1 FROM team_games t WHERE t.game_id = f.game_id)")
     missing = read_sql(q, path=db_path)
     if team_ids:
