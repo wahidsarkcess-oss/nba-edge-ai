@@ -1,7 +1,8 @@
 """Daily cycle for other leagues: refresh games and odds, predict upcoming games once, settle finished ones.
 
 Every pipeline run calls ``cycle(league)``; each step is idempotent:
-    refresh   ESPN scoreboard for yesterday .. tomorrow (US Eastern): results, fixtures and pre-tipoff odds
+    refresh   ESPN scoreboard for yesterday .. tomorrow (US Eastern): results, fixtures and pre-tipoff odds, plus
+              any earlier day (up to 3 weeks) whose games never got a result because the pipeline was not running
     predict   every scheduled game tipping off within ``NBA_EDGE_LEAGUE_HORIZON_HOURS`` (default 36) that has no
               prediction from the current model version yet; the odds stored at that moment are saved with it
     settle    fill the final score and whether the pick was right
@@ -71,10 +72,31 @@ def ensure_history(league: str, db_path: Path | None = None, now: datetime | Non
     return store.upsert_games(rows, db_path)
 
 
+CATCHUP_DAYS = 21          # same window as the data check in leagues/health.py
+CATCHUP_AFTER_HOURS = 4    # a game this long past its start should have a result
+
+
+def missed_days(league: str, before: date, db_path: Path | None = None, now: datetime | None = None) -> list[date]:
+    """Game days before ``before`` with games still scheduled or live well after their start. The normal refresh
+    only looks back one day, so results of days the pipeline did not run (paused Actions, outage) would never
+    arrive; these days are fetched again until ESPN marks the games final, postponed or cancelled."""
+    now = now or datetime.now(UTC)
+    init_db(db_path)
+    r = read_sql("""SELECT DISTINCT game_date FROM league_games WHERE league = ? AND status IN ('scheduled', 'live')
+                    AND tipoff_utc < ? AND game_date >= ? AND game_date < ? ORDER BY game_date""",
+                 (league, (now - timedelta(hours=CATCHUP_AFTER_HOURS)).strftime("%Y-%m-%dT%H:%M"),
+                  (before - timedelta(days=CATCHUP_DAYS)).isoformat(), before.isoformat()), path=db_path)
+    return [date.fromisoformat(str(d)) for d in r["game_date"]]
+
+
 def refresh(league: str, db_path: Path | None = None, now: datetime | None = None, fetch=espn.fetch_range) -> int:
     today = _et_today(now or datetime.now(UTC))
     ahead = LEAGUES[league].get("lookahead_days", 5)   # fixtures 5 days ahead; predictions still within 36 h
-    rows = fetch(league, today - timedelta(days=1), today + timedelta(days=ahead))
+    start = today - timedelta(days=1)
+    rows = []
+    for day in missed_days(league, start, db_path, now):   # results the pipeline missed while it was not running
+        rows += fetch(league, day, day)
+    rows += fetch(league, start, today + timedelta(days=ahead))
     if LEAGUES[league].get("model") == "hockey":
         store.upsert_probables(league, rows, db_path)
     return store.upsert_games(rows, db_path)

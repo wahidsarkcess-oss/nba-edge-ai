@@ -339,3 +339,27 @@ def test_missing_stats_newest_first(db_path):
                              "away_id": "V", "neutral": 0, "status": "final", "home_score": 3, "away_score": 2}],
                            db_path)
     assert store.missing_stats("nhl", db_path, limit=2) == ["B", "C"]
+
+
+def test_refresh_catches_up_days_the_pipeline_missed(db_path):
+    """Results of days with no pipeline run (Dec 2026: no Actions minutes for 2.5 days) are fetched again."""
+    store.upsert_games([_upcoming("M1", "T1", "T2", "2025-12-09", "2025-12-09T23:00Z"),
+                        _upcoming("M2", "T3", "T4", "2025-12-10", "2025-12-10T23:00Z"),
+                        _upcoming("F1", "T5", "T6", "2025-12-10", "2025-12-10T20:00Z", status="final", hs=70, as_=60),
+                        _upcoming("OLD", "T7", "T8", "2025-11-01", "2025-11-01T23:00Z")], db_path)  # past the window
+    calls = []
+
+    def fake_fetch(league, start, end):
+        calls.append((start, end))
+        if start == date(2025, 12, 9):
+            return [_upcoming("M1", "T1", "T2", "2025-12-09", "2025-12-09T23:00Z", status="final", hs=75, as_=72)]
+        return []
+
+    daily.refresh("ncaab", db_path, NOW, fetch=fake_fetch)
+    assert calls == [(date(2025, 12, 9), date(2025, 12, 9)), (date(2025, 12, 10), date(2025, 12, 10)),
+                     (date(2025, 12, 12), date(2025, 12, 18))]
+    games = store.load_games("ncaab", db_path).set_index("game_id")
+    assert games.loc["M1", "status"] == "final" and games.loc["M1", "home_score"] == 75
+    calls.clear()
+    daily.refresh("ncaab", db_path, NOW, fetch=fake_fetch)
+    assert calls[0] == (date(2025, 12, 10), date(2025, 12, 10)) and len(calls) == 2   # Dec 9 is settled now
