@@ -71,6 +71,14 @@ def test_calibration_uses_only_earlier_games_of_the_same_version(db_path):
     assert LC.live_calibration(VERSION, before="2026-11-01", db_path=db_path)["games"] == 0
 
 
+def test_a_passed_in_record_is_cut_at_the_date_too(db_path):
+    _overconfident(db_path, n=150)
+    rec = LC.load_live_record(VERSION, db_path=db_path)
+    cut = LC.live_calibration(VERSION, before="2026-11-21", record=rec)
+    assert cut["games"] == 100 and cut["through"] == "2026-11-20"
+    assert LC.live_calibration(VERSION, before="2026-11-10", record=rec)["games"] == 45
+
+
 def test_fit_reads_the_raw_chance_when_the_row_holds_an_adjusted_one(db_path):
     _add(db_path, "a", "2026-11-01", 0.62, True, raw=0.75)
     _add(db_path, "b", "2026-11-01", 0.70, True)

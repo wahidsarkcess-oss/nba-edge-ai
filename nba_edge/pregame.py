@@ -32,13 +32,20 @@ def _ts(x) -> pd.Timestamp:
     return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
 
 
+def _neutral(v) -> bool:
+    try:
+        return bool(int(v)) if v is not None and not pd.isna(v) else False
+    except (TypeError, ValueError):
+        return False
+
+
 def due_predictions(db_path: Path | None = None, now=None) -> pd.DataFrame:
     """Earliest saved prediction per scheduled game tipping off within the window and not re-checked yet."""
     init_db(db_path)
     now = _ts(now or datetime.now(UTC))
     minutes = window_minutes()
     p = read_sql("""SELECT p.prediction_id, p.game_id, p.created_at, p.model_version, p.home_team_id,
-                           p.away_team_id, p.game_date, f.tipoff_utc, f.status
+                           p.away_team_id, p.game_date, f.tipoff_utc, f.status, f.is_neutral
                     FROM predictions p JOIN fixtures f ON f.game_id = p.game_id
                     WHERE p.game_id IS NOT NULL ORDER BY p.created_at, p.prediction_id""", path=db_path)
     if p.empty or minutes == 0:
@@ -73,7 +80,7 @@ def run_updates(db_path: Path | None = None, now=None, refresh_injuries: bool = 
         version = r.model_version if registry.load_bundle(r.model_version) is not None else deployed
         try:
             pred = predict_matchup(int(r.home_team_id), int(r.away_team_id), str(r.game_date), version=version,
-                                   db_path=db_path, tg=tg)
+                                   db_path=db_path, tg=tg, neutral=_neutral(getattr(r, "is_neutral", 0)))
         except Exception as exc:  # noqa: BLE001 - one bad game never stops the others
             out["errors"].append({"game_id": r.game_id, "error": f"{type(exc).__name__}: {exc}"})
             continue

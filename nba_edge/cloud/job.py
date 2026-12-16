@@ -125,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     if argv[0] in ("auto", "cycle", "run"):
         _leagues_cycle()
         _nba_gap_check()
+        _nba_shadow()
     if "run" in jobs:                 # once a day, with the daily run
         _free_data_extras()
 
@@ -176,6 +177,20 @@ def _nba_gap_check() -> None:
             missed_games.mark_sent(msg[2])
     except Exception as exc:  # noqa: BLE001 - monitoring never breaks the pipeline
         _annotate("warning", f"NBA gap check: {type(exc).__name__}: {exc}")
+
+
+def _nba_shadow() -> None:
+    """Side-by-side check: when a challenger model is registered, it predicts every upcoming game the live model
+    predicted (stored apart, never shown as a pick). Does nothing when no challenger is set."""
+    try:
+        from nba_edge import shadow
+        res = shadow.predict_shadows()
+        if res["challenger"]:
+            print("challenger side-by-side:", {k: res[k] for k in ("challenger", "due", "saved")}, flush=True)
+            for e in res["errors"][:3]:
+                _annotate("warning", f"challenger {res['challenger']} {e['game_id']}: {e['error']}")
+    except Exception as exc:  # noqa: BLE001 - monitoring never breaks the pipeline
+        _annotate("warning", f"challenger side-by-side: {type(exc).__name__}: {exc}")
 
 
 def _free_data_extras() -> None:

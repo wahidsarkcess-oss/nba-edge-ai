@@ -79,6 +79,11 @@ def _logit(p: np.ndarray) -> np.ndarray:
     return np.log(p / (1 - p)).reshape(-1, 1)
 
 
+def fit_weights(w, rows=slice(None)) -> dict:
+    """Keyword arguments that pass per-row weights to a pipeline's final ``model`` step (none when unweighted)."""
+    return {} if w is None else {"model__sample_weight": np.asarray(w, dtype=float)[rows]}
+
+
 class CalibratedClassifier:
     """Base classifier + optional Platt scaling fitted on a chronological hold-out.
 
@@ -97,23 +102,26 @@ class CalibratedClassifier:
         self.platt: LogisticRegression | None = None
         self.calibration_info: dict = {}
 
-    def fit(self, X: pd.DataFrame, y: pd.Series) -> CalibratedClassifier:
+    def fit(self, X: pd.DataFrame, y: pd.Series, sample_weight=None) -> CalibratedClassifier:
         n = len(X)
         cut = int(n * (1 - self.cfg.calibration_fraction))
         self.platt = None
+        w = None if sample_weight is None else np.asarray(sample_weight, dtype=float)
         if 0 < cut < n and y.iloc[:cut].nunique() == 2 and y.iloc[cut:].nunique() == 2:
-            head = make_classifier(self.name, self.cfg).fit(X.iloc[:cut], y.iloc[:cut])
+            head = make_classifier(self.name, self.cfg).fit(X.iloc[:cut], y.iloc[:cut], **fit_weights(w, slice(0, cut)))
             raw = head.predict_proba(X.iloc[cut:])[:, 1]
-            platt = LogisticRegression(C=1e6, max_iter=1000).fit(_logit(raw), y.iloc[cut:])
+            wt = None if w is None else w[cut:]
+            platt = LogisticRegression(C=1e6, max_iter=1000).fit(_logit(raw), y.iloc[cut:], sample_weight=wt)
             cal = platt.predict_proba(_logit(raw))[:, 1]
-            b_raw, b_cal = brier_score_loss(y.iloc[cut:], raw), brier_score_loss(y.iloc[cut:], cal)
+            b_raw = brier_score_loss(y.iloc[cut:], raw, sample_weight=wt)
+            b_cal = brier_score_loss(y.iloc[cut:], cal, sample_weight=wt)
             use = b_cal < b_raw - 5e-4
             self.platt = platt if use else None
             self.calibration_info = {"holdout_rows": int(n - cut), "brier_raw": float(b_raw),
                                      "brier_calibrated": float(b_cal), "calibrated": bool(use)}
         else:
             self.calibration_info = {"holdout_rows": 0, "calibrated": False}
-        self.base = make_classifier(self.name, self.cfg).fit(X, y)
+        self.base = make_classifier(self.name, self.cfg).fit(X, y, **fit_weights(w))
         return self
 
     def predict_proba_home(self, X: pd.DataFrame) -> np.ndarray:

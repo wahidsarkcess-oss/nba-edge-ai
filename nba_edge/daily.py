@@ -43,6 +43,15 @@ def input_readiness(fx: dict | pd.Series, db_path: Path | None = None) -> dict:
     return {"ready": not reasons, "reasons": reasons}
 
 
+def _is_neutral(fx) -> bool:
+    """A neutral-site game (e.g. the NBA's games in Paris or Manchester) has no home court."""
+    v = fx.get("is_neutral") if hasattr(fx, "get") else None
+    try:
+        return bool(int(v)) if v is not None and not pd.isna(v) else False
+    except (TypeError, ValueError):
+        return False
+
+
 def predict_fixture(fx: dict | pd.Series, db_path: Path | None = None, tg: pd.DataFrame | None = None,
                     now: datetime | None = None, record: bool = True, allow_stale: bool = False) -> dict:
     ok, why = is_predictable(fx, now)
@@ -59,7 +68,7 @@ def predict_fixture(fx: dict | pd.Series, db_path: Path | None = None, tg: pd.Da
                 "error": f"Already predicted by {version} (prediction #{prior}); original kept."}
     try:
         pred = predict_matchup(int(fx["home_team_id"]), int(fx["away_team_id"]), str(fx["game_date"]),
-                               db_path=db_path, tg=tg)
+                               db_path=db_path, tg=tg, neutral=_is_neutral(fx))
     except ValueError as exc:
         return {"game_id": fx["game_id"], "error": str(exc)}
     pred["data_warnings"] = results_staleness(db_path, [pred["home_team_id"], pred["away_team_id"]])["warnings"]

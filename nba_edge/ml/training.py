@@ -39,7 +39,7 @@ from nba_edge.ml.evaluation import (
     score_metrics,
 )
 from nba_edge.ml.matchups import build_matchups, model_feature_columns
-from nba_edge.ml.models import CalibratedClassifier, make_regressor
+from nba_edge.ml.models import CalibratedClassifier, fit_weights, make_regressor
 from nba_edge.ml.splits import SeasonSplit, assert_chronological, chronological_split
 
 Progress = Callable[[float, str], None]
@@ -94,13 +94,24 @@ class _Phase:
     importance: dict
 
 
+def season_weights(seasons: pd.Series, half_life: float | None) -> np.ndarray | None:
+    """Per-row weights that halve every ``half_life`` seasons back from the newest season in ``seasons``.
+    ``None`` (or a non-positive half-life) means unweighted."""
+    if not half_life or half_life <= 0 or len(seasons) == 0:
+        return None
+    order = {s: i for i, s in enumerate(sorted(seasons.unique()))}
+    age = (len(order) - 1) - seasons.map(order).to_numpy(dtype=float)
+    return np.power(0.5, age / float(half_life))
+
+
 def _fit_phase(m: pd.DataFrame, X: pd.DataFrame, fit: pd.Series, score: pd.Series | None, cfg: TrainingConfig,
                tick: Callable[[str], None], label: str, keep: bool) -> _Phase:
     """Fit every model on rows ``fit``; predict rows ``score`` (if given)."""
     y = m["home_win"].astype(int)
     ph = _Phase({}, {t: {} for t in SCORE_TARGETS}, {}, {}, {}, {})
+    w = season_weights(m.loc[fit, "season"], cfg.season_half_life)
     for name in cfg.classifiers:
-        mdl = CalibratedClassifier(name, cfg).fit(X[fit], y[fit])
+        mdl = CalibratedClassifier(name, cfg).fit(X[fit], y[fit], sample_weight=w)
         if score is not None:
             ph.probs[name] = mdl.predict_proba_home(X[score])
         ph.calibration_info[name] = mdl.calibration_info
@@ -112,7 +123,7 @@ def _fit_phase(m: pd.DataFrame, X: pd.DataFrame, fit: pd.Series, score: pd.Serie
         tick(f"{label} · {name}")
     for target in SCORE_TARGETS:
         for name in cfg.regressors:
-            reg = make_regressor(name, cfg).fit(X[fit], m.loc[fit, target])
+            reg = make_regressor(name, cfg).fit(X[fit], m.loc[fit, target], **fit_weights(w))
             if score is not None:
                 ph.scores[target][name] = reg.predict(X[score])
             if keep:
@@ -258,17 +269,20 @@ def run_split(m: pd.DataFrame, split: SeasonSplit, cfg: TrainingConfig, progress
     return res
 
 
-def run_production(m: pd.DataFrame, seasons: list[str], cfg: TrainingConfig, progress: Progress = _noop) -> SplitResult:
+def run_production(m: pd.DataFrame, seasons: list[str], cfg: TrainingConfig, progress: Progress = _noop,
+                   final_extra: list[str] | tuple[str, ...] = ()) -> SplitResult:
     """Production protocol: fit on every completed season in ``seasons``.
 
     Phase A: fit on seasons[:-1], score seasons[-1] (ensemble weights, out-of-sample metrics,
-    calibration and score residuals). Phase B: refit on all of ``seasons``.
+    calibration and score residuals). Phase B: refit on all of ``seasons`` plus the finished games of any
+    ``final_extra`` season (the in-progress season, when ``include_current_season`` is set).
     """
     t0 = time.time()
     seasons = sorted(seasons)
     if len(seasons) < 2:
         raise ValueError("Production training needs at least two completed seasons.")
-    m, X = _prepare(m[m["season"].isin(seasons)], cfg)
+    extra = [s for s in final_extra if s not in seasons]
+    m, X = _prepare(m[m["season"].isin(seasons + extra)], cfg)
     last = seasons[-1]
     fit_a, score_a = m["season"] < last, m["season"] == last
     allrows = pd.Series(True, index=m.index)
@@ -367,6 +381,13 @@ def train_models(db_path: Path | None = None, cfg: TrainingConfig | None = None,
     return version, res, audit
 
 
+def current_seasons(audit) -> list[str]:
+    """Incomplete seasons newer than every completed one (the season in progress)."""
+    done = sorted(audit.complete_seasons)
+    newest = done[-1] if done else ""
+    return sorted(s for s in audit.incomplete_seasons if s > newest)
+
+
 def train_production(db_path: Path | None = None, cfg: TrainingConfig | None = None,
                      progress: Progress = _noop, save: bool = True) -> tuple[str | None, SplitResult, AuditReport]:
     """Production run on every completed regular season (incomplete seasons excluded)."""
@@ -377,7 +398,8 @@ def train_production(db_path: Path | None = None, cfg: TrainingConfig | None = N
     m, mstats = load_matchups(db_path, cfg)
     # only completed seasons: the in-progress season (and anything after it) is excluded
     eligible = sorted(audit.complete_seasons)
-    res = run_production(m, eligible, cfg, progress=lambda f, msg: progress(0.05 + 0.9 * f, msg))
+    extra = current_seasons(audit) if cfg.include_current_season else []
+    res = run_production(m, eligible, cfg, progress=lambda f, msg: progress(0.05 + 0.9 * f, msg), final_extra=extra)
     version = None
     if save:
         from nba_edge.ml.registry import save_version
