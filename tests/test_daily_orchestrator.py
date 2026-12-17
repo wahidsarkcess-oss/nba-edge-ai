@@ -369,8 +369,7 @@ def _page(name):
     st.cache_data.clear()
     at = AppTest.from_file(APP, default_timeout=180)
     at.run()
-    if name != "dashboard":
-        at.switch_page(f"app_pages/{name}.py").run()
+    at.switch_page(f"app_pages/{name}.py").run()        # the terminal Overview is the home page (upgrade part 6)
     assert not at.exception, at.exception
     return at
 

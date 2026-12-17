@@ -61,10 +61,31 @@ PRO_NAV = [
 
 # The 12 APEX centres. Pages keep their own names; each sits in one centre.
 PERSONAL_NAV = {
+    # upgrade part 6: the seven-section prediction terminal, built only from stored records
+    "Prediction Terminal": [
+        P("app_pages/terminal_overview.py", "Overview", ":material/space_dashboard:",
+          "Today's NBA and football fixtures, predictions available, uncertainty warnings, data freshness and "
+          "model health.", default=True),
+        P("app_pages/terminal_predictions.py", "Predictions", ":material/online_prediction:",
+          "Every stored prediction: win / draw / away chances, score and totals, confidence, model agreement and "
+          "lineup status."),
+        P("app_pages/terminal_models.py", "Model Intelligence", ":material/psychology:",
+          "Champion vs challenger, historical accuracy, Brier score, log loss, calibration, score errors and drift."),
+        P("app_pages/terminal_markets.py", "Market Intelligence", ":material/candlestick_chart:",
+          "Stored prices, implied chances, model vs market, estimated value, closing-line movement and timestamps."),
+        P("app_pages/terminal_accumulators.py", "Mixed Accumulators", ":material/stacks:",
+          "NBA and football legs together with quality checks, combined chance and linked-leg warnings. Saving "
+          "stays manual in the builder."),
+        P("app_pages/terminal_performance.py", "Performance Centre", ":material/query_stats:",
+          "Daily, weekly and monthly results, NBA vs football, by market and model, return simulations and "
+          "drawdown."),
+        P("app_pages/terminal_data_health.py", "Data Health", ":material/health_metrics:",
+          "Source status, last successful updates, failed feeds, missing information, stale fixtures and "
+          "settlement."),
+    ],
     "Overview": [
-        P("app_pages/dashboard.py", "Overview", ":material/space_dashboard:",
-          "League standings, team form and season trends from your imported games, plus model status.",
-          default=True),
+        P("app_pages/dashboard.py", "League Overview", ":material/leaderboard:",
+          "League standings, team form and season trends from your imported games, plus model status."),
         P("app_pages/edge_today.py", "Today's Edge", ":material/bolt:",
           "The one page for game day: is there an edge yet, today's bets (often none), the lowest price worth "
           "taking, a check for your bookmaker's price and the record against Pinnacle's closing line."),

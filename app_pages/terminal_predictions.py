@@ -1,0 +1,79 @@
+"""Prediction Terminal - Predictions: every stored NBA and football prediction for the chosen days, with win (and
+draw) chances, predicted score and total, confidence, how far the models agree, lineup status and warnings.
+Graded games show their final score. Stored records only."""
+
+import pandas as pd
+import streamlit as st
+
+from nba_edge import terminal as T
+from nba_edge.ui import terminal_view as V
+
+db = V.key()
+today = T.et_day()
+
+with st.container(horizontal=True, vertical_alignment="bottom"):
+    span = st.segmented_control("Days", ["Yesterday", "Today", "Tomorrow", "Next 3 days"], default="Today",
+                                key="term_pr_days")
+    sport = st.segmented_control("Sport", ["All", "NBA", "Football"], default="All", key="term_pr_sport")
+    status = st.segmented_control("Status", ["All", "Upcoming", "Settled"], default="All", key="term_pr_status")
+offset = {"Yesterday": (-1, -1), "Tomorrow": (1, 1), "Next 3 days": (0, 2)}.get(span or "Today", (0, 0))
+start, end = today + pd.Timedelta(days=offset[0]), today + pd.Timedelta(days=offset[1])
+
+allp = V.predictions(db, start, end)
+with st.container(horizontal=True, vertical_alignment="bottom"):
+    conf = st.multiselect("Confidence", ["strong", "moderate", "lean", "toss-up"], key="term_pr_conf",
+                          placeholder="Any confidence")
+    comps = sorted(allp["competition"].dropna().unique()) if len(allp) else []
+    comp = st.multiselect("Competition", comps, key="term_pr_comp", placeholder="Any competition")
+    only_warn = st.toggle("Only games with warnings", key="term_pr_warn")
+view = T.filter_predictions(allp, sport or "All", conf, only_warn, comp, status or "All")
+
+V.kind("prediction", "Chances are the model's own, as stored when the prediction was made. Settled rows add the "
+       "final score and whether the pick won.")
+st.caption(f"{len(view):,} of {len(allp):,} stored predictions, {start:%b %d} to {end:%b %d} (US Eastern days).")
+if allp.empty:
+    V.empty("No predictions are stored for these days. NBA predictions are made about a day before tip-off; "
+            "football predictions when the fixture list refreshes.")
+    st.stop()
+if view.empty:
+    V.empty("No prediction matches these filters.")
+    st.stop()
+
+nba, fb = view[view["sport"] == "NBA"], view[view["sport"] == "Football"]
+pct = st.column_config.NumberColumn(format="percent")
+
+if len(nba):
+    st.subheader(f"NBA · {len(nba)}")
+    st.dataframe(pd.DataFrame({
+        "Tip-off (ET)": V.et_time(nba["start_utc"]), "Game": nba["match"], "Home win": nba["p_home"],
+        "Away win": nba["p_away"], "Pick": nba["pick"],
+        "Score (away-home)": [f"{a:.0f}-{h:.0f}" if pd.notna(a) and pd.notna(h) else "" for a, h in
+                             zip(nba["pred_away"], nba["pred_home"])],
+        "Total": nba["pred_total"],
+        "Total range": [f"{lo:.0f}-{hi:.0f}" if pd.notna(lo) and pd.notna(hi) else "" for lo, hi in
+                        zip(nba["total_lo"], nba["total_hi"])],
+        "Confidence": nba["confidence"], "Models agree": nba["agreement_note"],
+        "Challenger home win": nba["challenger_p_home"], "Market home win": nba["market_p_home"],
+        "Lineup": nba["lineup"], "Absences": nba["lineup_note"], "Warnings": nba["warnings"],
+        "Final": nba["result"], "Pick won": nba["correct"]}), hide_index=True, width="stretch",
+        column_config={"Home win": pct, "Away win": pct, "Challenger home win": pct, "Market home win": pct,
+                       "Total": st.column_config.NumberColumn(format="%.1f"),
+                       "Pick won": st.column_config.CheckboxColumn()})
+    st.caption("Total range is the stored prediction interval. Challenger is the hidden retrained model (it does "
+               "not drive picks). Market home win is the bookmakers' median chance with their margin removed.")
+
+if len(fb):
+    st.subheader(f"Football · {len(fb)}")
+    st.dataframe(pd.DataFrame({
+        "Kick-off (ET)": V.et_time(fb["start_utc"]), "Competition": fb["competition"], "Match": fb["match"],
+        "Home": fb["p_home"], "Draw": fb["p_draw"], "Away": fb["p_away"], "Pick": fb["pick"],
+        "Expected goals": [f"{h:.1f}-{a:.1f}" if pd.notna(h) and pd.notna(a) else "" for h, a in
+                           zip(fb["pred_home"], fb["pred_away"])],
+        "Total goals": fb["pred_total"], "Confidence": fb["confidence"], "Market check": fb["agreement_note"],
+        "Lineups": fb["lineup"], "Warnings": fb["warnings"], "Final": fb["result"], "Pick won": fb["correct"]}),
+        hide_index=True, width="stretch",
+        column_config={"Home": pct, "Draw": pct, "Away": pct,
+                       "Total goals": st.column_config.NumberColumn(format="%.2f"),
+                       "Pick won": st.column_config.CheckboxColumn()})
+    st.caption("Football confidence is set by the pick's chance: strong 65%+, moderate 55-65%, lean 45-55%, "
+               "toss-up below 45%. Market check compares the favourite with the bookmaker's stored price.")

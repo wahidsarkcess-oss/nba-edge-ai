@@ -9,17 +9,9 @@ gatherUsageStats = false
 toolbarMode = "minimal"
 
 [theme]
-# "Midnight & Ember": light, airy pages with a midnight navigation rail and an ember accent.
-# Free Google Fonts only. Extra polish (cards, hero, phone layout) lives in nba_edge/ui/theme.py.
-base = "light"
-primaryColor = "#C2410C"
-linkColor = "#9A3412"
-backgroundColor = "#F5F6FA"
-secondaryBackgroundColor = "#EDEFF5"
-textColor = "#0F172A"
-borderColor = "#E4E7EE"
-dataframeBorderColor = "#E4E7EE"
-dataframeHeaderBackgroundColor = "#F1F3F8"
+# "Midnight & Ember": a midnight navigation rail and an ember accent, in a light and a dark version. People pick
+# Light, Dark or their device's setting from the app menu (Settings > Theme). Free Google Fonts only. Extra polish
+# (cards, hero, phone layout, dark-mode surfaces) lives in nba_edge/ui/theme.py.
 showWidgetBorder = true
 baseRadius = "0.75rem"
 buttonRadius = "0.7rem"
@@ -29,10 +21,40 @@ metricValueFontWeight = 800
 showSidebarBorder = false
 chartCategoricalColors = ["#EA580C", "#2563EB", "#059669", "#D97706", "#7C3AED", "#DB2777", "#0891B2", "#64748B"]
 
-[theme.sidebar]
+[theme.light]
+primaryColor = "#C2410C"
+linkColor = "#9A3412"
+backgroundColor = "#F5F6FA"
+secondaryBackgroundColor = "#EDEFF5"
+textColor = "#0F172A"
+borderColor = "#E4E7EE"
+dataframeBorderColor = "#E4E7EE"
+dataframeHeaderBackgroundColor = "#F1F3F8"
+
+[theme.dark]
+primaryColor = "#F97316"
+linkColor = "#FDBA74"
+backgroundColor = "#0E1526"
+secondaryBackgroundColor = "#162036"
+textColor = "#E2E8F0"
+borderColor = "#24314A"
+dataframeBorderColor = "#24314A"
+dataframeHeaderBackgroundColor = "#131C2F"
+chartCategoricalColors = ["#FB923C", "#60A5FA", "#34D399", "#FBBF24", "#A78BFA", "#F472B6", "#22D3EE", "#94A3B8"]
+
+# the midnight navigation rail is the same in both versions
+[theme.light.sidebar]
 backgroundColor = "#0B1120"
 secondaryBackgroundColor = "#151E32"
 textColor = "#CBD5E1"
 borderColor = "#1E293B"
+primaryColor = "#FB923C"
+linkColor = "#FDBA74"
+
+[theme.dark.sidebar]
+backgroundColor = "#080D1A"
+secondaryBackgroundColor = "#121A2C"
+textColor = "#CBD5E1"
+borderColor = "#1A2438"
 primaryColor = "#FB923C"
 linkColor = "#FDBA74"
