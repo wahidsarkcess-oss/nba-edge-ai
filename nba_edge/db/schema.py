@@ -680,6 +680,19 @@ CREATE TABLE IF NOT EXISTS goals_flags (
 CREATE TRIGGER IF NOT EXISTS trg_goals_flags_immutable BEFORE UPDATE ON goals_flags
 BEGIN SELECT RAISE(ABORT, 'goals flags are immutable'); END;
 
+-- football odds history (part 4): ESPN's opening price once, then each change of the current pre-kickoff price.
+-- kind: open (the feed's own opening price, recorded the first time we see the game) | current (as captured)
+CREATE TABLE IF NOT EXISTS football_odds_history (
+    league       TEXT NOT NULL,
+    game_id      TEXT NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('open','current')),
+    recorded_at  TEXT NOT NULL,
+    provider     TEXT,
+    ml_home      REAL, ml_draw REAL, ml_away REAL,
+    total_line   REAL, total_over REAL, total_under REAL,
+    PRIMARY KEY (league, game_id, kind, recorded_at)
+);
+
 -- phone notifications already sent (e.g. one line-move alert per prediction and direction)
 CREATE TABLE IF NOT EXISTS notification_log (
     key         TEXT PRIMARY KEY,

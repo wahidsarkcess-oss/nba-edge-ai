@@ -99,7 +99,14 @@ def refresh(league: str, db_path: Path | None = None, now: datetime | None = Non
     rows += fetch(league, start, today + timedelta(days=ahead))
     if LEAGUES[league].get("model") == "hockey":
         store.upsert_probables(league, rows, db_path)
-    return store.upsert_games(rows, db_path)
+    n = store.upsert_games(rows, db_path)
+    if LEAGUES[league].get("three_way"):
+        try:   # part 4: football opening / current odds history; a failure never stops the refresh
+            from nba_edge.market_intel import history
+            history.record(league, rows, db_path, now)
+        except Exception:  # noqa: BLE001, S110
+            pass
+    return n
 
 
 SUMMARIES_PER_RUN = 400
