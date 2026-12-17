@@ -778,4 +778,77 @@ CREATE TABLE IF NOT EXISTS team_game_features (
     computed_at TEXT    NOT NULL,
     PRIMARY KEY (game_id, team_id)
 );
+
+-- part 3: lineups and availability. Snapshots of announced lineups (nba.com daily lineups, ESPN football line-ups),
+-- each with its source, the source's own time and when it was retrieved. Append-only: a new announcement is a new row.
+CREATE TABLE IF NOT EXISTS lineup_snapshots (
+    snapshot_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    sport          TEXT NOT NULL,                    -- nba | football
+    league         TEXT NOT NULL,
+    game_id        TEXT NOT NULL,
+    team           TEXT NOT NULL,                    -- tricode (NBA) or team name (football)
+    side           TEXT CHECK (side IN ('home','away')),
+    player_id      TEXT,
+    player_name    TEXT NOT NULL,
+    position       TEXT,
+    starter        INTEGER NOT NULL DEFAULT 0,
+    lineup_status  TEXT NOT NULL CHECK (lineup_status IN ('confirmed','expected')),
+    roster_status  TEXT,                             -- active | inactive | substitute | NULL when not given
+    formation      TEXT,
+    source         TEXT NOT NULL,
+    source_ts      TEXT,                             -- the source's own time stamp, when it gives one
+    fetched_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_lineup_snapshots_game ON lineup_snapshots(sport, game_id, team, fetched_at);
+CREATE TRIGGER IF NOT EXISTS trg_lineup_snapshots_immutable BEFORE UPDATE ON lineup_snapshots
+BEGIN SELECT RAISE(ABORT, 'lineup snapshots are immutable'); END;
+
+-- football injuries and suspensions as a free source states them (ESPN match summary). Never inferred.
+CREATE TABLE IF NOT EXISTS availability_records (
+    record_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    sport          TEXT NOT NULL,
+    league         TEXT NOT NULL,
+    game_id        TEXT,
+    team           TEXT NOT NULL,
+    player_name    TEXT NOT NULL,
+    position       TEXT,
+    status         TEXT NOT NULL CHECK (status IN ('available','out','suspended','doubtful','questionable','probable','unknown')),
+    reason         TEXT,
+    source         TEXT NOT NULL,
+    source_ts      TEXT,
+    fetched_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_availability_records_game ON availability_records(sport, game_id, team);
+CREATE TRIGGER IF NOT EXISTS trg_availability_records_immutable BEFORE UPDATE ON availability_records
+BEGIN SELECT RAISE(ABORT, 'availability records are immutable'); END;
+
+-- prediction revisions: a re-calculation after the original pre-match prediction (confirmed lineup, a change in
+-- player availability, a scheduled re-check). The original prediction is never changed; each revision is a new
+-- row here, so the history can be audited. Append-only.
+CREATE TABLE IF NOT EXISTS prediction_revisions (
+    revision_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    sport            TEXT NOT NULL,
+    league           TEXT NOT NULL,
+    prediction_id    INTEGER NOT NULL,               -- the original prediction (predictions / league_predictions)
+    game_id          TEXT NOT NULL,
+    revision_no      INTEGER NOT NULL,
+    created_at       TEXT NOT NULL,
+    trigger          TEXT NOT NULL CHECK (trigger IN ('confirmed_lineup','availability_change','scheduled_recheck','confirmed_xi')),
+    model_version    TEXT,
+    home_win_prob    REAL,
+    draw_prob        REAL,
+    away_win_prob    REAL,
+    pred_home_pts    REAL,
+    pred_away_pts    REAL,
+    lineup_complete  INTEGER,
+    confidence_level TEXT,
+    fingerprint      TEXT NOT NULL,
+    details_json     TEXT,
+    UNIQUE (sport, prediction_id, revision_no)
+);
+CREATE INDEX IF NOT EXISTS ix_prediction_revisions_game ON prediction_revisions(sport, game_id);
+CREATE TRIGGER IF NOT EXISTS trg_prediction_revisions_immutable BEFORE UPDATE ON prediction_revisions
+BEGIN SELECT RAISE(ABORT, 'prediction revisions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_prediction_revisions_no_delete BEFORE DELETE ON prediction_revisions
+BEGIN SELECT RAISE(ABORT, 'prediction revisions cannot be deleted'); END;
 """

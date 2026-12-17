@@ -1,0 +1,84 @@
+name: Lineup validation
+
+# Part 3: does adjusting for player absences make NBA predictions more accurate? Read-only for production: it
+# downloads public copies of the database and the deployed models from the "data-store" release, adds the NBA's
+# official injury reports for the start of the season to that scratch copy, re-runs the deployed model on every
+# 2026-27 game under different lineup assumptions, and uploads the report as a workflow artifact. It also checks
+# the shape of the free lineup feeds. It never writes to the data store, the repo or the app.
+on:
+  push:
+    branches:
+      - "claude/part3-*"
+    paths:
+      - "scripts/lineup_validation.py"
+      - "scripts/probe_free_feeds.py"
+      - "nba_edge/lineup_validation.py"
+      - "nba_edge/ml/lineup.py"
+      - "nba_edge/players/**"
+      - "nba_edge/leagues/lineups.py"
+      - ".github/workflows/lineup-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lineup-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHONUNBUFFERED: "1"
+      NBA_EDGE_STORAGE_REPO: ""
+      NBA_EDGE_NTFY_TOPIC: ""
+      STORE: https://github.com/${{ github.repository }}/releases/download/data-store
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.15"
+
+      - name: Restore virtual environment
+        id: venv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: test-venv-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.txt') }}
+
+      - name: Install dependencies
+        if: steps.venv.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip
+          .venv/bin/pip install --quiet -r requirements.txt
+
+      - name: Download read-only copies of the database and the deployed models
+        run: |
+          mkdir -p work/base work/out
+          curl -fsSL "$STORE/nba_edge.db.gz" -o work/nba_edge.db.gz
+          gunzip work/nba_edge.db.gz
+          curl -fsSL "$STORE/models.tar.gz" -o work/models.tar.gz
+          tar -xzf work/models.tar.gz -C work/base
+
+      - name: Check the free lineup feeds
+        continue-on-error: true
+        run: |
+          .venv/bin/python scripts/probe_free_feeds.py --db work/nba_edge.db | tee work/out/probe.txt
+
+      - name: Validate lineup adjustments
+        run: |
+          .venv/bin/python scripts/lineup_validation.py --db work/nba_edge.db --models work/base --out work/out \
+            --season 2026-27 --backfill-start 2026-10-20 --backfill-end 2026-11-13
+          cat work/out/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lineup-validation
+          path: work/out
+          retention-days: 30

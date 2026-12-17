@@ -32,6 +32,14 @@ def _no_free_extras(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_lineup_feeds(monkeypatch):
+    """Part 3 lineup feeds (nba.com daily lineups, ESPN football summaries) reach the internet; tests call those
+    modules directly with fake payloads."""
+    monkeypatch.setenv("NBA_EDGE_LINEUP_FEED", "off")
+    monkeypatch.setenv("NBA_EDGE_FOOTBALL_LINEUPS", "off")
+
+
+@pytest.fixture(autouse=True)
 def _no_quiet_hours(monkeypatch):
     """Quiet hours depend on the wall clock; tests opt in explicitly (NBA_EDGE_QUIET_HOURS) so they never flake."""
     monkeypatch.setenv("NBA_EDGE_QUIET_HOURS", "off")

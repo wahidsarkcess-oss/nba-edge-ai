@@ -152,6 +152,7 @@ def _leagues_cycle() -> None:
         except Exception as exc:  # noqa: BLE001 - isolate other leagues from the NBA pipeline
             _annotate("warning", f"league {league}: {type(exc).__name__}: {exc}")
             failures[league] = f"{type(exc).__name__}: {exc}"
+    _football_lineups(daily.enabled_leagues())
     try:   # data health: overdue games or failed refreshes -> one phone alert per league per day
         from nba_edge.leagues import health
         msg = health.alert_message(daily.enabled_leagues(), failures)
@@ -161,6 +162,21 @@ def _leagues_cycle() -> None:
             health.mark_sent(msg[2])
     except Exception as exc:  # noqa: BLE001 - monitoring never breaks the pipeline
         _annotate("warning", f"league health check: {type(exc).__name__}: {exc}")
+
+
+def _football_lineups(enabled) -> None:
+    """Part 3: store football line-ups (ESPN match summaries, free) for matches about to start or just played.
+    Collection only; no football probability uses them yet. NBA_EDGE_FOOTBALL_LINEUPS=off turns it off."""
+    if os.environ.get("NBA_EDGE_FOOTBALL_LINEUPS", "on").strip().lower() in ("off", "0", "false", "no"):
+        return
+    try:
+        from nba_edge.leagues import lineups
+        for league in [lg for lg in enabled if lg in set(lineups.football_leagues())]:
+            r = lineups.collect(league, max_games=15)
+            if r.get("games"):
+                print(f"football line-ups {league}:", r, flush=True)
+    except Exception as exc:  # noqa: BLE001 - never breaks the pipeline
+        _annotate("warning", f"football line-ups: {type(exc).__name__}: {exc}")
 
 
 def _nba_gap_check() -> None:
