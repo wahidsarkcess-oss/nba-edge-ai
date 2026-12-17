@@ -79,11 +79,13 @@ jobs:
             --season 2026-27 --backfill-start 2026-10-20 --backfill-end 2026-11-13
           cat work/out/report.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Validate on the 2025-26 season (larger chronological sample)
+      # The deployed model was fitted on 2025-26 too, so that season is tested with the research model v005,
+      # which was trained on 2014-15..2023-24 (validation 2024-25) and never saw 2025-26.
+      - name: Validate on the 2025-26 season (larger chronological sample, held-out research model)
         continue-on-error: true
         run: |
           .venv/bin/python scripts/lineup_validation.py --db work/nba_edge.db --models work/base --out work/out-2025-26 \
-            --season 2025-26 --backfill-start 2025-10-21 --backfill-end 2026-04-12
+            --season 2025-26 --version v005_20261119-132430 --backfill-start 2025-10-21 --backfill-end 2026-04-12
           cat work/out-2025-26/report.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4

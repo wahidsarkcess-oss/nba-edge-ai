@@ -497,7 +497,7 @@ def markdown(live: dict, hist: dict | None = None) -> str:
     if hist:
         lines += ["## Historical: model chances with lineup inputs worked out different ways"]
         if "games" in hist:
-            lines.append(f"- {hist['games']} games, {hist['first']} to {hist['last']}.")
+            lines.append(f"- {hist['games']} games, {hist['first']} to {hist['last']}, model {hist.get('version', '?')}.")
             for k, mtr in hist["metrics"].items():
                 lines.append(f"  - {k}: Brier {mtr['brier']:.4f}, log loss {mtr['log_loss']:.4f}, "
                              f"{mtr['accuracy']:.1%} right")
