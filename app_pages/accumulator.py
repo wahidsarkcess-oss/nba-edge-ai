@@ -38,6 +38,23 @@ def _slips():
         return [], f"{type(exc).__name__}: {exc}"
 
 
+@st.cache_data(ttl=3600, show_spinner="Loading the models' track record...")
+def _calibration():
+    from nba_edge import acc_quality as Q
+    try:
+        return Q.calibration_table(Q.calibration_rows(goals_df=_goals())), None
+    except Exception as exc:  # noqa: BLE001 - the checks still run, calibration shows as unknown
+        return {}, f"{type(exc).__name__}: {exc}"
+
+
+@st.cache_data(ttl=300, show_spinner="Checking legs...")
+def _checks(legs: pd.DataFrame):
+    from nba_edge import acc_quality as Q
+    table, _ = _calibration()
+    return Q.check_legs(legs, calibration=table, grid_fn=_grid)
+
+
+ICON_PAIR = {"same_match_linked": "🔗", "same_match_unlinked": "⛔", "same_team": "⚠️"}
 MAX_LEGS = 20
 PAGE = 15
 
@@ -77,7 +94,8 @@ def add_list(v: pd.DataFrame, allp: pd.DataFrame) -> None:
                       icon=":material/expand_more:")
 
 
-tab_build, tab_saved = st.tabs([":material/playlist_add: Build", ":material/receipt_long: My accumulators"])
+tab_build, tab_saved, tab_record = st.tabs([":material/playlist_add: Build", ":material/receipt_long: My accumulators",
+                                            ":material/insights: Track record"])
 
 
 def build() -> None:
@@ -166,6 +184,7 @@ def build() -> None:
             f"{g['match']} ({g['legs']} legs) {g['linked']:.0%} together, against {g['independent']:.0%} if they "
             "were unrelated" for g in c["linked"]) + ". The score model's link between legs is recorded in the "
             "research log.")
+    quality_panel(legs, c)
     h = A.history_check(_goals(), c["legs"], since=(datetime.now(UTC) - timedelta(days=120)).date())
     if h:
         st.caption(f"**History check:** over the last 120 days, a {c['legs']}-leg accumulator of each day's strongest "
@@ -191,6 +210,42 @@ def build() -> None:
     st.caption("Bookmakers build their margin into every leg, so long accumulators are rarely good value even when "
                "each leg is likely. Combined prices use the prices saved in the data; a real bookmaker's price can "
                "differ.")
+
+
+def quality_panel(legs: pd.DataFrame, c: dict) -> None:
+    """Advisory checks on every leg (upgrade part 5). They never block saving and change nothing."""
+    from nba_edge import acc_quality as Q
+    try:
+        checked, pairs = _checks(legs)
+    except Exception as exc:  # noqa: BLE001 - the builder stays usable without the checks
+        st.caption(f"Leg checks are not available right now ({type(exc).__name__}).")
+        return
+    s = Q.summary(checked, legs, c)
+    head = (f"Leg checks: {s['fail']} problem, {s['warn']} warning, {s['pass']} clear"
+            + (f", {s['unknown']} unknown" if s["unknown"] else ""))
+    with st.expander(head, icon=":material/fact_check:", expanded=bool(s["fail"])):
+        if s["fail"]:
+            st.warning("At least one leg has a problem (started, settled, called off, or two legs from the same match "
+                       "that can't be linked). Check it before you use this accumulator.", icon=":material/warning:")
+        st.dataframe(Q.table_for_display(checked, legs), hide_index=True, width="stretch")
+        if pairs:
+            info = legs.set_index("key")["market"].to_dict()
+            lines = [f"- {ICON_PAIR.get(p['kind'], '')} {info.get(p['a'], p['a'])} + {info.get(p['b'], p['b'])}: "
+                     f"{p['message']}" for p in pairs]
+            st.markdown("**Related legs**\n" + "\n".join(lines))
+        else:
+            st.caption("No two legs share a match or a team.")
+        if s["correlation_adjustment"] is not None and abs(s["correlation_adjustment"] - 1) > 1e-9:
+            st.caption(f"Combined chance if every leg were unrelated: {s['independent_prob']:.1%}. With same-match "
+                       f"legs linked: {s['combined_prob']:.1%} (x{s['correlation_adjustment']:.2f}).")
+        if Q.calibrated_estimate_on():
+            table, _ = _calibration()
+            rp, used = Q.combined_record_prob(legs, table)
+            if rp is not None and used:
+                st.caption(f"Record-adjusted combined chance: **{rp:.1%}** ({used} of {len(legs)} legs adjusted to "
+                           "how often similar legs won before). Legs multiplied as if unrelated.")
+        st.caption("Checks are advice only: they don't block saving and never change a saved accumulator. "
+                   "Probabilities come from each sport's own model and record; NBA and football are never mixed.")
 
 
 def saved() -> None:
@@ -228,7 +283,90 @@ def saved() -> None:
                "after extra time or postponed count as void.")
 
 
+@st.cache_data(ttl=6 * 3600, show_spinner="Replaying past days...")
+def _replay():
+    from nba_edge import acc_eval as E
+    from nba_edge import acc_quality as Q
+    legs = E.history_legs(goals_df=_goals())
+    cal = Q.calibration_rows(goals_df=_goals())
+    return (E.replay_table(legs, cal_rows=cal), E.replay_table(legs, priced_only=True),
+            str(legs["day"].min()) if len(legs) else None, str(legs["day"].max()) if len(legs) else None)
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner="Scoring each market...")
+def _markets():
+    from nba_edge import market_eval
+    return market_eval.run()
+
+
+def _pct(x):
+    return "-" if x is None or pd.isna(x) else f"{x:.0%}"
+
+
+def record() -> None:
+    """Read-only track record: saved accumulators, a replay of past days and each market's own results."""
+    from nba_edge import acc_eval as E
+    st.caption("How accumulators and the models behind them have done. Past results don't guarantee future ones, "
+               "and no accumulator is ever certain to win.")
+    st.subheader("Your saved accumulators")
+    slips, err = _slips()
+    if err or not slips:
+        st.info("No saved accumulators to evaluate yet." if not err else f"Not available here ({err}).",
+                icon=":material/info:")
+    else:
+        df, s = E.saved_accumulators(slips)
+        with st.container(horizontal=True):
+            st.metric("Settled", f"{s['won']}-{s['lost']}", border=True, help="Won-lost, void and pending left out.")
+            st.metric("Leg accuracy", _pct(s["leg_accuracy"]), border=True,
+                      help=f"{s['legs_won']} of {s['legs_settled']} settled legs won; their average stated chance "
+                           f"was {_pct(s['avg_settled_leg_prob'])}.")
+            st.metric("Hit rate vs combined chance", f"{_pct(s['hit_rate'])} vs {_pct(s['avg_combined_prob'])}",
+                      border=True, help="How often settled accumulators won, against their average combined chance.")
+            st.metric("Hypothetical return", "-" if s["units"] is None else f"{s['units']:+.2f} u", border=True,
+                      help="1 unit on each fully priced accumulator. Max drawdown "
+                           + ("-" if s["max_drawdown"] is None else f"{s['max_drawdown']:.2f} u") + ".")
+        if not s["priced"]:
+            st.caption("None of the settled accumulators has a price on every leg, so no return can be worked out.")
+        st.dataframe(df[["name", "legs", "legs_won", "legs_settled", "prob", "independent_prob", "price", "ev",
+                         "status", "profit"]], hide_index=True, width="stretch",
+                     column_config={"prob": st.column_config.NumberColumn("Combined", format="percent"),
+                                    "independent_prob": st.column_config.NumberColumn("If unrelated",
+                                                                                      format="percent"),
+                                    "price": st.column_config.NumberColumn(format="%.2f"),
+                                    "ev": st.column_config.NumberColumn("EV", format="%+.0%"),
+                                    "profit": st.column_config.NumberColumn("Return (u)", format="%+.2f")})
+    st.subheader("Replay of past days")
+    st.caption("Each day since Nov 15, the accumulator the builder's defaults would have offered (one leg per match, "
+               "most likely first), using only what was known before kick-off.")
+    if st.button("Run the replay", icon=":material/history:", key="acc_replay"):
+        st.session_state["acc_replay_on"] = True
+    if st.session_state.get("acc_replay_on"):
+        try:
+            t, tp, first, last = _replay()
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Replay failed: {exc}", icon=":material/error:")
+        else:
+            show = ["rule", "min_leg_prob", "legs_per_slip", "settled", "won", "hit_rate", "avg_combined_prob",
+                    "leg_accuracy", "avg_leg_prob", "priced", "units", "max_drawdown"]
+            st.caption(f"Days {first} to {last}.")
+            st.dataframe(pd.concat([t, tp])[[c for c in show if c in t]], hide_index=True, width="stretch",
+                         column_config={c: st.column_config.NumberColumn(format="percent")
+                                        for c in ("hit_rate", "avg_combined_prob", "leg_accuracy", "avg_leg_prob")})
+    st.subheader("Each market's own record")
+    st.caption("NBA and football scored separately, each with its own model. Markets without a free price are "
+               "scored against results only.")
+    if st.button("Score the markets", icon=":material/analytics:", key="acc_markets_eval"):
+        st.session_state["acc_markets_on"] = True
+    if st.session_state.get("acc_markets_on"):
+        try:
+            st.dataframe(_markets(), hide_index=True, width="stretch")
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Market scoring failed: {exc}", icon=":material/error:")
+
+
 with tab_build:
     build()
 with tab_saved:
     saved()
+with tab_record:
+    record()

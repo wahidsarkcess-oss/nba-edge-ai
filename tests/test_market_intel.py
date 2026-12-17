@@ -259,6 +259,11 @@ def test_nothing_else_reads_the_value_labels():
     root = Path(__file__).resolve().parent.parent
     users = [p for p in (root / "nba_edge").rglob("*.py")
              if "market_intel" not in p.parts and "market_intel" in p.read_text(encoding="utf-8")]
-    assert {p.name for p in users} <= {"daily.py"}                        # only the football odds history hook
+    part5 = {"acc_quality.py", "acc_eval.py", "market_eval.py"}           # read-only evaluation (upgrade part 5)
+    assert {p.name for p in users} <= {"daily.py", *part5}                # plus the football odds history hook
+    for p in users:
+        if p.name in part5:                                               # probability maths and results only
+            src = p.read_text(encoding="utf-8")
+            assert not any(w in src for w in ("board", "backtest", "assess(", "ev_cautious")), p.name
     txt = (root / "nba_edge/leagues/daily.py").read_text(encoding="utf-8")
     assert "market_intel import history" in txt and "market_intel import board" not in txt
