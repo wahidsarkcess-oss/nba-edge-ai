@@ -11,11 +11,11 @@ import streamlit as st
 
 # bottom tab bar on phones: (page file, label, icon)
 MOBILE_TABS = (
-    ("app_pages/edge_today.py", "Edge", ":material/bolt:"),
-    ("app_pages/dashboard.py", "Home", ":material/space_dashboard:"),
-    ("app_pages/daily_games.py", "Games", ":material/event:"),
-    ("app_pages/roi_clv.py", "ROI", ":material/savings:"),
-    ("app_pages/market_evidence.py", "Markets", ":material/verified:"),
+    ("app_pages/terminal_overview.py", "Home", ":material/space_dashboard:"),
+    ("app_pages/terminal_predictions.py", "Picks", ":material/online_prediction:"),
+    ("app_pages/terminal_markets.py", "Markets", ":material/candlestick_chart:"),
+    ("app_pages/terminal_accumulators.py", "Accas", ":material/stacks:"),
+    ("app_pages/terminal_performance.py", "Results", ":material/query_stats:"),
 )
 PRO_TABS = (
     ("app_pages/match_centre.py", "Games", ":material/stadium:"),
@@ -360,10 +360,74 @@ button[kind="secondary"]:not(:disabled):hover, [data-testid="stBaseButton-second
 """
 
 
+# Dark version of the look: the same ember accent and midnight rail, with dark surfaces. Added after CSS when the
+# viewer picked the dark theme (Settings > Theme, or their device's setting). Colours here mirror [theme.dark] in
+# .streamlit/config.toml.
+DARK_CSS = """
+<style>
+:root {
+  --edge-accent: #FB923C;
+  --edge-accent-2: #FDBA74;
+  --edge-surface: #131C2F;
+  --edge-surface-2: #182339;
+  --edge-line: #24314A;
+  --edge-muted: #94A3B8;
+  --edge-text: #E2E8F0;
+  --edge-shadow-sm: 0 1px 2px rgba(0,0,0,0.30), 0 1px 3px rgba(0,0,0,0.25);
+  --edge-shadow-md: 0 1px 2px rgba(0,0,0,0.30), 0 12px 28px -8px rgba(0,0,0,0.55);
+}
+[data-testid="stAppViewContainer"] {
+  background:
+    radial-gradient(900px 360px at 85% -140px, rgba(249,115,22,0.10) 0%, rgba(249,115,22,0) 70%),
+    radial-gradient(700px 300px at 10% -160px, rgba(59,130,246,0.07) 0%, rgba(59,130,246,0) 70%),
+    #0E1526;
+}
+[data-testid="stHeader"] { background: rgba(14,21,38,0.72) !important; border-bottom: 1px solid rgba(36,49,74,0.7); }
+.edge-chip { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.05); }
+.edge-chip.blue { background: rgba(59,130,246,0.18); color: #93C5FD; }
+.edge-chip.red { background: rgba(239,68,68,0.18); color: #FCA5A5; }
+.edge-chip.gray { background: rgba(148,163,184,0.16); color: #CBD5E1; }
+.edge-chip.orange { background: rgba(249,115,22,0.18); color: #FDBA74; }
+.edge-chip.green { background: rgba(16,185,129,0.16); color: #6EE7B7; }
+.edge-bar { background: #1E293B; }
+.edge-bar .a, .edge-bar .h { background: #475569; }
+.edge-pregame { border-color: rgba(96,165,250,0.28); background: linear-gradient(160deg, rgba(59,130,246,0.12),
+  rgba(59,130,246,0.04)); }
+.edge-pregame-k { color: #93C5FD; }
+.edge-ring { background: conic-gradient(#FB923C 0%, var(--edge-accent) calc(var(--edge-fill) * 1%), #24314A 0); }
+.edge-ring-in { background: #131C2F; }
+button[kind="secondary"]:not(:disabled):hover, [data-testid="stBaseButton-secondary"]:not(:disabled):hover {
+  border-color: rgba(251,146,60,0.55) !important; }
+</style>
+"""
+
+
+def theme_type() -> str | None:
+    """"dark" or "light" as Streamlit reports the viewer's theme, None when it doesn't know yet (first load)."""
+    try:
+        return getattr(st.context.theme, "type", None)
+    except Exception:  # noqa: BLE001 - older Streamlit or no browser session (tests)
+        return None
+
+
+def dark_css(kind: str | None) -> str:
+    """The dark overrides for a theme type: always for "dark", none for "light", and for an unknown type (the very
+    first load) only if the device is set to dark, which is what the app's default "use device setting" follows."""
+    if kind == "dark":
+        return DARK_CSS
+    if kind is None:
+        inner = DARK_CSS.replace("<style>", "").replace("</style>", "")
+        return "<style>@media (prefers-color-scheme: dark) {" + inner + "}</style>"
+    return ""
+
+
 def apply(current_page=None, tabs=MOBILE_TABS) -> None:
     """Inject the app styles and the phone tab bar (call once per run, before ``page.run()``).
     ``current_page`` (the ``st.navigation`` result) highlights its tab; ``tabs`` are the role's tab pages."""
     st.html(CSS)
+    extra = dark_css(theme_type())
+    if extra:
+        st.html(extra)
     current = getattr(current_page, "url_path", None)
     with st.container(key="edge_mobile_nav", horizontal=True):
         for i, (path, label, icon) in enumerate(tabs):

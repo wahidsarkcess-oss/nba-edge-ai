@@ -40,7 +40,8 @@ def _alerts(at) -> str:
 # ---------------------------------------------------------------- empty state
 
 def test_dashboard_empty_state(db_path):
-    at = _app()
+    # the prediction terminal's Overview is the home page now (upgrade part 6); the league dashboard is kept
+    at = _goto(_app(), "dashboard")
     assert any("No data yet" in str(i.proto) for i in at.info)
 
 
@@ -145,7 +146,7 @@ def populated(db_path, sample_csv):
 
 
 def test_dashboard_with_data(populated):
-    at = _app()
+    at = _goto(_app(), "dashboard")
     assert len(at.dataframe) >= 1
     assert at.selectbox(key="dash_season").value == "2023-24"
     at.selectbox(key="dash_team").select("BBB").run()
@@ -162,13 +163,13 @@ def test_feature_lab_with_data(populated):
 def test_dashboard_with_games_but_no_features(db_path, sample_csv):
     """Regression: dashboard must not crash before the feature store is built."""
     import_csv_file(sample_csv, db_path=db_path)
-    at = _app()
+    at = _goto(_app(), "dashboard")
     assert any("rebuild features" in str(c.value).lower() for c in at.caption)
 
 
 # ---------------------------------------------------------------- navigation and sidebar (UI refinement)
 
-SECTIONS = ["Overview", "NBA Centre", "Football Centre", "AI Predictions", "Value Scanner", "Accumulator Lab",
+SECTIONS = ["Prediction Terminal", "Overview", "NBA Centre", "Football Centre", "AI Predictions", "Value Scanner", "Accumulator Lab",
             "Live Centre", "Research Centre", "Model Lab", "Performance Lab", "Data Centre", "Admin"]
 
 
@@ -183,9 +184,12 @@ def test_every_page_is_in_the_sidebar_exactly_once():
     registered = re.findall(r'P\("app_pages/(\w+)\.py"', personal)
     files = sorted(p.stem for p in (Path(APP).parent / "app_pages").glob("*.py"))
     assert sorted(registered) == files                                    # nothing lost, nothing duplicated
-    assert re.findall(r'^    "([^"]+)": \[', personal, re.M) == SECTIONS                # the 12 APEX centres
+    assert re.findall(r'^    "([^"]+)": \[', personal, re.M) == SECTIONS     # the terminal, then the 12 APEX centres
     first = {s: re.findall(r'P\("app_pages/(\w+)\.py"', personal.split(f'"{s}": [')[1].split("],")[0])
              for s in SECTIONS}
+    assert first["Prediction Terminal"] == ["terminal_overview", "terminal_predictions", "terminal_models",
+                                            "terminal_markets", "terminal_accumulators", "terminal_performance",
+                                            "terminal_data_health"]
     assert first["Overview"][0] == "dashboard" and first["Live Centre"] == ["live"]
     assert first["Accumulator Lab"] == ["accumulator", "mixed_slip"] and first["Admin"] == ["workspace"]
     assert first["Research Centre"][0] == "research_log" and "data_collection" in first["Data Centre"]

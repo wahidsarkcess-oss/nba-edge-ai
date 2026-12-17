@@ -1,0 +1,106 @@
+"""Prediction Terminal - Overview: today's NBA and football fixtures, how many have a stored prediction, games
+carrying uncertainty warnings, how fresh each data source is and the health of the models. Stored records only."""
+
+import pandas as pd
+import streamlit as st
+
+from nba_edge import terminal as T
+from nba_edge.active_models import short_version
+from nba_edge.ui import terminal_view as V
+
+db = V.key()
+today = T.et_day()
+day = V.day_picker("term_ov_day", today)
+st.caption(f"Games on {day:%A %B %d} (US Eastern day, as every page in the app uses). Read-only: nothing here "
+           f"places a bet.")
+V.legend()
+
+fx = V.fixtures(db, day)
+preds = V.predictions(db, day, day)
+fresh = V.freshness(db)
+health = V.model_health(db)
+
+nba, fb = fx[fx["sport"] == "NBA"], fx[fx["sport"] == "Football"]
+warn = T.uncertainty_warnings(preds)
+stale = fresh[fresh["state"] != "fresh"] if len(fresh) else fresh
+with st.container(horizontal=True):
+    V.metric("NBA fixtures", f"{len(nba):,}", help="Official NBA schedule stored for this day.")
+    V.metric("Football fixtures", f"{len(fb):,}", help="Matches in the football competitions the app follows.")
+    V.metric("Predictions available", f"{int(fx['has_prediction'].sum()):,} of {len(fx):,}" if len(fx) else "–",
+             help="Fixtures with a stored prediction. NBA predictions are made about a day before tip-off.")
+    V.metric("Uncertainty warnings", f"{len(warn):,}", help="Upcoming predictions that carry a stored warning.")
+    V.metric("Stale data sources", f"{len(stale):,} of {len(fresh):,}" if len(fresh) else "–",
+             help="Sources whose newest stored record is older than its expected refresh.")
+
+tab_fx, tab_warn, tab_fresh, tab_model = st.tabs(
+    ["Fixtures", "Uncertainty", "Data freshness", "Model health"],
+    key="term_overview_tab", on_change="rerun")
+
+if tab_fx.open:   # lazy tab: only the open tab loads its data
+    with tab_fx:
+        V.kind("prediction", "Fixtures and whether a forecast is stored. Finished games show their final score.")
+        if fx.empty:
+            V.empty("No NBA or football fixtures are stored for this day.")
+        for sport, part in (("NBA", nba), ("Football", fb)):
+            if part.empty:
+                continue
+            st.subheader(f"{sport} · {len(part)}")
+            st.dataframe(pd.DataFrame({
+                "Start (ET)": V.et_time(part["start_utc"]), "Competition": part["competition"], "Match": part["match"],
+                "Status": part["status"], "Score": part["score"], "Prediction": part["has_prediction"]}),
+                hide_index=True, width="stretch",
+                column_config={"Prediction": st.column_config.CheckboxColumn("Prediction stored")})
+
+if tab_warn.open:   # lazy tab: only the open tab loads its data
+    with tab_warn:
+        V.kind("prediction", "Warnings come from what was stored with each prediction: a toss-up label, models that "
+               "disagree, incomplete lineups, questionable players, or a football match with no clear favourite.")
+        if warn.empty:
+            V.empty("No upcoming prediction for this day carries a warning." if len(preds) else
+                    "No predictions are stored for this day yet, so there is nothing to warn about.")
+        else:
+            st.dataframe(pd.DataFrame({
+                "Start (ET)": V.et_time(warn["start_utc"]), "Sport": warn["sport"], "Match": warn["match"],
+                "Pick": warn["pick"], "Chance": warn["pick_prob"], "Confidence": warn["confidence"],
+                "Why": warn["warnings"]}), hide_index=True, width="stretch",
+                column_config={"Chance": st.column_config.NumberColumn(format="percent")})
+
+if tab_fresh.open:   # lazy tab: only the open tab loads its data
+    with tab_fresh:
+        st.caption("Newest stored record for each source. A source is stale when that record is older than the hours "
+                   "shown under Limit.")
+        if fresh.empty:
+            V.empty("No data source has reported yet.")
+        else:
+            st.dataframe(pd.DataFrame({
+                "Source": fresh["source"], "State": fresh["state"],
+                "Last success (ET)": V.et_time(fresh["last_success_utc"], "%b %d %I:%M %p"),
+                "Age (hours)": fresh["age_hours"], "Limit (hours)": fresh["limit_hours"],
+                "Last failure (ET)": V.et_time(fresh["last_failure_utc"], "%b %d %I:%M %p")}),
+                hide_index=True, width="stretch")
+
+if tab_model.open:   # lazy tab: only the open tab loads its data
+    with tab_model:
+        champs = health.get("champions") or {}
+        if champs:
+            st.markdown("**Live models** · " + " · ".join(
+                f"{m}: `{short_version(c['version'])}`" for m, c in champs.items()))
+        else:
+            V.empty("No model is registered yet.")
+        ch = health.get("challenger")
+        if ch and ch.get("challenger"):
+            st.markdown(f"**Hidden challenger** `{short_version(ch['challenger'])}`: {ch.get('note') or ''}")
+            st.progress(min(1.0, (ch.get("games") or 0) / max(1, ch.get("min_games") or 200)),
+                        text=f"{ch.get('games') or 0} of {ch.get('min_games') or 200} shared games needed to judge")
+        V.kind("settled", "Average stated chance of the model's pick against how often that pick won.")
+        c1, c2 = st.columns(2)
+        for col, sport, key in ((c1, "NBA", "nba"), (c2, "Football", "football")):
+            h = health.get(key) or {}
+            with col:
+                V.metric(f"{sport} picks won", V.pct(h.get("won")), h.get("n"),
+                         delta=(f"{h['gap']:+.1%} vs stated {h['stated']:.1%}" if h.get("n") else None),
+                         delta_color="normal")
+        alerts = V.data_health(db)["alerts"]
+        if len(alerts):
+            st.warning(f"{len(alerts)} open data alert(s), {int((alerts['severity'] == 'critical').sum())} critical. "
+                       f"See Data Health.", icon=":material/warning:")
