@@ -56,6 +56,25 @@ def confidence_level(p_home: float, spread: float, lineup_complete: bool) -> tup
     return CONFIDENCE_LEVELS[idx], reasons
 
 
+def _availability_confidence(level: str, lineup: dict) -> tuple[str, list[str]]:
+    """One level lower when sources disagree about a rotation player, or when a rotation player's status is
+    unknown with no fresh official report. Labels only: the probability is not changed."""
+    av = lineup.get("availability") or {}
+    reasons = []
+    for side, t in (av.get("teams") or {}).items():
+        s = t.get("summary", {})
+        rot = {p["player"] for p in t.get("players", []) if p.get("rotation")}
+        for c in s.get("conflicts", []):
+            if c["player"] in rot:
+                reasons.append(f"sources disagree about {c['player']}")
+        if s.get("unknown_rotation_players"):
+            reasons.append("no current status for " + ", ".join(s["unknown_rotation_players"][:3]))
+    idx = CONFIDENCE_LEVELS.index(level) if level in CONFIDENCE_LEVELS else 0
+    if reasons and idx > 0:
+        return CONFIDENCE_LEVELS[idx - 1], reasons[:3]
+    return level, []
+
+
 def _residuals(meta: dict) -> dict:
     q = meta.get("residual_quantiles") or {}
     if q.get("home"):
@@ -195,6 +214,17 @@ def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, versio
             scenarios[name] = {"home_win_prob": livecal.adjust(s2["home_win_prob"], cal),
                                "pred_home_pts": sc2["home_pts"]["ensemble"],
                                "pred_away_pts": sc2["away_pts"]["ensemble"]}
+        for kp in lineup.get("key_players", []):
+            miss = scenarios.get(kp["scenario_misses"])
+            if miss:
+                kp["home_win_prob_if_plays"] = summary["home_win_prob"]
+                kp["home_win_prob_if_misses"] = miss["home_win_prob"]
+                kp["effect_on_home_win_prob"] = miss["home_win_prob"] - summary["home_win_prob"]
+        if scenarios:
+            ps = [summary["home_win_prob"]] + [v["home_win_prob"] for v in scenarios.values()]
+            lineup["information_range"] = {"low": min(ps), "high": max(ps),
+                                           "note": "lowest and highest home win chance across the lineup scenarios; "
+                                                   "a wide range means missing lineup information matters"}
         if "no_absences" in scenarios:
             base = scenarios["no_absences"]
             lineup["estimated_effect"] = {
@@ -210,6 +240,8 @@ def predict_matchup(home_team_id: int, away_team_id: int, game_date: str, versio
         for key, point in (("home", hp), ("away", ap), ("total", hp + ap), ("margin", hp - ap)):
             intervals[key] = score_interval(point, q[key], INTERVAL_LEVEL)
     level, downgrades = confidence_level(summary["home_win_prob"], summary["model_spread"], lineup["complete"])
+    level, more = _availability_confidence(level, lineup)
+    downgrades = downgrades + more
     r = row.iloc[0]
     data_through = str(pd.to_datetime(tg["game_date"]).max().date())
     # part 2: what is missing or old, wider ranges when information is incomplete (raw ranges kept)
@@ -284,6 +316,7 @@ def _lineup_block(cfg, home_id, away_id, game_date, db_path, tg, statuses) -> di
     unlisted_ok = statuses is None and not fresh["stale"]
     unmatched = unmatched_listed(db_path) if unlisted_ok else {}
     headline, sit, none = {}, {}, {}
+    key_candidates, lineups = [], {}
     complete = True
     for side, tid in (("home", home_id), ("away", away_id)):
         lu = expected_lineup(int(tid), game_date, db_path, tg=tg, pg=pg)
@@ -299,6 +332,15 @@ def _lineup_block(cfg, home_id, away_id, game_date, db_path, tg, statuses) -> di
         sit[side] = {k: v_sit[k] for k in TEAM_COLS}
         none[side] = {k: v_none[k] for k in TEAM_COLS}
         complete &= v["complete"]
+        # part 3: one scenario per key uncertain player (questionable / doubtful rotation player): he misses
+        for pr in v["players"][v["players"]["rotation"] & v["players"]["status"].isin(["questionable", "doubtful"])
+                               ].itertuples():
+            st_m = pd.concat([st[st["player_id"] != pr.player_id] if not st.empty else st,
+                              pd.DataFrame([{"player_id": pr.player_id, "status": "out"}])], ignore_index=True)
+            vm = lineup_values_from_statuses(lu, st_m, ("out",), unlisted_available=unlisted_ok)
+            key_candidates.append((float(pr.expected_value), side, pr.player_name, pr.status,
+                                   {k: vm[k] for k in TEAM_COLS}))
+        lineups[side] = lu
         players = v["players"][["player_name", "expected_minutes", "expected_value", "rotation", "status"]]
         block["teams"][side] = {"players": players.to_dict(orient="records"),
                                 "uncertain_rotation_players": v["uncertain_rotation_players"],
@@ -318,4 +360,74 @@ def _lineup_block(cfg, home_id, away_id, game_date, db_path, tg, statuses) -> di
                               + ". The headline assumes only confirmed 'out' players miss the game.")
     block["headline"] = headline
     block["scenarios"] = {"questionable_and_doubtful_sit": sit, "no_absences": none}
+    # part 3: "questionable player plays" is the headline (only confirmed 'out' players miss); "misses" re-runs the
+    # model with that player out, for the top KEY_PLAYER_SCENARIOS uncertain players by expected value
+    block["key_players"] = []
+    for ev, side, name, status, vals_side in sorted(key_candidates, key=lambda x: -x[0])[:KEY_PLAYER_SCENARIOS]:
+        vals = {s_: dict(headline[s_]) for s_ in headline}
+        vals[side] = vals_side
+        key = f"misses: {name}"
+        block["scenarios"][key] = vals
+        block["key_players"].append({"player": name, "side": side, "status": status, "expected_value": round(ev, 2),
+                                     "scenario_plays": "headline", "scenario_misses": key})
+    block["availability"] = _availability(home_id, away_id, game_date, db_path, tg, pg, lineups,
+                                          live=statuses is None, feed_fresh=not fresh["stale"])
+    conf = (block["availability"] or {}).get("confirmed_scenario")
+    if conf:
+        block["scenarios"]["confirmed_lineup"] = conf
     return block
+
+
+KEY_PLAYER_SCENARIOS = 3
+
+
+def confirmed_lineup_mode() -> str:
+    """NBA_EDGE_CONFIRMED_LINEUP: 'scenario' (default) shows the confirmed-lineup prediction beside the headline;
+    'headline' would use it as the headline once a confirmed lineup is stored. Left off by default until the
+    stored revisions show that it improves accuracy (part 3 validation)."""
+    import os
+    return "headline" if os.environ.get("NBA_EDGE_CONFIRMED_LINEUP", "").strip().lower() == "headline" else "scenario"
+
+
+def _availability(home_id, away_id, game_date, db_path, tg, pg, lineups: dict, live: bool,
+                  feed_fresh: bool | None = None) -> dict | None:
+    """Six-class availability per player with sources, freshness and conflicts (``players.lineups``), the
+    transparent player-impact table (``players.impact``) and, when a confirmed lineup is stored, the lineup values
+    for a confirmed-lineup scenario. Never breaks a prediction: on any error it returns the error."""
+    if not live:
+        return None
+    try:
+        from nba_edge.db import read_sql
+        from nba_edge.ml.lineup import TEAM_COLS, lineup_values_from_statuses
+        from nba_edge.players import impact
+        from nba_edge.players import lineups as avail
+        from nba_edge.teams import tricode_for
+        fx = read_sql("SELECT game_id, tipoff_utc FROM fixtures WHERE game_date = ? AND home_team_id = ? "
+                      "AND away_team_id = ?", (game_date, int(home_id), int(away_id)), path=db_path)
+        gid = fx["game_id"].iloc[0] if len(fx) else None
+        tip = fx["tipoff_utc"].iloc[0] if len(fx) else None
+        out = {"game_id": gid, "tipoff_utc": tip, "teams": {}, "confirmed_scenario": None}
+        confirmed_vals, all_confirmed = {}, True
+        for side, tid in (("home", home_id), ("away", away_id)):
+            abbr = tg.loc[tg["team_id"] == tid, "team_abbreviation"]
+            team = (tricode_for(abbr=abbr.iloc[-1]) or abbr.iloc[-1]) if len(abbr) else str(tid)
+            lu = lineups.get(side)
+            a = avail.team_availability(team, game_date, team_id=int(tid), game_id=gid, tipoff_utc=tip,
+                                        roster=lu, feed_fresh=feed_fresh, db_path=db_path)
+            imp = impact.team_impact(lu, pg, int(tid), game_date)
+            out_ids = {p["player_id"] for p in a["players"] if p["class"] == "confirmed_out" and p.get("player_id")}
+            a["summary"]["depth"] = impact.depth_summary(lu, out_ids)
+            a["summary"].update(impact.back_to_back(tg, int(tid), game_date))
+            out["teams"][side] = {**a, "impact": imp}
+            if a["summary"]["lineup_confirmed"] and lu is not None:
+                v = lineup_values_from_statuses(lu, avail.statuses_for_model(a, int(tid)), ("out",),
+                                                unlisted_available=True)
+                confirmed_vals[side] = {k: v[k] for k in TEAM_COLS}
+            else:
+                all_confirmed = False
+        if all_confirmed and confirmed_vals:
+            out["confirmed_scenario"] = confirmed_vals
+        out["fingerprint"] = avail.fingerprint(out["teams"]["home"], out["teams"]["away"])
+        return out
+    except Exception as exc:  # noqa: BLE001 - availability detail must never stop a prediction
+        return {"error": f"{type(exc).__name__}: {exc}"}

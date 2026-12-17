@@ -259,6 +259,30 @@ def op_pregame(db_path=None, now=None) -> dict:
     return {"received": r["due"], "processed": r["updated"], "rejected": len(r["errors"]), "details": r}
 
 
+def lineup_feed_enabled() -> bool:
+    """NBA_EDGE_LINEUP_FEED: read nba.com's free daily lineups before revisions (on unless set to off)."""
+    return os.environ.get("NBA_EDGE_LINEUP_FEED", "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def op_revisions(db_path=None, now=None) -> dict:
+    """Part 3: store confirmed lineups (when the free feed can be read) and append a prediction revision for games
+    whose player availability changed. Originals and the 90-minute re-check are never changed."""
+    from zoneinfo import ZoneInfo
+
+    from nba_edge.revisions import due_games, revision_hours, run_revisions
+    if due_games(db_path, now).empty:
+        raise Skip(f"no saved prediction within {revision_hours():g} h of tipoff")
+    feed = None
+    if lineup_feed_enabled():
+        from nba_edge.players.lineups import collect
+        t = pd.Timestamp(now) if now is not None else pd.Timestamp.now(tz="UTC")
+        day = (t.tz_localize("UTC") if t.tzinfo is None else t).tz_convert(ZoneInfo("America/New_York"))
+        feed = collect(day, db_path)
+    r = run_revisions(db_path, now)
+    return {"received": r["due"], "processed": r["revised"], "rejected": len(r["errors"]),
+            "details": {**r, "lineup_feed": feed}}
+
+
 def op_odds(db_path=None, enforce_rate_limit: bool = True) -> dict:
     """Refresh every automatic odds provider (NBA CDN: moneyline/spread; ESPN: also game totals).
 
@@ -577,6 +601,7 @@ def run_daily(trigger="cli", db_path=None, now=None) -> dict:
 def monitor(trigger="cli", db_path=None, now=None, force: bool = False) -> dict:
     def steps(r):
         r.op("pregame_update", "prediction", lambda: op_pregame(db_path, now))
+        r.op("prediction_revisions", "prediction", lambda: op_revisions(db_path, now))
         due, why = (True, "manual refresh") if force else monitor_due(db_path, now)
         if not due:
             r.op("odds", "odds", lambda: (_ for _ in ()).throw(Skip(why)))

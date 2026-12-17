@@ -59,10 +59,10 @@ def _last_team_lookup(pg: pd.DataFrame) -> dict[int, tuple[np.ndarray, np.ndarra
     return out
 
 
-def _team_season(games: pd.DataFrame, rows: pd.DataFrame, team_id: int, timeline: dict,
-                 extra_date: pd.Timestamp | None = None) -> tuple[pd.DataFrame, pd.DataFrame | None]:
-    """Per-game lineup aggregates for one team-season; optionally per-player detail for an extra
-    (future) game appended after the last stored one."""
+def _season_matrices(games: pd.DataFrame, rows: pd.DataFrame, team_id: int, timeline: dict,
+                     extra_date: pd.Timestamp | None = None) -> dict:
+    """Game x player matrices for one team-season: minutes M, Game Score G, played B, expected minutes E, value
+    per minute V, expected value C = E*V and roster membership, all from games before each row only."""
     games = games.sort_values(["game_date", "game_id"]).reset_index(drop=True)
     dates = list(pd.to_datetime(games["game_date"]))
     if extra_date is not None:
@@ -105,7 +105,17 @@ def _team_season(games: pd.DataFrame, rows: pd.DataFrame, team_id: int, timeline
             app = np.where(B[:k, j])[0][-WINDOW:]
             mins = M[app, j].sum()
             V[k, j] = G[app, j].sum() / mins if mins > 0 else 0.0
-    C = E * V
+    return {"games": games, "players": players, "n": n, "M": M, "G": G, "B": B, "E": E, "V": V, "C": E * V,
+            "on_roster": on_roster}
+
+
+def _team_season(games: pd.DataFrame, rows: pd.DataFrame, team_id: int, timeline: dict,
+                 extra_date: pd.Timestamp | None = None) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """Per-game lineup aggregates for one team-season; optionally per-player detail for an extra
+    (future) game appended after the last stored one."""
+    mx = _season_matrices(games, rows, team_id, timeline, extra_date)
+    games, players, n = mx["games"], mx["players"], mx["n"]
+    B, E, V, C, on_roster = mx["B"], mx["E"], mx["V"], mx["C"], mx["on_roster"]
     elig = on_roster & (E > 0)
     miss = elig & ~B
     agg = pd.DataFrame({
@@ -128,6 +138,23 @@ def _team_season(games: pd.DataFrame, rows: pd.DataFrame, team_id: int, timeline
     agg.insert(0, "game_id", games["game_id"].to_numpy())
     agg.insert(1, "team_id", team_id)
     return agg, detail
+
+
+def team_season_players(games: pd.DataFrame, rows: pd.DataFrame, team_id: int, timeline: dict) -> pd.DataFrame:
+    """Long format of the same pre-game expectations: one row per (stored game, rostered player with expected
+    minutes > 0), with whether he actually played. Summing expected_value over the rows that did not play gives
+    ``lineup_missing_value`` exactly (used to rebuild the lineup inputs from a pre-game injury report)."""
+    mx = _season_matrices(games, rows, team_id, timeline)
+    E, V, C, B, on_roster = mx["E"], mx["V"], mx["C"], mx["B"], mx["on_roster"]
+    k, j = np.nonzero(on_roster & (E > 0))
+    if len(k) == 0:
+        return pd.DataFrame(columns=["game_id", "team_id", "player_id", "expected_minutes", "value_per_minute",
+                                     "expected_value", "played"])
+    g = mx["games"]["game_id"].to_numpy()
+    out = pd.DataFrame({"game_id": g[k], "team_id": team_id, "player_id": np.asarray(mx["players"])[j],
+                        "expected_minutes": E[k, j], "value_per_minute": V[k, j], "expected_value": C[k, j],
+                        "played": B[k, j]})
+    return out[k > 0].reset_index(drop=True)   # a team's first game has no pre-game information
 
 
 def compute_lineup_table(tg: pd.DataFrame, pg: pd.DataFrame) -> pd.DataFrame:
