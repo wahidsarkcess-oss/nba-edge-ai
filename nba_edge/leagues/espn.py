@@ -87,7 +87,21 @@ def parse_event(league: str, ev: dict) -> dict | None:
         for side in ("over", "under"):   # prices at the main total line (overUnder)
             s = tot.get(side) or {}
             row[f"total_{side}"] = _american_to_decimal((s.get("close") or {}).get("odds") or (s.get("open") or {}).get("odds"))
+        # the feed's own opening prices (kept beside the row for the odds history; not stored in league_games)
+        for side in ("home", "away", "draw"):
+            row[f"open_ml_{side}"] = _american_to_decimal(((ml.get(side) or {}).get("open") or {}).get("odds"))
+        for side in ("over", "under"):
+            row[f"open_total_{side}"] = _american_to_decimal(((tot.get(side) or {}).get("open") or {}).get("odds"))
+        row["open_total_line"] = _open_total_line(tot)
     return row
+
+
+def _open_total_line(tot: dict):
+    line = ((tot.get("over") or {}).get("open") or {}).get("line")
+    try:
+        return float(str(line).lstrip("ouOU")) if line not in (None, "") else None
+    except ValueError:
+        return None
 
 
 def fetch_month(league: str, year: int, month: int, session: requests.Session | None = None,

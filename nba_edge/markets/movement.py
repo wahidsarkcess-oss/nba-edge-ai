@@ -47,6 +47,10 @@ def feed_opening(db_path: Path | None, snapshot_ids: list[int]) -> dict:
             p = json.loads(payload)
         except ValueError:
             continue
+        if not isinstance(p, dict):
+            continue
+        for key, val in _espn_opening(p).items():   # ESPN's own "open" price (shape differs from the NBA feed)
+            out.setdefault(key, val)
         for m in p.get("markets") or []:
             mk = names.get(m.get("name"))
             for o in m.get("outcomes") or []:
@@ -57,6 +61,36 @@ def feed_opening(db_path: Path | None, snapshot_ids: list[int]) -> dict:
                                                     else None)
                     except (TypeError, ValueError):
                         pass
+    return out
+
+
+ESPN_MARKETS = {"moneyline": ("moneyline", ("home", "away")), "pointSpread": ("spread", ("home", "away")),
+                "total": ("total", ("over", "under"))}
+
+
+def _espn_line(text) -> float | None:
+    try:
+        return float(str(text).lstrip("ouOU+"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _espn_opening(p: dict) -> dict:
+    """{(market, selection): (decimal_odds, line)} from an ESPN odds payload's ``open`` prices (attributed to
+    ESPN / its bookmaker, unverified)."""
+    from nba_edge.markets.providers.espn import american_to_decimal
+    out = {}
+    for name, (mk, sels) in ESPN_MARKETS.items():
+        block = p.get(name)
+        if not isinstance(block, dict):
+            continue
+        for sel in sels:
+            op = (block.get(sel) or {}).get("open") if isinstance(block.get(sel), dict) else None
+            if not isinstance(op, dict):
+                continue
+            dec = american_to_decimal(op.get("odds"))
+            if dec:
+                out[(mk, sel)] = (dec, _espn_line(op.get("line")) if op.get("line") not in (None, "") else None)
     return out
 
 

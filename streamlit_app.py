@@ -103,6 +103,10 @@ PERSONAL_NAV = {
           "Saved model home-win probabilities beside bookmaker moneyline probabilities. Informational only."),
     ],
     "Value Scanner": [
+        P("app_pages/value_board.py", "Market Value Board", ":material/price_check:",
+          "Model against market for every upcoming NBA and football selection with a free price: raw and fair "
+          "probability, edge, settlement-correct expected value, price time and source, quality checks and the "
+          "backtest on stored odds. Research labels only; places no bets."),
         P("app_pages/market_intelligence.py", "Market Intelligence", ":material/insights:",
           "Time-aligned odds availability, model-market disagreements and today's games with prices."),
         P("app_pages/ev_explorer.py", "Expected Value Explorer", ":material/calculate:",
