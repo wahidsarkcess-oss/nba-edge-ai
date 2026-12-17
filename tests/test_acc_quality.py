@@ -165,7 +165,7 @@ def test_checks_read_real_tables_without_errors(db_path):
     assert not Q.table_for_display(c, legs).empty
 
 
-def test_the_builder_shows_checks_and_still_saves(monkeypatch):
+def test_the_builder_shows_checks_and_still_saves(db_path, monkeypatch):
     """The checks panel is advice: it shows on the Build tab, and the Save button is not disabled by a problem."""
     from pathlib import Path
 
@@ -173,6 +173,8 @@ def test_the_builder_shows_checks_and_still_saves(monkeypatch):
     from streamlit.testing.v1 import AppTest
 
     from nba_edge import accumulator as A
+    from nba_edge.db import init_db
+    init_db()
     t = pd.Timestamp("2030-01-01T20:00:00Z")
     pool = pd.DataFrame([_leg("nhl:1:pick", sport="NHL", side="pick", match="NYR @ BOS", t=t, price=1.5),
                          _leg("nhl:2:pick", sport="NHL", side="pick", match="BOS @ MTL", t=t, price=1.4)])
