@@ -79,9 +79,18 @@ jobs:
             --season 2026-27 --backfill-start 2026-10-20 --backfill-end 2026-11-13
           cat work/out/report.md >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Validate on the 2025-26 season (larger chronological sample)
+        continue-on-error: true
+        run: |
+          .venv/bin/python scripts/lineup_validation.py --db work/nba_edge.db --models work/base --out work/out-2025-26 \
+            --season 2025-26 --backfill-start 2025-10-21 --backfill-end 2026-04-12
+          cat work/out-2025-26/report.md >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: lineup-validation
-          path: work/out
+          path: |
+            work/out
+            work/out-2025-26
           retention-days: 30
