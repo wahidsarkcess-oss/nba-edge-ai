@@ -57,6 +57,9 @@ jobs:
           .venv/bin/pip install --quiet --upgrade pip
           .venv/bin/pip install --quiet -r requirements.txt
 
+      - name: Add the injury-report PDF reader (pinned in requirements-pipeline.txt)
+        run: .venv/bin/pip install --quiet "$(grep -E '^pypdf==' requirements-pipeline.txt | cut -d' ' -f1)"
+
       - name: Download read-only copies of the database and the deployed models
         run: |
           mkdir -p work/base work/out
