@@ -1,0 +1,147 @@
+"""AI System Operator (phase 1, read-only): ask in plain words for predictions the NBA Edge engines already made.
+
+The operator reads the request with a rules-based parser (no AI service, no network), retrieves the Accumulator
+Builder's own pool in its own order, traces every selection to its stored prediction record, applies the filters and
+checks the result with the existing combination maths, leg checks and mixed-slip rules. It never creates or changes a
+prediction, never saves a slip and never places a bet. All logic lives in ``nba_edge.system_operator``.
+"""
+
+import pandas as pd
+import streamlit as st
+
+from nba_edge import access
+from nba_edge import accumulator as A
+from nba_edge.system_operator import engine as E
+from nba_edge.system_operator import parser as P
+
+access.require("internal_pages")
+
+st.caption("Ask for predictions the system has already made: how many, which sports, which days, odds limits and a "
+           "combined odds target. The operator retrieves and filters them; it is not another prediction engine. "
+           "**Informational only - not betting advice.**")
+st.info(E.READ_ONLY, icon=":material/lock:")
+
+
+@st.cache_data(ttl=600, show_spinner="Collecting the system's selections...")
+def _pool(days: int) -> pd.DataFrame:
+    return A.pool(days)       # the Accumulator Builder's own pool and cache window
+
+
+with st.form("op_form", border=True):
+    text = st.text_area("Your request", key="op_text", height=90,
+                        placeholder=P.EXAMPLES[0])
+    st.caption("Examples: " + " · ".join(f"*{e}*" for e in P.EXAMPLES))
+    submitted = st.form_submit_button("Run request", type="primary", icon=":material/play_arrow:")
+
+if submitted:
+    st.session_state["op_last"] = text
+request = st.session_state.get("op_last")
+if not request:
+    st.stop()
+
+res = E.run(request, pool_fn=_pool)
+
+if res.interpretation:
+    with st.container(border=True):
+        st.markdown("**How I read your request**")
+        st.markdown("\n".join(f"- {x}" for x in res.interpretation))
+for n in res.notes:
+    st.caption(n)
+
+if res.kind == "clarification":
+    st.warning(res.clarification, icon=":material/help:")
+    st.stop()
+
+pct = st.column_config.NumberColumn(format="percent")
+
+if res.kind in ("saved", "walkthrough"):
+    saved = res.saved or {}
+    for what, err in saved.get("errors", {}).items():
+        st.warning(f"Saved {'mixed slips' if what == 'mixed' else 'accumulators'} could not be read ({err}). "
+                   "Nothing was changed.", icon=":material/cloud_off:")
+    if res.kind == "walkthrough":
+        st.subheader(res.walkthrough_title or "Walkthrough")
+        for line in res.walkthrough or []:
+            st.markdown(f"- {line}")
+        st.caption("Read back exactly as saved. Results are the app's provisional grading from stored scores.")
+        st.stop()
+    accs, mixed = saved.get("accumulators", []), saved.get("mixed", [])
+    if not accs and not mixed and not saved.get("errors"):
+        st.info("No saved accumulators or mixed slips yet.", icon=":material/inbox:")
+    for title, items in (("Saved accumulators", accs), ("Saved mixed slips", mixed)):
+        if not items:
+            continue
+        st.subheader(f"{title} · {len(items)}")
+        st.dataframe(pd.DataFrame({
+            "Saved (UTC)": [str(s.get("created_at", ""))[:16].replace("T", " ") for s in items],
+            "Name / code": [s.get("name") or s.get("booking_code") or s.get("id") for s in items],
+            "Legs": [len(s.get("legs", [])) for s in items],
+            "Legs won": [s.get("legs_won") for s in items],
+            "Status (provisional)": [s.get("status") for s in items],
+            "Stored price": [s.get("price", s.get("reference_price")) for s in items]}),
+            hide_index=True, width="stretch",
+            column_config={"Stored price": st.column_config.NumberColumn(format="%.2f")})
+    st.caption("Read-only view. Save, remove or record returns on the Accumulator Builder and Mixed SportyBet Slip "
+               "pages.")
+    st.stop()
+
+p = res.proposal
+STATUS_ICON = {"verified": ":material/verified:", "verified_with_disclosures": ":material/info:",
+               "failed": ":material/error:", "empty": ":material/search_off:"}
+box = {"verified": st.success, "verified_with_disclosures": st.info, "failed": st.error,
+       "empty": st.warning}[p.status]
+box(f"**{E.STATUS_TEXT[p.status]}.** {E.headline(p)}", icon=STATUS_ICON[p.status])
+
+for u in p.unmet:
+    st.warning(u, icon=":material/report:")
+
+if len(p.selected):
+    with st.container(horizontal=True):
+        st.metric("Selections", f"{len(p.selected)}" + (f" / {p.constraints.count}" if p.constraints.count else ""),
+                  border=True)
+        price = p.combined.get("independent_price")
+        st.metric("Combined reference odds", f"{price:.2f}" if price else "-", border=True,
+                  help="Product of the selected stored decimal prices, checked against accumulator.combine. "
+                       "Reference prices, not SportyBet odds.")
+        prob = p.combined.get("prob")
+        st.metric("Combined system probability", f"{prob:.1%}" if prob is not None else "-", border=True,
+                  help="Product of the selections' system probabilities (different matches, treated as independent, "
+                       "as the Accumulator Builder does). Past accumulators won less often than this.")
+        target = p.combined.get("target")
+        if target:
+            st.metric("Combined odds target", {"met": "Met", "not_met": "Not met", "unknown": "Unknown"}[target],
+                      border=True)
+    st.subheader("Proposed selections" if p.constraints.intent == "proposal" else "Retrieved selections")
+    st.dataframe(E.selected_table(p), hide_index=True, width="stretch", column_config={
+        "System probability": pct, "NBA raw probability": pct,
+        "Reference odds": st.column_config.NumberColumn(format="%.2f"),
+        "Prediction ID": st.column_config.NumberColumn(format="%d"),
+        "Pool rank": st.column_config.NumberColumn(format="%d")})
+    st.caption("Pool rank is each selection's place in the Accumulator Builder's own order (highest system "
+               "probability first). Nothing is re-ranked or re-scored.")
+
+with st.expander("Validation", expanded=p.status == "failed", icon=":material/fact_check:"):
+    if p.checks:
+        st.dataframe(pd.DataFrame(p.checks).rename(columns={"check": "Check", "status": "Result", "note": "Detail"}),
+                     hide_index=True, width="stretch")
+    for d in p.disclosures:
+        st.caption(d)
+
+summary = E.exclusion_summary(p)
+with st.expander(f"Excluded ({len(p.excluded):,} of {p.pool_rows:,} pool selections)",
+                 icon=":material/filter_alt_off:"):
+    if not summary:
+        st.caption("Nothing was excluded.")
+    for s in summary:
+        st.markdown(f"**{s['reason']}** - {s['count']:,}" + (f" (e.g. {'; '.join(s['examples'])})"
+                                                              if s["examples"] else ""))
+    if len(p.excluded):
+        ex = p.excluded
+        st.dataframe(pd.DataFrame({"Pool rank": ex["rank"], "Sport": ex["sport"].replace({"Soccer": "Football"}),
+                                   "Fixture": ex["match"], "Market": ex["market"], "System probability": ex["prob"],
+                                   "Reference odds": ex["price"], "Why excluded": ex["reason"]}).head(500),
+                     hide_index=True, width="stretch", column_config={
+                         "System probability": pct, "Reference odds": st.column_config.NumberColumn(format="%.2f")})
+
+st.caption(f"Data window: {p.window.label}. Retrieved {p.now:%Y-%m-%d %H:%M} UTC from the stored predictions "
+           "(refreshed by the scheduled pipeline). Nothing on this page is saved.")

@@ -1,0 +1,356 @@
+"""Proposal: the user's filters applied to the existing pool, in the pool's own order, and checked.
+
+Selection rule (approved in review, and the only one): walk the pool from its first row (highest existing
+probability) to its last; a row qualifies when it passes every filter, traces to its stored prediction record and is
+the first qualifying row of its match; the proposal is the first N qualifying rows. There is no scoring, no
+re-ordering and no search over combinations. Combined odds are a target that is reported as met or not met; the
+selections are never changed to reach it, and a shortfall in the number of selections is reported, never filled.
+
+Every pool row the operator looked at and did not use is returned with the reason. Checks reuse the existing
+engines: ``accumulator.combine`` (combined figures), ``acc_quality.check_legs`` (fixture, start time, settlement,
+freshness) and ``mixed_slip.build`` / ``validate`` (supported sports, duplicates, expired legs). Combined odds are
+also recomputed independently from the selected decimal prices and must agree with ``combine``.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pandas as pd
+
+from nba_edge import accumulator as A
+from nba_edge.system_operator import constraints as C
+from nba_edge.system_operator import retrieval as R
+
+REASONS = {
+    "sport_not_requested": "Sport not requested.",
+    "unsupported_sport": "{sport} is not supported by the operator (NBA and football with a draw estimate only).",
+    "no_record_screener": "Goals-screener estimate with no stored prediction record, so it cannot be traced.",
+    "outside_dates": "Kicks off outside the requested dates.",
+    "kicked_off": "Kick-off has passed or its time is unreadable.",
+    "invalid_prob": "The system probability is missing or invalid.",
+    "below_min_prob": "System probability {prob:.1%} is below the {lim:.0%} minimum.",
+    "market_not_requested": "Market not requested.",
+    "no_record": "No stored prediction record was found for this selection.",
+    "record_settled": "The stored prediction is already settled.",
+    "record_mismatch": "Does not match its stored prediction record ({detail}).",
+    "invalid_price": "The stored price is not a valid decimal price above 1.00.",
+    "no_price": "No stored price, so the requested odds filters cannot be applied to it.",
+    "below_min_odds": "Odds {price:.2f} are below the {lim:.2f} minimum.",
+    "above_max_odds": "Odds {price:.2f} are above the {lim:.2f} maximum.",
+    "same_match": "A higher-ranked selection from the same match was kept (one selection per match).",
+    "beyond_count": "Qualifies, but the first {lim} qualifying selections were already taken.",
+}
+REASON_ORDER = list(REASONS)
+CHECK_FAILS = ("fixture", "start_time", "settlement")      # acc_quality checks that make a leg unusable
+PRICE_NOTE = ("Odds are stored reference prices from the app's free feeds (NBA: best stored pre-tip-off moneyline "
+              "across bookmakers; football: the price stored with the prediction). They are NOT live SportyBet odds. "
+              "Check every price on SportyBet yourself.")
+
+
+@dataclass
+class Proposal:
+    constraints: C.Constraints
+    window: R.Window
+    now: pd.Timestamp
+    pool_rows: int
+    selected: pd.DataFrame
+    qualifying: int
+    excluded: pd.DataFrame
+    combined: dict
+    checks: list[dict]
+    status: str                               # verified | verified_with_disclosures | failed | empty
+    unmet: list[str] = field(default_factory=list)
+    disclosures: list[str] = field(default_factory=list)
+    leg_checks: pd.DataFrame | None = None
+
+
+def _price(x) -> tuple[float | None, bool]:
+    """(price, valid). Missing -> (None, True); present but not a finite decimal above 1.00 -> (None, False)."""
+    if x is None or (isinstance(x, float) and math.isnan(x)) or (not isinstance(x, (int, float)) and pd.isna(x)):
+        return None, True
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return None, False
+    return (f, True) if math.isfinite(f) and f > 1.0 else (None, False)
+
+
+def _prob(x) -> float | None:
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) and 0.0 <= f <= 1.0 else None
+
+
+def _reason(code: str, **kw) -> str:
+    try:
+        return REASONS[code].format(**kw)
+    except (KeyError, ValueError, IndexError):
+        return REASONS[code].split("{")[0].strip()
+
+
+def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None, run_checks: bool = True) -> Proposal:
+    c = C.validate(c)
+    now_ts = pd.Timestamp(R._utc(now))
+    w = R.window(c, now_ts.to_pydatetime())
+    pool = R.load_pool(w, now_ts.to_pydatetime(), db_path, pool_fn)
+    excluded: list[dict] = []
+
+    def drop(r: dict, code: str, **kw) -> None:
+        excluded.append({"rank": r["rank"], "key": r["key"], "sport": r.get("sport"), "match": r.get("match"),
+                         "market": r.get("market"), "t": r.get("t"), "prob": r.get("prob"), "price": r.get("price"),
+                         "reason_code": code, "reason": _reason(code, **kw)})
+
+    # ---- cheap filters, in pool order
+    stage1 = []
+    allowed_sides = {s for m in c.markets for s in C.MARKETS[m]}
+    for r in pool.to_dict("records"):
+        sport = r.get("sport")
+        if sport not in C.SPORTS:
+            # other pool sports, and football stored without a draw estimate (arrives under the competition's name)
+            drop(r, "unsupported_sport", sport=sport)
+            continue
+        if sport not in c.sports:
+            drop(r, "sport_not_requested")
+            continue
+        if r.get("source") != "model":
+            drop(r, "no_record_screener")
+            continue
+        t = R._ts(r.get("t"))
+        if t is None or t <= now_ts:
+            drop(r, "kicked_off")
+            continue
+        if not (w.start <= t < w.end):
+            drop(r, "outside_dates")
+            continue
+        p = _prob(r.get("prob"))
+        if p is None:
+            drop(r, "invalid_prob")
+            continue
+        if p < c.min_prob:
+            drop(r, "below_min_prob", prob=p, lim=c.min_prob)
+            continue
+        if allowed_sides and r.get("side") not in allowed_sides:
+            drop(r, "market_not_requested")
+            continue
+        stage1.append(r)
+
+    # ---- traceability to the stored prediction record
+    traces = R.trace(pd.DataFrame(stage1), db_path) if stage1 else []
+    qualifying, used_matches = [], set()
+    for r, tr in zip(stage1, traces, strict=True):
+        if not tr.get("ok"):
+            drop(r, tr.get("reason", "no_record"), detail=tr.get("detail", "unknown difference"))
+            continue
+        price, valid = _price(r.get("price"))
+        if not valid:
+            drop(r, "invalid_price")
+            continue
+        if price is None and c.needs_price:
+            drop(r, "no_price")
+            continue
+        if price is not None and c.min_odds is not None and price < c.min_odds:
+            drop(r, "below_min_odds", price=price, lim=c.min_odds)
+            continue
+        if price is not None and c.max_odds is not None and price > c.max_odds:
+            drop(r, "above_max_odds", price=price, lim=c.max_odds)
+            continue
+        if r["match_key"] in used_matches:
+            drop(r, "same_match")
+            continue
+        used_matches.add(r["match_key"])
+        qualifying.append({**r, "price": price, "_trace": tr})
+
+    take = qualifying if c.count is None else qualifying[:c.count]
+    for r in qualifying[len(take):]:
+        drop(r, "beyond_count", lim=c.count)
+    selected = _selected_frame(take, c, w)
+    combined = _combined(selected, c)
+    unmet, disclosures = [], []
+    if c.count is not None and len(take) < c.count:
+        unmet.append(f"You asked for {c.count} selections; only {len(take)} qualif"
+                     f"{'ies' if len(take) == 1 else 'y'} under your filters. No selections were added to make up "
+                     "the difference.")
+    unmet += combined.pop("_unmet")
+    checks, leg_checks = _checks(selected, pool, c, w, now_ts, db_path, combined, run_checks, disclosures)
+    n_screener = sum(1 for e in excluded if e["reason_code"] == "no_record_screener")
+    if n_screener:
+        disclosures.append(f"{n_screener} goals-screener estimate(s) were left out: they have no stored prediction "
+                           "record to trace.")
+    if len(selected):
+        disclosures.append(PRICE_NOTE)
+    if (selected["sport"] == "NBA").any() if len(selected) else False:
+        disclosures.append("NBA probability is the pool's chance adjusted for the model's live record; the raw model "
+                           "chance is shown beside it. Neither is changed by the operator.")
+    if selected["price"].isna().any() if len(selected) else False:
+        disclosures.append(f"{int(selected['price'].isna().sum())} selection(s) have no stored price, so the "
+                           "combined odds cannot be calculated.")
+    if any(ch["status"] == "fail" for ch in checks):
+        status = "failed"
+    elif selected.empty:
+        status = "empty"
+    elif unmet or any(ch["status"] == "warn" for ch in checks):
+        status = "verified_with_disclosures"
+    else:
+        status = "verified"
+    ex = pd.DataFrame(excluded, columns=["rank", "key", "sport", "match", "market", "t", "prob", "price",
+                                         "reason_code", "reason"]).sort_values("rank", kind="stable")
+    return Proposal(c, w, now_ts, len(pool), selected, len(qualifying), ex.reset_index(drop=True), combined, checks,
+                    status, unmet, disclosures, leg_checks)
+
+
+SEL_COLS = ["rank", "key", "prediction_id", "source_table", "sport", "competition", "match", "match_key", "t", "market",
+            "side", "prob", "nba_raw_prob", "stored_prob", "price", "price_source", "confidence", "model_version",
+            "created_at", "source", "why"]
+
+
+def _selected_frame(rows: list[dict], c: C.Constraints, w: R.Window) -> pd.DataFrame:
+    out = []
+    for r in rows:
+        tr = r["_trace"]
+        why = [f"#{r['rank']} in the system's own pool order",
+               f"traced to stored prediction #{tr['prediction_id']} ({tr['table']})",
+               f"system probability {r['prob']:.1%} >= {c.min_prob:.0%} minimum",
+               f"kicks off within {w.label}"]
+        if r["price"] is not None and (c.min_odds is not None or c.max_odds is not None):
+            why.append(f"odds {r['price']:.2f} within {C._range(c.min_odds, c.max_odds)}")
+        why.append("highest-ranked qualifying selection of its match")
+        out.append({"rank": r["rank"], "key": r["key"], "prediction_id": tr["prediction_id"],
+                    "source_table": tr["table"], "sport": r["sport"], "competition": r.get("competition"),
+                    "match": r["match"], "match_key": r["match_key"], "t": R._ts(r["t"]), "market": r["market"],
+                    "side": r["side"], "prob": float(r["prob"]),
+                    "nba_raw_prob": tr.get("raw_prob") if r["sport"] == "NBA" else None,
+                    "stored_prob": tr.get("stored_prob"), "price": r["price"], "price_source": tr.get("price_source"),
+                    "confidence": tr.get("confidence"), "model_version": tr.get("model_version"),
+                    "created_at": tr.get("created_at"), "source": r.get("source"), "why": "; ".join(why)})
+    df = pd.DataFrame(out, columns=SEL_COLS)
+    df["price"] = pd.to_numeric(df["price"], errors="coerce")
+    return df
+
+
+def _combined(sel: pd.DataFrame, c: C.Constraints) -> dict:
+    """Combined figures from ``accumulator.combine``, an independent product of the selected decimal prices, and the
+    combined-odds target status."""
+    out = {"legs": len(sel), "engine": None, "prob": None, "price": None, "independent_price": None,
+           "independent_prob": None, "agree": None, "target": None, "_unmet": []}
+    if sel.empty:
+        if c.min_combined_odds is not None or c.max_combined_odds is not None:
+            out["target"] = "not_met"
+            out["_unmet"].append("The combined odds target cannot be met: no selection qualifies.")
+        return out
+    legs = sel[["key", "match_key", "sport", "competition", "match", "t", "market", "side", "prob", "price",
+                "source"]].copy()
+    engine = A.combine(legs)
+    out["engine"] = engine
+    out["prob"], out["price"] = engine.get("prob"), engine.get("price")
+    out["independent_prob"] = math.prod(float(p) for p in sel["prob"])
+    priced = sel["price"].notna().all()
+    out["independent_price"] = math.prod(float(p) for p in sel["price"]) if priced else None
+    agree_prob = math.isclose(out["independent_prob"], out["prob"], rel_tol=1e-9, abs_tol=1e-12)
+    agree_price = (out["price"] is None and out["independent_price"] is None) or (
+        out["price"] is not None and out["independent_price"] is not None
+        and math.isclose(out["independent_price"], out["price"], rel_tol=1e-9))
+    out["agree"] = bool(agree_prob and agree_price)
+    lo, hi = c.min_combined_odds, c.max_combined_odds
+    if lo is not None or hi is not None:
+        price = out["independent_price"]
+        if price is None:
+            out["target"] = "unknown"
+            out["_unmet"].append("The combined odds target cannot be checked: a selection has no stored price.")
+        elif (lo is not None and price < lo) or (hi is not None and price > hi):
+            out["target"] = "not_met"
+            want = C._range(lo, hi)
+            out["_unmet"].append(f"Combined odds {price:.2f} do not meet the target ({want}). The selections were not "
+                                 "changed to reach it.")
+        else:
+            out["target"] = "met"
+    return out
+
+
+def _check(name: str, status: str, note: str) -> dict:
+    return {"check": name, "status": status, "note": note}
+
+
+def _checks(sel, pool, c, w, now_ts, db_path, combined, run_checks, disclosures):
+    checks = []
+    if sel.empty:
+        checks.append(_check("Selections available", "warn", "No pool selection passes the filters."))
+        return checks, None
+    pool_keys = set(pool["key"])
+    checks.append(_check("Exists in the system pool", "pass" if set(sel["key"]) <= pool_keys else "fail",
+                         "Every selection is a row of the Accumulator Builder's pool."))
+    traced = sel["prediction_id"].notna().all()
+    checks.append(_check("Traceable prediction record", "pass" if traced else "fail",
+                         "Every selection has a stored prediction ID that matches its probability, side and kick-off."))
+    in_window = sel["t"].between(w.start, w.end, inclusive="left").all()
+    checks.append(_check("Within requested dates", "pass" if in_window else "fail", f"All kick-offs in {w.label}."))
+    upcoming = (sel["t"] > now_ts).all()
+    checks.append(_check("Not kicked off", "pass" if upcoming else "fail", "No selection has started."))
+    if c.needs_price:
+        ok = sel["price"].notna().all() and (sel["price"] > 1).all()
+        checks.append(_check("Odds present and valid", "pass" if ok else "fail",
+                             "Every selection has a stored decimal price above 1.00."))
+    else:
+        n = int(sel["price"].isna().sum())
+        checks.append(_check("Odds present and valid", "pass" if n == 0 else "warn",
+                             "Every selection has a stored price." if n == 0 else
+                             f"{n} selection(s) have no stored price (no odds filter was requested)."))
+    if c.min_odds is not None or c.max_odds is not None:
+        p = sel["price"]
+        ok = ((c.min_odds is None) | (p >= (c.min_odds or 0))).all() and ((c.max_odds is None) | (
+            p <= (c.max_odds or math.inf))).all()
+        checks.append(_check("Individual odds limits", "pass" if ok else "fail",
+                             f"Every price is {C._range(c.min_odds, c.max_odds)}."))
+    if c.count is not None:
+        checks.append(_check("Selection count", "pass" if len(sel) == c.count else "warn",
+                             f"{len(sel)} of {c.count} requested."))
+    dup = sel["match_key"].duplicated().any()
+    checks.append(_check("One selection per match", "fail" if dup else "pass", "No match appears twice."))
+    sports_ok = sel["sport"].isin(C.SPORTS).all()
+    checks.append(_check("Supported sports only", "pass" if sports_ok else "fail", "NBA and football only."))
+    checks.append(_check("Combined odds arithmetic", "pass" if combined.get("agree") else "fail",
+                         "accumulator.combine agrees with an independent product of the selected prices."
+                         if combined.get("agree") else "accumulator.combine and the independent product disagree."))
+    # existing mixed-slip rules (duplicates, expired legs, unsupported sports or markets)
+    try:
+        from nba_edge import mixed_slip as M
+        slip, missing = M.build(list(sel["key"]), pool)
+        v = M.validate(slip, now=now_ts.to_pydatetime())
+        blocking = v[v["blocking"]]
+        ok = blocking.empty and not missing
+        checks.append(_check("Mixed-slip rules", "pass" if ok else "fail",
+                             "Passes the mixed slip's leg rules (SportyBet odds not entered: reference prices only)."
+                             if ok else "; ".join(f"{r['match']}: {r['message']}" for r in blocking.to_dict("records"))))
+    except Exception as exc:  # noqa: BLE001 - reported, never hidden
+        checks.append(_check("Mixed-slip rules", "warn", f"Could not run ({type(exc).__name__})."))
+    leg_checks = None
+    if run_checks:
+        try:
+            from nba_edge import acc_quality as Q
+            legs = sel[["key", "match_key", "sport", "competition", "match", "t", "market", "side", "prob", "price",
+                        "source"]]
+            leg_checks, _pairs = Q.check_legs(legs, now=now_ts.to_pydatetime(), db_path=db_path)
+            fails, warns = [], []
+            for r in leg_checks.to_dict("records"):
+                m = sel.loc[sel["key"] == r["key"], "match"].iloc[0]
+                for k in CHECK_FAILS:
+                    if r[k] == "fail":
+                        fails.append(f"{m}: {r[f'{k}_note']}")
+                for k in ("prediction_freshness", "odds_freshness", "fixture", "start_time"):
+                    if r[k] == "warn":
+                        warns.append(f"{m}: {r[f'{k}_note']}")
+            checks.append(_check("Fixture, start time and settlement", "fail" if fails else "pass",
+                                 "; ".join(fails) if fails else "Every fixture is scheduled, upcoming and unsettled."))
+            checks.append(_check("Data freshness", "warn" if warns else "pass",
+                                 "; ".join(warns) if warns else "Predictions and prices are within the freshness "
+                                 "limits."))
+            if warns:
+                disclosures.append("Some data is stale or has moved: " + "; ".join(warns))
+        except Exception as exc:  # noqa: BLE001 - reported, never hidden
+            checks.append(_check("Leg quality checks", "warn", f"Could not run ({type(exc).__name__}: {exc})."))
+            disclosures.append("The fixture and freshness checks could not run, so freshness is unverified.")
+    return checks, leg_checks
