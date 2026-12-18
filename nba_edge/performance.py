@@ -14,6 +14,10 @@ from this one ledger with one set of assumptions, so they can never disagree:
   disagreement between the two excludes the game) - the tracker's rules.
 * CLV: decision odds x closing no-vig probability of the same selection at the same bookmaker - 1, only when
   the closing line equals the decision line; line movement in points is reported separately.
+  Exception, price-rule bets ("ml_value"): the entry is judged against the market's fair chance (median no-vig of
+  3+ bookmakers), so CLV uses the same yardstick at the close: decision odds x the market's closing fair chance
+  (``closing_fair_prob``, the same median over the bookmakers' closing prices) - 1. Against the bookmaker's own
+  close, a price that never moved scored about minus that bookmaker's margin (selection audit, Dec 18 2026).
 
 Sources: "legacy" = the original engine's saved winner predictions, with the implied spread/total sides
 (every game, no filter - what the old system effectively showed). "v2" = three-market predictions with tiers.
@@ -177,7 +181,7 @@ def _home_line(market: str, line):
 LEDGER_COLS = ["source", "tier", "prediction_ref", "game_id", "game_date", "tipoff_utc", "created_at", "model_version",
                "home_team", "away_team", "market", "selection", "line", "model_prob", "bookmaker", "decimal_odds",
                "other_odds", "fair_prob", "expected_value", "closing_odds", "closing_line", "status", "result",
-               "units", "staked", "clv", "line_move", "home_pts", "away_pts"]
+               "units", "staked", "clv", "line_move", "home_pts", "away_pts", "closing_fair_prob"]
 
 
 def _has(x) -> bool:
@@ -267,6 +271,21 @@ def legacy_rows(db_path: Path | None, finals: dict, now, game_ids=None) -> list[
     return rows
 
 
+def market_closing_fair(aligned: list[dict], side: str) -> float | None:
+    """The market's closing fair chance of ``side`` ("home"/"away"): the moneyline rule's fair price
+    (``moneyline_rule.fair_home``, median no-vig of at least ``MIN_BOOKS`` bookmakers) over the bookmakers' closing
+    snapshots. None when fewer than ``MIN_BOOKS`` bookmakers have a closing price."""
+    from nba_edge.markets import moneyline_rule as ML
+    books = {x["bookmaker"]: (x["closing"]["quotes"]["home"]["decimal_odds"],
+                              x["closing"]["quotes"]["away"]["decimal_odds"])
+             for x in aligned if x.get("closing") is not None
+             and {"home", "away"} <= set(x["closing"]["quotes"])}
+    f = ML.fair_home(books)["fair_home"]
+    if f is None:
+        return None
+    return f if side == "home" else 1 - f
+
+
 def ml_value_rows(db_path: Path | None, finals: dict, now, game_ids=None) -> list[dict]:
     """The moneyline rule (``markets.moneyline_rule``) applied at each legacy prediction's decision time: a bet only
     where one bookmaker's decision-time price beats the median no-vig chance of at least three bookmakers. The side
@@ -303,8 +322,14 @@ def ml_value_rows(db_path: Path | None, finals: dict, now, game_ids=None) -> lis
                "away_team": p["away_team"], "market": "moneyline", "selection": a["side"], "line": None,
                "model_prob": prob,
                "fair_prob": a["fair"], "expected_value": a["value"],
+               "closing_fair_prob": market_closing_fair(al, a["side"]),
                **q}
-        rows.append(_finish(row, finals))
+        row = _finish(row, finals)
+        if row.get("status") == "settled":
+            # same yardstick as the entry (the market's fair chance), not this bookmaker's own closing price
+            cf = row["closing_fair_prob"]
+            row["clv"] = None if cf is None else row["decimal_odds"] * cf - 1.0
+        rows.append(row)
     return rows
 
 
