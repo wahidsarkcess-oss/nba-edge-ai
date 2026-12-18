@@ -144,6 +144,9 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         if allowed_sides and r.get("side") not in allowed_sides:
             drop(r, "market_not_requested")
             continue
+        if not _price(r.get("price"))[1]:
+            drop(r, "invalid_price")
+            continue
         stage1.append(r)
 
     # ---- traceability to the stored prediction record
@@ -153,10 +156,7 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         if not tr.get("ok"):
             drop(r, tr.get("reason", "no_record"), detail=tr.get("detail", "unknown difference"))
             continue
-        price, valid = _price(r.get("price"))
-        if not valid:
-            drop(r, "invalid_price")
-            continue
+        price, _valid = _price(r.get("price"))
         if price is None and c.needs_price:
             drop(r, "no_price")
             continue
@@ -209,6 +209,10 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         n = int(selected["price"].isna().sum())
         disclosures.append(f"{n} selection(s) have no stored price" + (", so the combined odds cannot be calculated."
                                                                        if accumulator else "."))
+    if (selected["sport"] == "Soccer").any() if len(selected) else False:
+        disclosures.append("Football confidence is the Prediction Terminal's label for the match pick (strong 65%+, "
+                           "moderate 55-65%, lean 45-55%, toss-up below 45%), not a rating of the selection itself. "
+                           "NBA confidence is the label stored with the NBA prediction.")
     n_failed = sum(1 for e in excluded if e["reason_code"] in ("failed_check", "checks_unavailable"))
     if n_failed:
         disclosures.append(f"{n_failed} selection(s) failed a mandatory check and were left out (see Excluded); the "
@@ -228,8 +232,9 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
 
 
 SEL_COLS = ["rank", "key", "prediction_id", "source_table", "sport", "competition", "match", "match_key", "t", "market",
-            "side", "prob", "nba_raw_prob", "stored_prob", "price", "price_source", "confidence", "model_version",
-            "created_at", "source", "why"]
+            "side", "prob", "nba_raw_prob", "stored_prob", "price", "price_source", "price_bookmaker",
+            "price_captured_at", "price_quote_id", "confidence", "confidence_basis", "model_version", "created_at",
+            "source", "why"]
 
 
 def _selected_frame(rows: list[dict], c: C.Constraints, w: R.Window) -> pd.DataFrame:
@@ -240,6 +245,8 @@ def _selected_frame(rows: list[dict], c: C.Constraints, w: R.Window) -> pd.DataF
                f"traced to stored prediction #{tr['prediction_id']} ({tr['table']})",
                f"system probability {r['prob']:.1%} >= {c.min_prob:.0%} minimum",
                f"kicks off within {w.label}"]
+        if r["price"] is not None:
+            why.append(f"price {r['price']:.2f} traced to {tr['price_source']}")
         if r["price"] is not None and (c.min_odds is not None or c.max_odds is not None):
             why.append(f"odds {r['price']:.2f} within {C._range(c.min_odds, c.max_odds)}")
         why.append("passed the fixture, start-time, settlement and mixed-slip leg checks")
@@ -249,6 +256,10 @@ def _selected_frame(rows: list[dict], c: C.Constraints, w: R.Window) -> pd.DataF
                     "source_table": tr["table"], "sport": r["sport"], "competition": r.get("competition"),
                     "match": r["match"], "match_key": r["match_key"], "t": R._ts(r["t"]), "market": r["market"],
                     "side": r["side"], "prob": float(r["prob"]),
+                    "price_bookmaker": (tr.get("price_ref") or {}).get("bookmaker"),
+                    "price_captured_at": (tr.get("price_ref") or {}).get("captured_at"),
+                    "price_quote_id": (tr.get("price_ref") or {}).get("quote_id"),
+                    "confidence_basis": tr.get("confidence_basis"),
                     "nba_raw_prob": tr.get("raw_prob") if r["sport"] == "NBA" else None,
                     "stored_prob": tr.get("stored_prob"), "price": r["price"], "price_source": tr.get("price_source"),
                     "confidence": tr.get("confidence"), "model_version": tr.get("model_version"),

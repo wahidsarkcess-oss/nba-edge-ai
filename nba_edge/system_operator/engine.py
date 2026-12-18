@@ -103,5 +103,6 @@ def selected_table(p: PR.Proposal) -> pd.DataFrame:
         "Sport": s["sport"].replace({"Soccer": "Football"}), "Competition": s["competition"], "Fixture": s["match"],
         "Kick-off (Accra)": [kickoff_gh(t) for t in s["t"]], "Market / system selection": s["market"],
         "System probability": s["prob"], "NBA raw probability": s["nba_raw_prob"],
-        "Reference odds": s["price"], "Confidence": s["confidence"].fillna("not stored"),
+        "Reference odds": s["price"], "Price source": s["price_source"].where(s["price"].notna(), "no stored price"),
+        "Confidence": s["confidence"].fillna("not stored"), "Confidence basis": s["confidence_basis"],
         "Model version": s["model_version"], "Predicted at": s["created_at"], "Why it passed": s["why"]})

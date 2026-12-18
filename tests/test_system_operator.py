@@ -44,6 +44,13 @@ SOCCER = [  # game_id, tipoff, home, away, p_home, p_draw, ml_home, ml_draw, ml_
     ("503", "2026-12-20T15:00:00Z", "Chelsea", "Ipswich", 0.85, 0.10, 1.15, 8.0, 15.0),  # in 2 days
     ("504", "2026-12-18T19:45:00Z", "Everton", "Burnley", 0.74, 0.16, 1.45, 4.4, 7.0),   # today
 ]
+# stored NBA moneylines (two bookmakers; the pool takes the best price per side)
+NBA_QUOTES = {  # game_id: [(bookmaker, home price, away price)]
+    "0022600101": [("BookA", 1.22, 4.40), ("BookB", 1.25, 4.10)],    # home pick -> 1.25 (BookB)
+    "0022600102": [("BookA", 2.90, 1.40), ("BookB", 3.00, 1.38)],    # away pick -> 1.40 (BookA)
+    "0022600103": [("BookA", 1.70, 2.20)],
+    "0022600104": [("BookA", 1.12, 7.00), ("BookB", 1.10, 7.50)],    # home pick -> 1.12 (BookA)
+}
 NBA_PRICES = {"nba:0022600101:pick": 1.25, "nba:0022600102:pick": 1.40, "nba:0022600103:pick": 1.70,
               "nba:0022600104:pick": 1.12}
 
@@ -66,6 +73,14 @@ def _seed(db: Path) -> None:
                 "home_id, home_name, away_id, away_name, home_win_prob, draw_prob, ml_home, ml_draw, ml_away, "
                 "odds_provider) VALUES ('epl', ?, '2026-12-18T06:00:00Z', 'soccer-test', ?, ?, 'H', ?, 'A', ?, ?, ?, "
                 "?, ?, ?, 'DraftKings')", (gid, t[:10], t, h, a, ph, pdw, mh, md, ma))
+    from nba_edge.markets.ingest import import_csv
+    rows = [{"event_id": "", "game_id": gid, "commence_time_utc": t, "home_team": h, "away_team": a, "bookmaker": book,
+             "market": "moneyline", "selection": side, "line": "", "decimal_odds": f"{price:.2f}",
+             "captured_at_utc": "2026-12-18T08:00:00Z", "source": "test"}
+            for gid, t, h, a, *_ in NBA for book, ph, pa in NBA_QUOTES[gid] for side, price in (("home", ph),
+                                                                                                 ("away", pa))]
+    res = import_csv(pd.DataFrame(rows).to_csv(index=False).encode(), "test.csv", db)
+    assert res["quotes_inserted"] == len(rows), res
     store.upsert_games([{"league": "epl", "game_id": gid, "season": 2027, "game_date": t[:10], "tipoff_utc": t,
                          "home_id": "H", "home_name": h, "home_abbr": h[:3].upper(), "away_id": "A",
                          "away_name": a, "away_abbr": a[:3].upper(), "neutral": 0, "status": "scheduled",
@@ -78,11 +93,14 @@ def db(db_path):
     return db_path
 
 
-def _pool_fn(db, extra: pd.DataFrame | None = None, prices: dict | None = NBA_PRICES):
-    """The real accumulator.pool, plus the stored NBA moneylines the odds tables would supply (and optional extra
-    rows, e.g. a goals-screener estimate)."""
+def _pool_fn(db, extra: pd.DataFrame | None = None, prices: dict | None = None, unpriced_nba: bool = False):
+    """The real accumulator.pool on the seeded database (NBA prices come from the stored quotes). ``prices`` overrides
+    a leg's price with one that is NOT stored anywhere, ``unpriced_nba`` removes the NBA prices, ``extra`` adds rows
+    (e.g. a goals-screener estimate)."""
     def f(days):
         p = A.pool(days, now=NOW, db_path=db)
+        if unpriced_nba:
+            p.loc[p["sport"] == "NBA", "price"] = float("nan")
         if prices:
             p["price"] = [prices.get(k, x) for k, x in zip(p["key"], p["price"])]
         if extra is not None:
@@ -378,7 +396,7 @@ def test_behaviour3_mandatory_checks_fail_closed(db, monkeypatch):
 
 
 def test_behaviour4_nba_without_price_only_excluded_under_odds_filters(db):
-    unpriced = _pool_fn(db, prices=None)
+    unpriced = _pool_fn(db, unpriced_nba=True)
     with_filter = _run(db, "Show me NBA predictions today maximum odds 1.35", pool_fn=unpriced).proposal
     assert with_filter.selected.empty
     assert set(with_filter.excluded.set_index("key").loc[["nba:0022600101:pick", "nba:0022600104:pick"],
@@ -387,6 +405,53 @@ def test_behaviour4_nba_without_price_only_excluded_under_odds_filters(db):
     assert target.selected.empty
     without = _run(db, "Show me NBA predictions today", pool_fn=unpriced).proposal
     assert set(without.selected["key"]) == {"nba:0022600101:pick", "nba:0022600104:pick"}
+
+
+# ---------------------------------------------------------------- phase 1.1: price traceability, football confidence
+def test_nba_price_is_traced_to_the_exact_stored_quote(db):
+    p = _run(db, "Show me NBA predictions minimum odds 1.1").proposal
+    sel = p.selected.set_index("key")
+    for key, (book, price) in {"nba:0022600101:pick": ("BookB", 1.25), "nba:0022600104:pick": ("BookA", 1.12),
+                               "nba:0022600102:pick": ("BookA", 1.40)}.items():
+        r = sel.loc[key]
+        assert r["price"] == pytest.approx(price) and r["price_bookmaker"] == book
+        with sqlite3.connect(db) as con:
+            stored = con.execute("SELECT bookmaker, decimal_odds, selection FROM market_quotes WHERE quote_id=?",
+                                 (int(r["price_quote_id"]),)).fetchone()
+        assert stored[0] == book and stored[1] == pytest.approx(price) and stored[2] == r["side"]
+        assert f"stored quote #{int(r['price_quote_id'])}" in r["price_source"] and book in r["why"]
+
+
+def test_nba_price_not_in_the_stored_quotes_is_excluded(db):
+    fake = {"nba:0022600101:pick": 1.31}               # no bookmaker quote holds 1.31
+    p = _run(db, "Show me NBA predictions today", pool_fn=_pool_fn(db, prices=fake)).proposal
+    assert "nba:0022600101:pick" not in set(p.selected["key"])
+    row = p.excluded.set_index("key").loc["nba:0022600101:pick"]
+    assert row["reason_code"] == "record_mismatch" and "stored NBA bookmaker quotes" in row["reason"]
+
+
+def test_football_price_is_traced_to_its_prediction_record(db):
+    p = _run(db, "Show me football match winners today minimum odds 1.1").proposal
+    r = p.selected.set_index("key").loc["epl:501:home"]
+    assert r["price"] == pytest.approx(1.30) and r["price_bookmaker"] == "DraftKings"
+    assert f"prediction #{int(r['prediction_id'])} (ml_home)" in r["price_source"]
+
+
+def test_football_confidence_is_the_terminal_label(db):
+    from nba_edge import terminal as T
+    term = T.football_predictions(NOW.date(), NOW.date(), db_path=db).set_index("game_id")["confidence"]
+    p = _run(db, "Show me football predictions today at least 60% probability").proposal
+    assert len(p.selected)
+    for r in p.selected.to_dict("records"):
+        assert r["confidence"] == term[r["match_key"].split(":")[1]]          # exactly the Terminal's label
+        assert r["confidence_basis"].startswith("Terminal label for the match pick")
+    leeds = p.selected[p.selected["match_key"] == "epl:502"].iloc[0]       # the 80% double chance of a 55% pick
+    assert leeds["side"] == "dc1x" and leeds["confidence"] == "moderate" and "Leeds, 55%" in leeds["confidence_basis"]
+    assert any("match pick" in d for d in p.disclosures)
+    nba = _run(db, "Show me NBA predictions today").proposal.selected.set_index("key")
+    assert nba.loc["nba:0022600101:pick", "confidence"] == "strong"          # stored NBA label, unchanged
+    t = E.selected_table(p)
+    assert {"Price source", "Confidence", "Confidence basis"} <= set(t.columns)
 
 
 def test_markets_filter(db):
@@ -430,7 +495,7 @@ def test_combined_target_met_and_maximum(db):
 
 
 def test_unpriced_selection_blocks_the_combined_price(db):
-    p = _run(db, "Give me 3 football selections today", pool_fn=_pool_fn(db, prices=None)).proposal
+    p = _run(db, "Give me 3 football selections today", pool_fn=_pool_fn(db, unpriced_nba=True)).proposal
     assert p.selected["price"].isna().any() and p.combined["independent_price"] is None
     assert any("no stored price" in d for d in p.disclosures)
 

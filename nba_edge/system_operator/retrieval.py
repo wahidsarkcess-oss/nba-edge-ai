@@ -8,9 +8,14 @@ the latest record per game as the pool does, and checks that the leg still match
 
   * NBA: the stored record's chance, adjusted for the model's live record by the pool's own function
     (``accumulator._nba_shown_prob``), must give the leg's probability and picked side. Both the adjusted chance
-    (what the pool shows) and the raw model chance are returned; neither is changed.
+    (what the pool shows) and the raw model chance are returned; neither is changed. A price must be the best of the
+    latest stored pre-tip-off moneyline quotes for that side (as ``accumulator._nba_prices`` chooses it), and the
+    exact stored quote (bookmaker, capture time, quote id) is returned.
   * football: the leg's probability must be the stored record's home / draw / away chance (or the double-chance sum
-    the pool forms from them), and a stored price must be the record's own price for that outcome.
+    the pool forms from them), and a stored price must be the record's own price for that outcome. The confidence
+    label is the Prediction Terminal's (``terminal._football_confidence`` on the match pick).
+
+A price that cannot be traced makes the leg a record mismatch: it is excluded, never shown with an unexplained price.
 
 Goals-screener legs have no stored prediction record (they are estimates computed from match data when the screener
 runs), so they are never traced and the operator excludes them. Read-only: SELECT statements only.
@@ -117,19 +122,21 @@ def trace(legs: pd.DataFrame, db_path: Path | None = None) -> list[dict]:
     against its own values). A trace has ``ok``, ``reason`` (when not ok) and the record's fields: ``prediction_id``,
     ``table``, ``model_version``, ``created_at``, ``stored_prob`` (the side's chance as stored), ``raw_prob`` (NBA:
     the model's chance before the live-record adjustment), ``adjusted_prob`` (NBA: the pool's adjusted chance),
-    ``confidence``, ``price_source``."""
+    ``confidence``, ``confidence_basis``, ``price_source`` and ``price_ref`` (where the leg's price is stored:
+    NBA, the exact stored bookmaker quote; football, the prediction record's own price column)."""
     out: list[dict] = []
     if legs is None or legs.empty:
         return out
     keys = [(r["key"], *split_key(r["key"])) for r in legs.to_dict("records")]
     nba_ids = sorted({g for _, lg, g, _ in keys if lg == "nba" and g})
     lg_ids = sorted({g for _, lg, g, _ in keys if lg and lg != "nba" and g})
-    nba, lgp = {}, {}
+    nba, lgp, quotes = {}, {}, None
     if nba_ids:
         q = ",".join("?" * len(nba_ids))
         p = read_sql(f"SELECT * FROM predictions WHERE game_id IN ({q}) ORDER BY prediction_id", tuple(nba_ids),
                      path=db_path)
         nba = {r["game_id"]: r for r in p.drop_duplicates("game_id", keep="last").to_dict("records")}
+        quotes = nba_quotes(nba_ids, db_path)
     if lg_ids:
         q = ",".join("?" * len(lg_ids))
         p = read_sql(f"SELECT * FROM league_predictions WHERE game_id IN ({q}) ORDER BY prediction_id",
@@ -141,7 +148,7 @@ def trace(legs: pd.DataFrame, db_path: Path | None = None) -> list[dict]:
         if leg.get("source") != "model":
             out.append({"ok": False, "reason": "no_record_screener"})
             continue
-        out.append(_trace_nba(leg, nba.get(gid), db_path) if lg == "nba" else
+        out.append(_trace_nba(leg, nba.get(gid), db_path, quotes) if lg == "nba" else
                    _trace_league(leg, lgp.get((lg, gid)), code))
     return out
 
@@ -158,7 +165,40 @@ def _common(leg: dict, rec: dict | None, table: str) -> dict | None:
     return None
 
 
-def _trace_nba(leg: dict, rec: dict | None, db_path) -> dict:
+def nba_quotes(game_ids: list[str], db_path) -> pd.DataFrame | None:
+    """The stored NBA moneyline quotes the pool's NBA prices are chosen from, filtered exactly as
+    ``accumulator._nba_prices`` filters them (pre-tip-off moneyline, the latest quote per game, bookmaker and side).
+    None when the odds tables cannot be read."""
+    try:
+        from nba_edge.markets.ingest import load_quotes
+        q = load_quotes(db_path)
+    except Exception:  # noqa: BLE001 - reported per leg as an untraceable price
+        return None
+    if q.empty:
+        return q
+    q = q[(q["market_key"] == "moneyline") & (q["pre_tipoff"] == 1) & q["effective_game_id"].isin(game_ids)]
+    return q.sort_values("captured_at_utc").drop_duplicates(["effective_game_id", "bookmaker", "selection"],
+                                                            keep="last")
+
+
+def _nba_price_ref(game_id: str, side: str, price: float, quotes: pd.DataFrame | None) -> dict | None:
+    """The stored quote that gives this NBA leg its price: among the latest quotes per bookmaker for the side, the
+    best one (the pool takes the maximum) with exactly this price. None when no stored quote has it."""
+    if quotes is None or quotes.empty:
+        return None
+    q = quotes[(quotes["effective_game_id"] == game_id) & (quotes["selection"] == side)]
+    if q.empty:
+        return None
+    best = float(q["decimal_odds"].max())
+    if abs(best - price) > TOL:
+        return None
+    r = q[(q["decimal_odds"] - best).abs() <= TOL].sort_values(["captured_at_utc", "quote_id"]).iloc[-1]
+    return {"bookmaker": r.get("bookmaker"), "captured_at": r.get("captured_at_utc"),
+            "quote_id": int(r["quote_id"]), "snapshot_id": int(r["sid"]) if pd.notna(r.get("sid")) else None,
+            "provider": r.get("provider")}
+
+
+def _trace_nba(leg: dict, rec: dict | None, db_path, quotes: pd.DataFrame | None = None) -> dict:
     bad = _common(leg, rec, "predictions")
     if bad:
         return bad
@@ -176,11 +216,21 @@ def _trace_nba(leg: dict, rec: dict | None, db_path) -> dict:
             "model_version": rec.get("model_version"), "created_at": rec.get("created_at"),
             "stored_prob": stored_home if home else 1 - stored_home, "raw_prob": raw_home if home else 1 - raw_home,
             "adjusted_prob": adjusted, "confidence": rec.get("uncertainty") or None,
-            "price_source": "best stored pre-tip-off moneyline across bookmakers (stored NBA odds)"}
+            "confidence_basis": "stored with the NBA prediction",
+            "price_source": "best stored pre-tip-off moneyline across bookmakers (stored NBA odds)", "price_ref": None}
     if (shown_home >= 0.5) != home:
         return {**base, "ok": False, "reason": "record_mismatch", "detail": "picked side differs from the record"}
     if _num(leg.get("prob")) is None or abs(float(leg["prob"]) - adjusted) > TOL:
         return {**base, "ok": False, "reason": "record_mismatch", "detail": "probability differs from the record"}
+    leg_price = _num(leg.get("price"))
+    if leg_price is not None:
+        ref = _nba_price_ref(str(rec["game_id"]), leg.get("side"), leg_price, quotes)
+        if ref is None:
+            return {**base, "ok": False, "reason": "record_mismatch",
+                    "detail": "price not found among the stored NBA bookmaker quotes"}
+        base["price_ref"] = ref
+        base["price_source"] = (f"{ref['bookmaker']} moneyline, captured {str(ref['captured_at'])[:16]} UTC "
+                                f"(stored quote #{ref['quote_id']}); best stored pre-tip-off price")
     return {**base, "ok": True}
 
 
@@ -189,10 +239,12 @@ def _trace_league(leg: dict, rec: dict | None, code: str) -> dict:
     if bad:
         return bad
     expect = _side_prob_soccer(rec, code)
+    label, basis = _football_confidence(rec)
     base = {"prediction_id": int(rec["prediction_id"]), "table": "league_predictions",
             "model_version": rec.get("model_version"), "created_at": rec.get("created_at"), "stored_prob": expect,
-            "raw_prob": None, "adjusted_prob": None, "confidence": None,
-            "price_source": (f"price stored with the prediction ({rec.get('odds_provider') or 'provider not stored'})")}
+            "raw_prob": None, "adjusted_prob": None, "confidence": label, "confidence_basis": basis,
+            "price_source": (f"price stored with the prediction ({rec.get('odds_provider') or 'provider not stored'})"),
+            "price_ref": None}
     if expect is None or _num(leg.get("prob")) is None or abs(float(leg["prob"]) - expect) > TOL:
         return {**base, "ok": False, "reason": "record_mismatch", "detail": "probability differs from the record"}
     price_col = {"home": "ml_home", "draw": "ml_draw", "away": "ml_away"}.get(code)
@@ -201,4 +253,22 @@ def _trace_league(leg: dict, rec: dict | None, code: str) -> dict:
         rec_price = _num(rec.get(price_col)) if price_col else None
         if rec_price is None or abs(rec_price - leg_price) > TOL:
             return {**base, "ok": False, "reason": "record_mismatch", "detail": "price differs from the record"}
+        base["price_ref"] = {"bookmaker": rec.get("odds_provider"), "captured_at": rec.get("created_at"),
+                             "column": f"league_predictions.{price_col}", "prediction_id": int(rec["prediction_id"])}
+        base["price_source"] = (f"{rec.get('odds_provider') or 'provider not stored'} price stored with prediction "
+                                f"#{int(rec['prediction_id'])} ({price_col}) at {str(rec.get('created_at'))[:16]} UTC")
     return {**base, "ok": True}
+
+
+def _football_confidence(rec: dict) -> tuple[str | None, str | None]:
+    """The Prediction Terminal's football confidence label, computed exactly as ``terminal.football_predictions``
+    does: from the chance of the match pick (the most likely of home / draw / away), not from this selection's own
+    chance. Returns (label, what it is based on)."""
+    from nba_edge.terminal import _football_confidence as label_for
+    h, d = _num(rec.get("home_win_prob")), _num(rec.get("draw_prob"))
+    if h is None:
+        return None, None
+    probs = {"home": h, "draw": d if d is not None else -1, "away": 1 - h - (d or 0.0)}
+    best = max(probs, key=probs.get)
+    name = {"home": rec.get("home_name"), "away": rec.get("away_name"), "draw": "Draw"}[best]
+    return label_for(probs[best]), f"Terminal label for the match pick ({name}, {probs[best]:.0%})"
