@@ -73,10 +73,11 @@ if tab_mkt.open:   # lazy tab: only the open tab loads its data
         else:
             from nba_edge import live_performance as LP
             tbl = LP.summary_table(rec, period)
-            V.kind("settled", "NBA moneyline, spread and total by model version. Units and ROI are hypothetical "
-                   "(1 unit on each priced pick).")
-            UI.table(tbl[[c for c in ("period", "market", "model_version", "settled", "accuracy", "brier", "log_loss",
-                                      "bets", "units", "roi", "clv_mean", "max_drawdown") if c in tbl]])
+            V.kind("settled", "NBA moneyline, spread and total by model version. Simulated units and ROI are a "
+                   "tracking baseline (1 unit on each priced prediction), not bets the app offered.")
+            UI.table(tbl[[c for c in ("period", "market", "model_version", "predictions", "graded", "accuracy",
+                                      "brier", "log_loss", "sim_bets", "sim_units", "sim_roi", "clv_mean",
+                                      "max_drawdown", "running_max_drawdown", "published_bets") if c in tbl]])
         me = V.market_eval(db)
         if isinstance(me, pd.DataFrame) and len(me):
             V.kind("settled", "Every market the app scores, NBA and football.")

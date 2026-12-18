@@ -338,12 +338,14 @@ def test_dashboard_names_market_and_model(db_path):
     at.switch_page("app_pages/live_performance.py").run()
     assert not at.exception, at.exception
     assert [t.label for t in at.tabs] == ["Overview", "Moneyline", "Spread", "Totals", "Periods", "Model versions",
-                                          "Confidence", "Errors"]
+                                          "Confidence", "Errors", "Price-rule bets"]
     ov = at.dataframe[0].value
     assert list(ov["market"]) == ["Moneyline", "Spread", "Totals"]                 # one row per market
     md = " ".join(m.value for m in at.markdown)
     assert f"Prediction accuracy · Moneyline · {V004.split('_')[0]}" in md
-    assert "Betting performance · Totals" in md                                    # totals tab names its model
+    assert "Simulated bets · Totals" in md                                         # totals tab names its model
+    assert "tracking baseline" in md                                               # never read as real bets
+    assert "Price-rule bets" in md
 
 
 def test_dashboard_warns_about_integrity_issues(db_path):

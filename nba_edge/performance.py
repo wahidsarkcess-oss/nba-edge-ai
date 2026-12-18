@@ -180,9 +180,25 @@ LEDGER_COLS = ["source", "tier", "prediction_ref", "game_id", "game_date", "tipo
                "units", "staked", "clv", "line_move", "home_pts", "away_pts"]
 
 
+def _has(x) -> bool:
+    """True for a real value; False for None and for missing values read from the database (NaN / NA).
+
+    ``x is not None`` alone is not enough: a missing selection read through pandas is NaN, which is not None, and
+    used to be settled as if it were a pick (Phase 4 audit D6: NO BET rows shown as wins)."""
+    if x is None:
+        return False
+    try:
+        return not bool(pd.isna(x))
+    except (TypeError, ValueError):
+        return True
+
+
 def _finish(row: dict, finals: dict) -> dict:
     """Attach settlement, units and CLV to a ledger row."""
     f = finals.get(row["game_id"])
+    for k in ("selection", "line", "decimal_odds", "other_odds", "closing_odds", "closing_other_odds", "closing_line"):
+        if k in row and not _has(row[k]):
+            row[k] = None                                  # NaN from the database means "missing", never a value
     priced = row.get("decimal_odds") is not None and row.get("selection") is not None
     if row.get("decimal_odds") is not None and row.get("other_odds") is not None:
         a, b = 1 / row["decimal_odds"], 1 / row["other_odds"]

@@ -8,6 +8,16 @@ accuracy number. Two kinds of figures are kept apart:
 * Betting performance - units, ROI, average odds, CLV and drawdown at flat 1 unit, ONLY for rows staked at a
   verified decision-time bookmaker price. No price is ever invented or back-filled.
 
+Three kinds of record are reported under their own names (Phase 4 audit D1, D2, D7), never mixed up:
+
+* predictions - every settled prediction (the game has a verified final score);
+* graded - predictions that also had a line and a result (accuracy, Brier and log loss use these);
+* simulated bets - a paper stake of 1 unit on every graded prediction with a decision-time price. This is a
+  tracking baseline: the app never offered most of these as bets (the old every-game winner, spread and total
+  sides). Published bets (tier HIGH) are counted separately.
+* price-rule bets - the moneyline bets the app actually recommends (``markets.moneyline_rule``), read from the
+  performance ledger because they are not frozen in ``market_settlements``. ``price_rule_table``.
+
 One row per game, market and model version counts (the earliest prediction of that model for the game: the
 record it made first), so re-predictions cannot double-count a game.
 """
@@ -21,6 +31,7 @@ import pandas as pd
 
 from nba_edge.market_settlement import load_settlements
 from nba_edge.performance import PERIODS, max_drawdown
+from nba_edge.selection import PUBLISHED_TIERS
 
 MARKETS = ("moneyline", "spread", "total")
 MARKET_LABELS = {"moneyline": "Moneyline", "spread": "Spread", "total": "Totals"}
@@ -133,27 +144,123 @@ def calibration(rec: pd.DataFrame, market: str, model_version: str) -> pd.DataFr
     return calibration_buckets(d.assign(won=(d["result"] == "win").astype(float)))
 
 
-TABLE_COLS = ["market", "model_version", "settled", "wins", "losses", "pushes", "no_line", "accuracy", "brier",
-              "log_loss", "ece", "mae", "rmse", "bias", "bets", "units", "roi", "avg_odds", "clv_mean", "clv_n",
-              "max_drawdown"]
+TABLE_COLS = ["market", "model_version", "predictions", "graded", "wins", "losses", "pushes", "no_line", "accuracy",
+              "prob_n", "brier", "log_loss", "ece", "error_n", "mae", "rmse", "bias", "sim_bets", "sim_units", "sim_roi",
+              "avg_odds", "clv_mean", "clv_n", "close_coverage", "max_drawdown", "running_max_drawdown",
+              "published_bets", "published_units"]
+
+# What each column counts, so every number is read against its own denominator (Phase 4 audit D7).
+COLUMN_NOTES = {
+    "predictions": "Settled predictions: every prediction whose game has a verified final score.",
+    "graded": "Predictions with a line and a result. Predictions minus graded = no decision-time line (no_line).",
+    "accuracy": "Wins / (wins + losses) among graded predictions; pushes excluded.",
+    "prob_n": "Graded win/loss predictions with a stated probability: the sample for Brier, log loss and ECE.",
+    "error_n": "Spread and total forecasts compared with the final margin or total: the sample for MAE/RMSE/bias.",
+    "sim_bets": "Simulated bets (tracking baseline): 1 unit on every graded prediction with a decision-time price. "
+                "Most were never offered as bets by the app.",
+    "sim_units": "Units won or lost by the simulated bets.",
+    "sim_roi": "sim_units / sim_bets.",
+    "clv_n": "Simulated bets with a closing price at the same line: the sample for mean CLV.",
+    "clv_mean": "Decision odds x closing no-vig chance - 1. An unchanged price scores about minus the bookmaker "
+                "margin (about -4.5% at -110), so negative CLV is mostly margin.",
+    "close_coverage": "clv_n / sim_bets: the share of simulated bets that have a comparable closing price.",
+    "max_drawdown": "Largest fall in simulated units within this period only (it restarts each period).",
+    "running_max_drawdown": "Largest fall in simulated units from the first game up to the end of this period.",
+    "published_bets": "Bets the app published (tier HIGH) with a decision-time price.",
+    "published_units": "Units won or lost by the published bets.",
+}
+
+
+def _period_column(d: pd.DataFrame, period: str) -> pd.Series:
+    freq = PERIODS[period]
+    return pd.Series("all-time", index=d.index) if freq is None else d["game_date"].dt.to_period(freq).astype(str)
 
 
 def summary_table(rec: pd.DataFrame, period: str = "all-time") -> pd.DataFrame:
-    """One row per (period, market, model version): accuracy and betting columns side by side, never pooled
-    across markets or models. ``period``: daily / weekly / monthly / all-time (US-Eastern game date)."""
+    """One row per (period, market, model version): predictions, graded and simulated bets side by side, each with
+    its own count, never pooled across markets or models. ``period``: daily / weekly / monthly / all-time
+    (US-Eastern game date). Column meanings: ``COLUMN_NOTES``."""
     if rec.empty:
         return pd.DataFrame(columns=["period", *TABLE_COLS])
     d = rec.copy()
-    freq = PERIODS[period]
-    d["period"] = "all-time" if freq is None else d["game_date"].dt.to_period(freq).astype(str)
+    d["period"] = _period_column(d, period)
     out = []
     for (per, market, mv), g in d.groupby(["period", "market", "model_version"], sort=True):
         r = market_report(g, market, mv)
-        out.append({"period": per, **{k: r.get(k) for k in TABLE_COLS if k not in r.get("betting", {})},
-                    **{k: r["betting"].get(k) for k in ("bets", "units", "roi", "avg_odds", "clv_mean", "clv_n",
-                                                        "max_drawdown")}})
+        b = r["betting"]
+        upto = d[(d["market"] == market) & (d["model_version"] == mv) & (d["period"] <= per)]
+        pub = financial(g[g["tier"].isin(PUBLISHED_TIERS)]) if "tier" in g else financial(g.iloc[0:0])
+        out.append({"period": per, "market": market, "model_version": mv, "predictions": r["settled"],
+                    "graded": r["graded"], "wins": r["wins"], "losses": r["losses"], "pushes": r["pushes"],
+                    "no_line": r["no_line"], "accuracy": r["accuracy"], "prob_n": r["prob_n"], "brier": r["brier"],
+                    "log_loss": r["log_loss"], "ece": r["ece"], "error_n": r.get("error_n"), "mae": r.get("mae"),
+                    "rmse": r.get("rmse"), "bias": r.get("bias"), "sim_bets": b["bets"], "sim_units": b["units"],
+                    "sim_roi": b["roi"], "avg_odds": b["avg_odds"], "clv_mean": b["clv_mean"], "clv_n": b["clv_n"],
+                    "close_coverage": b["clv_n"] / b["bets"] if b["bets"] else None,
+                    "max_drawdown": b["max_drawdown"], "running_max_drawdown": financial(upto)["max_drawdown"],
+                    "published_bets": pub["bets"], "published_units": pub["units"]})
     t = pd.DataFrame(out).reindex(columns=["period", *TABLE_COLS])
     return t.sort_values(["period", "market", "model_version"], ascending=[False, True, True]).reset_index(drop=True)
+
+
+# ------------------------------------------------------------------ price-rule bets (what the app recommends)
+
+PRICE_RULE_STRATEGY = "Moneyline price rule"
+PRICE_RULE_COLS = ["period", "strategy", "market", "model_version", "bets", "wins", "losses", "pushes", "accuracy",
+                   "units", "roi", "avg_odds", "clv_mean", "clv_n", "close_coverage", "max_drawdown",
+                   "running_max_drawdown", "pending"]
+PRICE_RULE_BET_COLS = ["game_date", "away_team", "home_team", "selection", "bookmaker", "decimal_odds", "fair_prob",
+                       "expected_value", "model_prob", "result", "units", "closing_odds", "clv", "status",
+                       "model_version", "prediction_ref"]
+
+
+def price_rule_ledger(db_path: Path | None = None, now=None) -> pd.DataFrame:
+    """The moneyline price-rule bets from the performance ledger (source ``ml_value``). Read only: computed from
+    stored predictions and prices, never written to ``market_settlements``."""
+    from nba_edge.performance import build_ledger
+    return build_ledger(db_path, now=now, sources=("ml_value",))
+
+
+def _price_rule_rows(ledger: pd.DataFrame) -> pd.DataFrame:
+    if ledger is None or ledger.empty or "source" not in ledger:
+        return pd.DataFrame(columns=PRICE_RULE_BET_COLS)
+    return ledger[ledger["source"] == "ml_value"]
+
+
+def price_rule_bets(ledger: pd.DataFrame) -> pd.DataFrame:
+    """Every price-rule bet, settled and pending, newest first, with its price, result and units."""
+    d = _price_rule_rows(ledger)
+    if d.empty:
+        return pd.DataFrame(columns=PRICE_RULE_BET_COLS)
+    return d.reindex(columns=PRICE_RULE_BET_COLS).sort_values(["game_date", "prediction_ref"], ascending=False) \
+        .reset_index(drop=True)
+
+
+def price_rule_table(ledger: pd.DataFrame, period: str = "all-time") -> pd.DataFrame:
+    """Settled price-rule bets per period and model version, in the same flat-1-unit terms as the simulated bets.
+    ``pending`` counts bets whose game has no verified final yet (never in units)."""
+    d = _price_rule_rows(ledger)
+    if d.empty:
+        return pd.DataFrame(columns=PRICE_RULE_COLS)
+    d = d.copy()
+    d["prediction_created_at"] = d.get("created_at")
+    d["period"] = _period_column(d, period)
+    s = d[d["status"] == "settled"]
+    out = []
+    for (per, mv), g in d.groupby(["period", "model_version"], sort=True):
+        gs = s[(s["period"] == per) & (s["model_version"] == mv)]
+        b = financial(gs)
+        rec = _record(gs)
+        upto = s[(s["model_version"] == mv) & (s["period"] <= per)]
+        out.append({"period": per, "strategy": PRICE_RULE_STRATEGY, "market": "moneyline", "model_version": mv,
+                    "bets": b["bets"], "wins": rec["wins"], "losses": rec["losses"], "pushes": rec["pushes"],
+                    "accuracy": rec["accuracy"], "units": b["units"], "roi": b["roi"], "avg_odds": b["avg_odds"],
+                    "clv_mean": b["clv_mean"], "clv_n": b["clv_n"],
+                    "close_coverage": b["clv_n"] / b["bets"] if b["bets"] else None,
+                    "max_drawdown": b["max_drawdown"], "running_max_drawdown": financial(upto)["max_drawdown"],
+                    "pending": int((g["status"] == "pending").sum())})
+    t = pd.DataFrame(out).reindex(columns=PRICE_RULE_COLS)
+    return t.sort_values(["period", "model_version"], ascending=[False, True]).reset_index(drop=True)
 
 
 def error_analysis(rec: pd.DataFrame, market: str, model_version: str) -> dict:
