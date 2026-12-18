@@ -269,8 +269,14 @@ def main(argv: list[str] | None = None) -> int:
                   "at a verified decision-time price")
             t = summary_table(records(), args.period)
             import pandas as pd
-            with pd.option_context("display.width", 220, "display.max_columns", 30):
+            with pd.option_context("display.width", 220, "display.max_columns", 40):
+                print("Predictions, graded and simulated bets (sim_* = 1 unit on every priced prediction, a tracking "
+                      "baseline):")
                 print(t.to_string(index=False, float_format=lambda x: f"{x:.3f}") if len(t) else "no settled outcomes yet")
+                from nba_edge.live_performance import price_rule_ledger, price_rule_table
+                pr = price_rule_table(price_rule_ledger(), args.period)
+                print("\nPrice-rule bets (the moneyline bets the app recommends):")
+                print(pr.to_string(index=False, float_format=lambda x: f"{x:.3f}") if len(pr) else "none yet")
     except InsufficientDataError as exc:
         print(str(exc), file=sys.stderr)
         return 2

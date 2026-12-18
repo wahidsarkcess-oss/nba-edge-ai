@@ -120,10 +120,14 @@ with t_per:
     else:
         t["market"] = t["market"].map(U.market_label)
         U.table(t.drop(columns=["wins", "losses", "pushes", "no_line"], errors="ignore"),
-                column_order=["period", "market", "model_version", "settled", "accuracy", "brier", "log_loss", "ece",
-                              "mae", "rmse", "bias", "bets", "units", "roi", "clv_mean", "clv_n", "max_drawdown"])
-        st.caption("Periods use the US-Eastern game date. Sample sizes: Settled (accuracy and error), Bets (ROI, "
-                   "units), n (CLV).")
+                column_order=["period", "market", "model_version", "predictions", "graded", "accuracy", "prob_n",
+                              "brier", "log_loss", "ece", "mae", "rmse", "bias", "sim_bets", "sim_units", "sim_roi",
+                              "clv_mean", "clv_n", "close_coverage", "max_drawdown", "running_max_drawdown",
+                              "published_bets", "published_units"])
+        st.caption("Periods use the US-Eastern game date. Each figure has its own count: predictions (settled), "
+                   "graded (accuracy), prob_n (Brier, log loss), sim_bets (simulated tracking stakes: units, ROI), "
+                   "clv_n (CLV). Simulated bets are a paper baseline, not bets the app offered; published bets are "
+                   "tier HIGH only.")
 
 with t_ver:
     st.caption("Historical comparison of every model version with settled records. Display only - the active "

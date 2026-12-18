@@ -60,8 +60,9 @@ if tab_hist.open:   # lazy tab: only the open tab loads its data
             if len(rec):
                 from nba_edge import live_performance as LP
                 st.markdown("**By market and model** (moneyline, spread and total settled records)")
-                UI.table(LP.summary_table(rec, "all-time")[["market", "model_version", "settled", "accuracy", "brier",
-                                                             "log_loss", "ece", "mae", "bias"]])
+                UI.table(LP.summary_table(rec, "all-time")[["market", "model_version", "predictions", "graded",
+                                                             "accuracy", "prob_n", "brier", "log_loss", "ece",
+                                                             "mae", "bias"]])
         if s["n"] == 0:
             V.empty(f"No settled {sport} predictions are stored yet.")
 
