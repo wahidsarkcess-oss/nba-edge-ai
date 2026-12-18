@@ -150,6 +150,9 @@ PERSONAL_NAV = {
           "Your Accumulator Builder legs as one NBA + football slip to recreate on SportyBet Ghana: a copy-ready "
           "checklist in SportyBet's own words, SportyBet odds you enter, checks for each leg and a link to reopen "
           "a booking code. Not verified with SportyBet; no bets placed."),
+        P("app_pages/ai_operator.py", "AI System Operator", ":material/smart_toy:",
+          "Ask in plain words for predictions the system already made: counts, sports, days, odds limits and a "
+          "combined odds target. Retrieves, filters and checks; read-only, saves nothing."),
     ],
     "Live Centre": [
         P("app_pages/live.py", "Live Matches", ":material/live_tv:",

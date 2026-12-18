@@ -18,6 +18,9 @@ from nba_edge.fixtures import upsert_fixtures
 from nba_edge.markets.ingest import import_csv
 from nba_edge.tracker import load_predictions
 
+# the real odds operation, kept before any fixture replaces it, so a test can put back only this one function
+REAL_OP_ODDS = orch.op_odds
+
 ROOT = Path(__file__).resolve().parent.parent
 TAA, TBB, TCC, TDD = 1700000001, 1700000002, 1700000003, 1700000004
 
@@ -163,9 +166,9 @@ def test_failed_odds_refresh_preserves_existing_odds(pipe, monkeypatch):
     from nba_edge.markets.providers import ProviderError
     orch.run_daily("test", pipe["db"])
     before = read_sql("SELECT * FROM odds_snapshots", path=pipe["db"])
-    monkeypatch.undo()  # restore the real op_odds, then make the provider fail
-    monkeypatch.setenv("NBA_EDGE_PIPELINE_RETRY_DELAY", "0")
-    monkeypatch.setenv("NBA_EDGE_ODDS_MIN_INTERVAL", "0")
+    # put back only the real op_odds (monkeypatch.undo() would also drop conftest's offline settings and the
+    # fixture's other fake network operations, and the run would then reach live feeds), then make the provider fail
+    monkeypatch.setattr(orch, "op_odds", REAL_OP_ODDS)
     monkeypatch.setattr("nba_edge.markets.providers.nba_cdn.NbaCdnOddsProvider._get",
                         lambda self: (_ for _ in ()).throw(ProviderError("offline")))
     monkeypatch.setattr("nba_edge.markets.providers.espn.EspnOddsProvider._get",

@@ -191,7 +191,7 @@ def test_every_page_is_in_the_sidebar_exactly_once():
                                             "terminal_markets", "terminal_accumulators", "terminal_performance",
                                             "terminal_data_health"]
     assert first["Overview"][0] == "dashboard" and first["Live Centre"] == ["live"]
-    assert first["Accumulator Lab"] == ["accumulator", "mixed_slip"] and first["Admin"] == ["workspace"]
+    assert first["Accumulator Lab"] == ["accumulator", "mixed_slip", "ai_operator"] and first["Admin"] == ["workspace"]
     assert first["Research Centre"][0] == "research_log" and "data_collection" in first["Data Centre"]
     assert "performance_ledger" in first["Performance Lab"] and "goals_screener" in first["Football Centre"]
     assert 'position="sidebar"' in src and "expanded=True" in src          # collapsible sections, no "View more"

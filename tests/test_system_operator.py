@@ -1,0 +1,769 @@
+"""AI System Operator (phase 1, read-only): parsing, retrieval, traceability, filtering, validation, read-only.
+
+The operator must only retrieve, filter and combine predictions the existing engines stored. These tests seed a
+temporary database, run the real ``accumulator.pool`` and check that every proposed selection is a stored prediction,
+in the pool's own order, and that nothing is ever written.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from nba_edge import accumulator as A
+from nba_edge.leagues import store
+from nba_edge.system_operator import constraints as C
+from nba_edge.system_operator import engine as E
+from nba_edge.system_operator import parser as P
+from nba_edge.system_operator import proposal as PR
+from nba_edge.system_operator import retrieval as R
+from nba_edge.system_operator import saved as SV
+
+ROOT = Path(__file__).resolve().parents[1]
+NOW = datetime(2026, 12, 18, 10, 0, tzinfo=UTC)      # Accra is UTC+0 all year
+
+
+# ---------------------------------------------------------------- seeded data
+NBA = [  # game_id, tipoff, home, away, home_win_prob, uncertainty
+    ("0022600101", "2026-12-18T20:00:00Z", "BOS", "NYK", 0.80, "strong"),      # today, home pick 80%
+    ("0022600102", "2026-12-19T00:30:00Z", "LAL", "MIA", 0.25, "moderate"),    # tomorrow (Accra), away pick 75%
+    ("0022600103", "2026-12-18T23:30:00Z", "DEN", "PHX", 0.60, "lean"),        # today, 60% (below 70%)
+    ("0022600104", "2026-12-18T21:00:00Z", "MIL", "CHI", 0.90, "strong"),      # today, 90%
+]
+SOCCER = [  # game_id, tipoff, home, away, p_home, p_draw, ml_home, ml_draw, ml_away
+    ("501", "2026-12-18T15:00:00Z", "Arsenal", "Fulham", 0.72, 0.18, 1.30, 5.0, 9.0),     # today
+    ("502", "2026-12-18T17:30:00Z", "Leeds", "Wolves", 0.55, 0.25, 1.80, 3.6, 4.5),      # today: dc1x 80% unpriced
+    ("503", "2026-12-20T15:00:00Z", "Chelsea", "Ipswich", 0.85, 0.10, 1.15, 8.0, 15.0),  # in 2 days
+    ("504", "2026-12-18T19:45:00Z", "Everton", "Burnley", 0.74, 0.16, 1.45, 4.4, 7.0),   # today
+]
+# stored NBA moneylines (two bookmakers; the pool takes the best price per side)
+NBA_QUOTES = {  # game_id: [(bookmaker, home price, away price)]
+    "0022600101": [("BookA", 1.22, 4.40), ("BookB", 1.25, 4.10)],    # home pick -> 1.25 (BookB)
+    "0022600102": [("BookA", 2.90, 1.40), ("BookB", 3.00, 1.38)],    # away pick -> 1.40 (BookA)
+    "0022600103": [("BookA", 1.70, 2.20)],
+    "0022600104": [("BookA", 1.12, 7.00), ("BookB", 1.10, 7.50)],    # home pick -> 1.12 (BookA)
+}
+NBA_PRICES = {"nba:0022600101:pick": 1.25, "nba:0022600102:pick": 1.40, "nba:0022600103:pick": 1.70,
+              "nba:0022600104:pick": 1.12}
+
+
+def _seed(db: Path) -> None:
+    with sqlite3.connect(db) as con:
+        for gid, t, h, a, p, unc in NBA:
+            con.execute(
+                "INSERT INTO predictions(game_id, created_at, model_version, model_kind, game_date, tipoff_utc, "
+                "home_team_id, away_team_id, home_team, away_team, home_win_prob, away_win_prob, uncertainty, "
+                "details_json, source) VALUES (?, '2026-12-18T06:00:00Z', 'vtest', 'ensemble', ?, ?, 1, 2, ?, ?, ?, ?, "
+                "?, ?, 'fixture')",
+                (gid, t[:10], t, h, a, p, 1 - p, unc, json.dumps({"raw_home_win_prob": round(p + 0.03, 4)})))
+            con.execute("INSERT INTO fixtures(game_id, season, game_date, tipoff_utc, home_team_id, away_team_id, "
+                        "home_team, away_team, status, source, updated_at) VALUES (?, '2026-27', ?, ?, 1, 2, ?, ?, "
+                        "'scheduled', 't', '2026-12-18T06:00:00Z')", (gid, t[:10], t, h, a))
+        for gid, t, h, a, ph, pdw, mh, md, ma in SOCCER:
+            con.execute(
+                "INSERT INTO league_predictions(league, game_id, created_at, model_version, game_date, tipoff_utc, "
+                "home_id, home_name, away_id, away_name, home_win_prob, draw_prob, ml_home, ml_draw, ml_away, "
+                "odds_provider) VALUES ('epl', ?, '2026-12-18T06:00:00Z', 'soccer-test', ?, ?, 'H', ?, 'A', ?, ?, ?, "
+                "?, ?, ?, 'DraftKings')", (gid, t[:10], t, h, a, ph, pdw, mh, md, ma))
+    from nba_edge.markets.ingest import import_csv
+    rows = [{"event_id": "", "game_id": gid, "commence_time_utc": t, "home_team": h, "away_team": a, "bookmaker": book,
+             "market": "moneyline", "selection": side, "line": "", "decimal_odds": f"{price:.2f}",
+             "captured_at_utc": "2026-12-18T08:00:00Z", "source": "test"}
+            for gid, t, h, a, *_ in NBA for book, ph, pa in NBA_QUOTES[gid] for side, price in (("home", ph),
+                                                                                                 ("away", pa))]
+    res = import_csv(pd.DataFrame(rows).to_csv(index=False).encode(), "test.csv", db)
+    assert res["quotes_inserted"] == len(rows), res
+    store.upsert_games([{"league": "epl", "game_id": gid, "season": 2027, "game_date": t[:10], "tipoff_utc": t,
+                         "home_id": "H", "home_name": h, "home_abbr": h[:3].upper(), "away_id": "A",
+                         "away_name": a, "away_abbr": a[:3].upper(), "neutral": 0, "status": "scheduled",
+                         "home_score": None, "away_score": None} for gid, t, h, a, *_ in SOCCER], db)
+
+
+@pytest.fixture
+def db(db_path):
+    _seed(db_path)
+    return db_path
+
+
+def _pool_fn(db, extra: pd.DataFrame | None = None, prices: dict | None = None, unpriced_nba: bool = False):
+    """The real accumulator.pool on the seeded database (NBA prices come from the stored quotes). ``prices`` overrides
+    a leg's price with one that is NOT stored anywhere, ``unpriced_nba`` removes the NBA prices, ``extra`` adds rows
+    (e.g. a goals-screener estimate)."""
+    def f(days):
+        p = A.pool(days, now=NOW, db_path=db)
+        if unpriced_nba:
+            p.loc[p["sport"] == "NBA", "price"] = float("nan")
+        if prices:
+            p["price"] = [prices.get(k, x) for k, x in zip(p["key"], p["price"])]
+        if extra is not None:
+            p = pd.concat([p, extra], ignore_index=True).sort_values(["prob", "t"], ascending=[False, True])
+        return p.reset_index(drop=True)
+    return f
+
+
+def _run(db, text, **kw):
+    return E.run(text, now=NOW, db_path=db, pool_fn=kw.pop("pool_fn", _pool_fn(db)), **kw)
+
+
+def _snapshot(db) -> str:
+    with sqlite3.connect(db) as con:
+        rows = [con.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall()
+                for t in ("predictions", "league_predictions", "league_games", "fixtures")]
+    return hashlib.sha256(repr(rows).encode()).hexdigest()
+
+
+# ---------------------------------------------------------------- parsing
+@pytest.mark.parametrize("text,expect", [
+    ("Give me 12 predictions today.", {"intent": "proposal", "count": 12, "scope": "today"}),
+    ("Maximum individual odds 1.35.", {"intent": "list", "max_odds": 1.35}),
+    ("Find system predictions between 1.10 and 1.35.", {"min_odds": 1.10, "max_odds": 1.35}),
+    ("Show me the strongest 8 system predictions.", {"intent": "list", "count": 8}),
+    ("Give me 12 NBA and football selections today, minimum combined odds 10.00 and maximum individual odds 1.35.",
+     {"intent": "proposal", "count": 12, "scope": "today", "sports": ("NBA", "Soccer"), "min_combined_odds": 10.0,
+      "max_odds": 1.35}),
+    ("Build a 5-leg NBA accumulator for the next 3 days", {"count": 5, "days": 3, "sports": ("NBA",)}),
+    ("8 football picks at least 80% probability", {"count": 8, "sports": ("Soccer",), "min_prob": 0.80}),
+    ("6 legs with combined odds between 3 and 6 tomorrow",
+     {"count": 6, "min_combined_odds": 3.0, "max_combined_odds": 6.0, "scope": "tomorrow"}),
+    ("4 selections, maximum combined odds 2.5", {"max_combined_odds": 2.5, "intent": "proposal"}),
+    ("5 nba picks minimum odds 1.2", {"min_odds": 1.2, "sports": ("NBA",)}),
+    ("Show me my saved accumulator.", {"intent": "saved"}),
+    ("Walk through my accumulator.", {"intent": "walkthrough"}),
+])
+def test_parse_supported_requests(text, expect):
+    r = P.parse(text)
+    assert r.ok, r.clarification
+    for k, v in expect.items():
+        assert getattr(r.constraints, k) == pytest.approx(v) if isinstance(v, float) else getattr(r.constraints, k) == v
+
+
+def test_parse_10_plus_combined_odds_needs_a_count():
+    r = P.parse("Give me 10+ combined odds.")
+    assert not r.ok and r.constraints.min_combined_odds == 10.0 and "How many selections" in r.clarification
+
+
+@pytest.mark.parametrize("text,fragment", [
+    ("", "Tell me what to retrieve"), ("hello", "couldn't find a request"),
+    ("Build a mixed accumulator.", "How many selections"), ("Combine NBA and football.", "How many selections"),
+    ("odds 2", "minimum or a maximum"), ("10 combined odds, 6 legs", "minimum or a maximum"),
+    ("6 legs over 9 days", "1 to 5 days"), ("25 selections", "1 to 20"),
+    ("NFL picks today", "NBA and football predictions only"), ("4 picks this weekend", "today, tomorrow"),
+    ("5 legs 7", "couldn't tell what '7'"), ("5 selections minimum odds 1.5 maximum odds 1.2", "above the maximum"),
+    ("5 selections at least 30% probability", "minimum probability must be between 50% and 99%"),
+])
+def test_parse_asks_instead_of_guessing(text, fragment):
+    r = P.parse(text)
+    assert not r.ok and fragment in r.clarification
+
+
+def test_defaults_are_the_accumulator_labs_and_are_disclosed():
+    c = P.parse("Give me 3 selections").constraints
+    assert (c.days, c.min_prob, c.sports) == (5, 0.70, ("NBA", "Soccer"))
+    assert set(c.defaults_used) == {"days", "min_prob", "sports"}
+    text = "\n".join(C.describe(c))
+    assert "Accumulator Lab default" in text and "5 days" in text and "70%" in text
+    assert "days" not in P.parse("Give me 3 selections today").constraints.defaults_used
+
+
+def test_constraint_schema_is_strict():
+    assert C.from_dict({"intent": "list", "max_odds": 1.35}).max_odds == 1.35
+    for bad in ({"pick": "BOS"}, {"intent": "predict"}, {"max_odds": 0.9}, {"count": 0}, {"count": True},
+                {"sports": ["NFL"]}, {"min_prob": 0.3}, {"days": 9}, {"timezone": "UTC"}, {"sports": "NBA"},
+                {"intent": "proposal"}, {"min_combined_odds": float("nan"), "intent": "list"}):
+        with pytest.raises(C.ConstraintError):
+            C.from_dict(bad)
+
+
+# ---------------------------------------------------------------- timezone
+def test_today_is_the_accra_calendar_day():
+    c = C.Constraints(intent="list", scope="today")
+    w = R.window(c, NOW)
+    assert w.start == pd.Timestamp(NOW) and w.end == pd.Timestamp("2026-12-19T00:00:00Z") and w.pool_days == 1
+    late = R.window(c, datetime(2026, 12, 18, 23, 50, tzinfo=UTC))
+    assert late.end == pd.Timestamp("2026-12-19T00:00:00Z")          # 23:50 Accra: ten minutes of "today" left
+    tom = R.window(C.Constraints(intent="list", scope="tomorrow"), NOW)
+    assert (tom.start, tom.end, tom.pool_days) == (pd.Timestamp("2026-12-19T00:00Z"),
+                                                    pd.Timestamp("2026-12-20T00:00Z"), 2)
+
+
+def test_window_converts_between_local_and_utc():
+    # the same instant is still "Dec 17" in New York: local midnight boundaries are converted, not assumed UTC
+    w = R.window(C.Constraints(intent="list", scope="today"), datetime(2026, 12, 18, 3, 0, tzinfo=UTC),
+                 tz="America/New_York")
+    assert w.end == pd.Timestamp("2026-12-18T05:00:00Z")
+    naive = R.window(C.Constraints(intent="list", scope="today"), datetime(2026, 12, 18, 10, 0))
+    assert naive.start == pd.Timestamp(NOW)                          # naive times are read as UTC
+
+
+def test_today_includes_late_fixtures_and_excludes_after_midnight(db):
+    p = _run(db, "Show me NBA predictions today").proposal
+    keys = list(p.selected["key"])
+    assert "nba:0022600101:pick" in keys and "nba:0022600104:pick" in keys
+    assert "nba:0022600102:pick" not in keys                          # 00:30 Accra tomorrow
+    row = p.excluded[p.excluded["key"] == "nba:0022600102:pick"].iloc[0]
+    assert row["reason_code"] == "outside_dates"
+
+
+# ---------------------------------------------------------------- retrieval, order, traceability
+def test_proposal_keeps_pool_order_and_traces_every_selection(db):
+    pool = _pool_fn(db)(5)
+    p = _run(db, "Give me 4 NBA and football selections").proposal
+    ranks = list(p.selected["rank"])
+    assert ranks == sorted(ranks) and len(ranks) == 4
+    # the selections are exactly the first 4 qualifying pool rows in pool order (one per match, >= 70%)
+    expect, seen = [], set()
+    for r in pool.to_dict("records"):
+        if r["sport"] in ("NBA", "Soccer") and r["source"] == "model" and r["prob"] >= 0.70 \
+                and r["match_key"] not in seen:
+            seen.add(r["match_key"])
+            expect.append(r["key"])
+    assert list(p.selected["key"]) == expect[:4]
+    with sqlite3.connect(db) as con:
+        for r in p.selected.to_dict("records"):
+            table = r["source_table"]
+            assert table in ("predictions", "league_predictions")
+            assert con.execute(f"SELECT COUNT(*) FROM {table} WHERE prediction_id=?",
+                               (r["prediction_id"],)).fetchone()[0] == 1
+    # probabilities are the pool's own values, untouched
+    by_key = pool.set_index("key")
+    for r in p.selected.to_dict("records"):
+        assert r["prob"] == by_key.loc[r["key"], "prob"]
+
+
+def test_nba_shows_adjusted_and_raw_probability_without_changing_either(db):
+    p = _run(db, "Show me NBA predictions today").proposal
+    r = p.selected.set_index("key").loc["nba:0022600101:pick"]
+    assert r["prob"] == pytest.approx(0.80)                           # stored (already adjusted) chance
+    assert r["nba_raw_prob"] == pytest.approx(0.83)                   # details_json raw_home_win_prob
+    away = _run(db, "Show me NBA predictions tomorrow").proposal.selected.iloc[0]
+    assert away["side"] == "away" and away["prob"] == pytest.approx(0.75) and away["nba_raw_prob"] == pytest.approx(0.72)
+    fb = _run(db, "Show me football predictions today").proposal.selected
+    assert fb["nba_raw_prob"].isna().all()
+
+
+def test_untraceable_and_screener_legs_are_excluded_with_a_reason(db):
+    t = pd.Timestamp("2026-12-18T16:00Z")
+    extra = pd.DataFrame([
+        {"key": "epl:999:home", "match_key": "epl:999", "sport": "Soccer", "competition": "Premier League",
+         "match": "Ghost FC vs Phantom", "t": t, "market": "Ghost FC to win", "side": "home", "prob": 0.95,
+         "price": 1.05, "source": "model"},                            # no stored record
+        {"key": "epl:501:o15", "match_key": "epl:501", "sport": "Soccer", "competition": "Premier League",
+         "match": "Arsenal vs Fulham", "t": pd.Timestamp("2026-12-18T15:00Z"), "market": "Over 1.5 goals",
+         "side": "o15", "prob": 0.97, "price": 1.08, "source": "goals screener"},
+        {"key": "epl:504:home", "match_key": "epl:504", "sport": "Soccer", "competition": "Premier League",
+         "match": "Everton vs Burnley", "t": pd.Timestamp("2026-12-18T19:45Z"), "market": "Everton to win",
+         "side": "home", "prob": 0.99, "price": 1.45, "source": "model"},   # probability differs from the record
+    ])
+    p = _run(db, "Give me 3 football selections today", pool_fn=_pool_fn(db, extra)).proposal
+    reasons = dict(zip(p.excluded["key"] + "|" + p.excluded["prob"].astype(str), p.excluded["reason_code"]))
+    assert reasons["epl:999:home|0.95"] == "no_record"
+    assert reasons["epl:501:o15|0.97"] == "no_record_screener"
+    assert reasons["epl:504:home|0.99"] == "record_mismatch"
+    assert "epl:999:home" not in set(p.selected["key"])
+    assert p.selected["prediction_id"].notna().all()
+    assert any("goals-screener" in d for d in p.disclosures)
+
+
+def test_settled_prediction_is_not_offered(db):
+    pool = _pool_fn(db)(5)
+    with sqlite3.connect(db) as con:   # settle the Arsenal prediction after the pool was read (stale cached pool)
+        con.execute("UPDATE league_predictions SET home_score=1, away_score=0, correct=1, "
+                    "settled_at='2026-12-18T09:00Z' WHERE game_id='501'")
+    p = _run(db, "Give me 2 football selections today", pool_fn=lambda d: pool).proposal
+    assert "epl:501:home" not in set(p.selected["key"])
+    assert p.excluded.set_index("key").loc["epl:501:home", "reason_code"] == "record_settled"
+
+
+# ---------------------------------------------------------------- filters
+def test_sport_filters(db):
+    nba = _run(db, "Show me NBA predictions").proposal.selected
+    fb = _run(db, "Show me football predictions").proposal.selected
+    both = _run(db, "Give me 6 mixed NBA and football selections").proposal.selected
+    assert set(nba["sport"]) == {"NBA"} and set(fb["sport"]) == {"Soccer"}
+    assert set(both["sport"]) == {"NBA", "Soccer"}
+
+
+def test_individual_odds_limits_and_missing_prices(db):
+    p = _run(db, "Find system predictions between 1.10 and 1.35").proposal
+    assert len(p.selected) and p.selected["price"].between(1.10, 1.35).all()
+    codes = dict(zip(p.excluded["key"], p.excluded["reason_code"]))
+    assert codes["epl:504:home"] == "above_max_odds"                    # 1.45
+    assert codes["epl:502:dc1x"] == "no_price"                          # double chance has no stored price
+    lo = _run(db, "Show me predictions minimum odds 1.2").proposal
+    assert (lo.selected["price"] >= 1.2).all()
+    assert dict(zip(lo.excluded["key"], lo.excluded["reason_code"]))["nba:0022600104:pick"] == "below_min_odds"
+
+
+def test_invalid_odds_are_excluded(db):
+    bad = dict(NBA_PRICES, **{"nba:0022600104:pick": 0.95})
+    p = _run(db, "Show me NBA predictions today", pool_fn=_pool_fn(db, prices=bad)).proposal
+    assert dict(zip(p.excluded["key"], p.excluded["reason_code"]))["nba:0022600104:pick"] == "invalid_price"
+
+
+def test_minimum_probability_default_and_override(db):
+    p = _run(db, "Show me NBA predictions today").proposal
+    assert "nba:0022600103:pick" not in set(p.selected["key"])         # 60% < 70% default
+    assert p.excluded.set_index("key").loc["nba:0022600103:pick", "reason_code"] == "below_min_prob"
+    p2 = _run(db, "Show me NBA predictions today at least 55% probability").proposal
+    assert "nba:0022600103:pick" in set(p2.selected["key"])
+
+
+def test_one_selection_per_match_keeps_the_highest_ranked(db):
+    p = _run(db, "Give me 3 football selections today").proposal
+    assert not p.selected["match_key"].duplicated().any()
+    arsenal = p.selected[p.selected["match_key"] == "epl:501"].iloc[0]
+    assert arsenal["side"] == "dc1x"                                    # 90% ranks above the 72% home win
+    assert p.excluded.set_index("key").loc["epl:501:home", "reason_code"] == "same_match"
+
+
+# ---------------------------------------------------------------- phase 1.1: the four approved behaviours
+def test_behaviour1_odds_filter_runs_before_one_per_match(db):
+    """Arsenal's 90% double chance has no stored price: under an odds filter it is excluded for that, and Arsenal's
+    priced home win (1.30) is used for the match instead."""
+    p = _run(db, "Give me 4 football selections today maximum odds 1.35").proposal
+    codes = dict(zip(p.excluded["key"], p.excluded["reason_code"]))
+    assert codes["epl:501:dc1x"] == "no_price"
+    assert "epl:501:home" in set(p.selected["key"])
+
+
+def test_behaviour2_prediction_search_keeps_every_market_of_a_match(db):
+    p = _run(db, "Show me football predictions today").proposal
+    assert p.constraints.intent == "list"
+    assert p.selected["match_key"].duplicated().any()                 # several markets of one match
+    arsenal = set(p.selected.loc[p.selected["match_key"] == "epl:501", "side"])
+    assert {"dc1x", "dc12", "home"} <= arsenal                         # 90%, 82%, 72%: all >= 70%
+    assert not (p.excluded["reason_code"] == "same_match").any()
+    assert p.combined["independent_price"] is None and p.combined["target"] is None   # not an accumulator
+    names = {c["check"] for c in p.checks}
+    assert "One selection per match" not in names and "Combined odds arithmetic" not in names
+    assert any("several markets of the same match" in x for x in C.describe(p.constraints))
+    # the same pool built as an accumulator keeps one per match
+    acc = _run(db, "Give me 3 football selections today").proposal
+    assert not acc.selected["match_key"].duplicated().any()
+
+
+def _postpone(db, game_id):
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE league_games SET status='postponed' WHERE game_id=?", (game_id,))
+
+
+def test_behaviour3_failed_check_is_excluded_and_replaced(db):
+    before = _run(db, "Give me 3 football selections").proposal
+    assert "epl:504" in set(before.selected["match_key"])
+    _postpone(db, "504")
+    p = _run(db, "Give me 3 football selections").proposal
+    assert "epl:504" not in set(p.selected["match_key"])               # never enters the accumulator
+    ex = p.excluded.set_index("key")
+    assert ex.loc["epl:504:dc1x", "reason_code"] == "failed_check"
+    assert "postponed" in ex.loc["epl:504:dc1x", "reason"]             # the exact reason
+    assert len(p.selected) == 3 and "epl:503" in set(p.selected["match_key"])   # next qualifying leg took its place
+    ranks = list(p.selected["rank"])
+    assert ranks == sorted(ranks)                                      # still the pool's own order
+    assert p.status != "failed"
+    assert any("failed a mandatory check" in d for d in p.disclosures)
+    # prediction searches drop failing legs too
+    s = _run(db, "Show me football predictions today").proposal
+    assert "epl:504" not in set(s.selected["match_key"])
+
+
+def test_behaviour3_finished_or_settled_fixture_is_excluded(db):
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE fixtures SET status='final' WHERE game_id='0022600104'")
+    p = _run(db, "Give me 2 NBA selections").proposal
+    assert "nba:0022600104:pick" not in set(p.selected["key"])
+    row = p.excluded.set_index("key").loc["nba:0022600104:pick"]
+    assert row["reason_code"] == "failed_check" and "finished" in row["reason"]
+
+
+def test_behaviour3_mandatory_checks_fail_closed(db, monkeypatch):
+    from nba_edge import acc_quality as Q
+
+    def broken(*a, **k):
+        raise RuntimeError("fixture list unreadable")
+    monkeypatch.setattr(Q, "check_legs", broken)
+    p = _run(db, "Give me 3 selections").proposal
+    assert p.selected.empty and p.status == "empty"
+    assert set(p.excluded["reason_code"]) >= {"checks_unavailable"}
+    assert "fixture list unreadable" in p.excluded[p.excluded["reason_code"] == "checks_unavailable"]["reason"].iloc[0]
+
+
+def test_behaviour4_nba_without_price_only_excluded_under_odds_filters(db):
+    unpriced = _pool_fn(db, unpriced_nba=True)
+    with_filter = _run(db, "Show me NBA predictions today maximum odds 1.35", pool_fn=unpriced).proposal
+    assert with_filter.selected.empty
+    assert set(with_filter.excluded.set_index("key").loc[["nba:0022600101:pick", "nba:0022600104:pick"],
+                                                          "reason_code"]) == {"no_price"}
+    target = _run(db, "Give me 2 NBA selections minimum combined odds 1.5", pool_fn=unpriced).proposal
+    assert target.selected.empty
+    without = _run(db, "Show me NBA predictions today", pool_fn=unpriced).proposal
+    assert set(without.selected["key"]) == {"nba:0022600101:pick", "nba:0022600104:pick"}
+
+
+# ---------------------------------------------------------------- phase 1.1: price traceability, football confidence
+def test_nba_price_is_traced_to_the_exact_stored_quote(db):
+    p = _run(db, "Show me NBA predictions minimum odds 1.1").proposal
+    sel = p.selected.set_index("key")
+    for key, (book, price) in {"nba:0022600101:pick": ("BookB", 1.25), "nba:0022600104:pick": ("BookA", 1.12),
+                               "nba:0022600102:pick": ("BookA", 1.40)}.items():
+        r = sel.loc[key]
+        assert r["price"] == pytest.approx(price) and r["price_bookmaker"] == book
+        with sqlite3.connect(db) as con:
+            stored = con.execute("SELECT bookmaker, decimal_odds, selection FROM market_quotes WHERE quote_id=?",
+                                 (int(r["price_quote_id"]),)).fetchone()
+        assert stored[0] == book and stored[1] == pytest.approx(price) and stored[2] == r["side"]
+        assert f"stored quote #{int(r['price_quote_id'])}" in r["price_source"] and book in r["why"]
+
+
+def test_nba_price_not_in_the_stored_quotes_is_excluded(db):
+    fake = {"nba:0022600101:pick": 1.31}               # no bookmaker quote holds 1.31
+    p = _run(db, "Show me NBA predictions today", pool_fn=_pool_fn(db, prices=fake)).proposal
+    assert "nba:0022600101:pick" not in set(p.selected["key"])
+    row = p.excluded.set_index("key").loc["nba:0022600101:pick"]
+    assert row["reason_code"] == "record_mismatch" and "stored NBA bookmaker quotes" in row["reason"]
+
+
+def test_football_price_is_traced_to_its_prediction_record(db):
+    p = _run(db, "Show me football match winners today minimum odds 1.1").proposal
+    r = p.selected.set_index("key").loc["epl:501:home"]
+    assert r["price"] == pytest.approx(1.30) and r["price_bookmaker"] == "DraftKings"
+    assert f"prediction #{int(r['prediction_id'])} (ml_home)" in r["price_source"]
+
+
+def test_football_confidence_is_the_terminal_label(db):
+    from nba_edge import terminal as T
+    term = T.football_predictions(NOW.date(), NOW.date(), db_path=db).set_index("game_id")["confidence"]
+    p = _run(db, "Show me football predictions today at least 60% probability").proposal
+    assert len(p.selected)
+    for r in p.selected.to_dict("records"):
+        assert r["confidence"] == term[r["match_key"].split(":")[1]]          # exactly the Terminal's label
+        assert r["confidence_basis"].startswith("Terminal label for the match pick")
+    leeds = p.selected[p.selected["match_key"] == "epl:502"].iloc[0]       # the 80% double chance of a 55% pick
+    assert leeds["side"] == "dc1x" and leeds["confidence"] == "moderate" and "Leeds, 55%" in leeds["confidence_basis"]
+    assert any("match pick" in d for d in p.disclosures)
+    nba = _run(db, "Show me NBA predictions today").proposal.selected.set_index("key")
+    assert nba.loc["nba:0022600101:pick", "confidence"] == "strong"          # stored NBA label, unchanged
+    t = E.selected_table(p)
+    assert {"Price source", "Confidence", "Confidence basis"} <= set(t.columns)
+
+
+def test_markets_filter(db):
+    p = _run(db, "Show me football match winners today").proposal
+    assert set(p.selected["side"]) <= {"home", "away"}
+
+
+# ---------------------------------------------------------------- counts, targets, combined odds
+def test_shortfall_is_reported_never_filled(db):
+    res = _run(db, "Give me 12 NBA and football selections today, minimum combined odds 10.00 and maximum "
+                   "individual odds 1.35")
+    p = res.proposal
+    assert 0 < len(p.selected) < 12
+    assert any(f"only {len(p.selected)}" in u and "No selections were added" in u for u in p.unmet)
+    assert p.combined["target"] == "not_met"
+    assert any("not changed to reach it" in u for u in p.unmet)
+    assert set(p.selected["key"]) <= set(_pool_fn(db)(1)["key"])        # nothing synthetic
+    assert p.status == "verified_with_disclosures"
+
+
+def test_count_truncates_in_pool_order(db):
+    p = _run(db, "Give me 2 selections").proposal
+    assert len(p.selected) == 2 and p.qualifying > 2
+    assert (p.excluded["reason_code"] == "beyond_count").sum() == p.qualifying - 2
+
+
+def test_combined_odds_are_checked_independently(db):
+    p = _run(db, "Give me 3 selections minimum odds 1.1").proposal
+    prices = list(p.selected["price"])
+    assert p.combined["independent_price"] == pytest.approx(math.prod(prices))
+    assert p.combined["price"] == pytest.approx(math.prod(prices)) and p.combined["agree"] is True
+    assert p.combined["prob"] == pytest.approx(math.prod(p.selected["prob"]))
+    assert any(c["check"] == "Combined odds arithmetic" and c["status"] == "pass" for c in p.checks)
+
+
+def test_combined_target_met_and_maximum(db):
+    p = _run(db, "Give me 2 selections minimum combined odds 1.2 minimum odds 1.1").proposal
+    assert p.combined["target"] == "met"
+    p2 = _run(db, "Give me 3 selections maximum combined odds 1.5 minimum odds 1.1").proposal
+    assert p2.combined["target"] == "not_met" and len(p2.selected) == 3     # selections unchanged
+
+
+def test_unpriced_selection_blocks_the_combined_price(db):
+    p = _run(db, "Give me 3 football selections today", pool_fn=_pool_fn(db, unpriced_nba=True)).proposal
+    assert p.selected["price"].isna().any() and p.combined["independent_price"] is None
+    assert any("no stored price" in d for d in p.disclosures)
+
+
+def test_empty_pool(db_path):
+    p = E.run("Give me 5 selections today", now=NOW, db_path=db_path, pool_fn=lambda d: A.pool(d, NOW, db_path)).proposal
+    assert p.pool_rows == 0 and p.selected.empty and p.status == "empty"
+    assert "no upcoming selections" in E.headline(p)
+    assert any("only 0" in u for u in p.unmet)
+
+
+def test_expired_fixture_is_never_presented_as_upcoming(db):
+    pool = _pool_fn(db)(5)                         # read at 10:00; Arsenal kicks off 15:00
+    later = datetime(2026, 12, 18, 16, 0, tzinfo=UTC)
+    p = E.run("Show me football predictions today", now=later, db_path=db, pool_fn=lambda d: pool).proposal
+    assert not p.selected["match_key"].eq("epl:501").any()
+    assert p.excluded.set_index("key").loc["epl:501:dc1x", "reason_code"] == "kicked_off"
+    assert (p.selected["t"] > pd.Timestamp(later)).all()
+
+
+def test_stale_prediction_is_disclosed(db, monkeypatch):
+    monkeypatch.setenv("NBA_EDGE_ACC_PREDICTION_MAX_AGE_HOURS", "1")
+    from nba_edge import acc_quality as Q
+    monkeypatch.setattr(Q, "prediction_max_age_hours", lambda: 1.0)
+    p = _run(db, "Show me NBA predictions today").proposal
+    fresh = next(c for c in p.checks if c["check"] == "Data freshness")
+    assert fresh["status"] == "warn" and "hours old" in fresh["note"]
+    assert any("stale" in d for d in p.disclosures) and p.status == "verified_with_disclosures"
+
+
+def test_missing_model_probability_is_excluded(db):
+    def f(days):
+        p = _pool_fn(db)(days)
+        p.loc[p["key"] == "nba:0022600104:pick", "prob"] = float("nan")
+        return p
+    p = _run(db, "Show me NBA predictions today", pool_fn=f).proposal
+    assert dict(zip(p.excluded["key"], p.excluded["reason_code"]))["nba:0022600104:pick"] == "invalid_prob"
+
+
+def test_unsupported_pool_sports_are_excluded(db):
+    extra = pd.DataFrame([{"key": "nhl:77:pick", "match_key": "nhl:77", "sport": "NHL", "competition": "NHL",
+                           "match": "A @ B", "t": pd.Timestamp("2026-12-18T23:00Z"), "market": "B to win",
+                           "side": "home", "prob": 0.99, "price": 1.1, "source": "model"}])
+    p = _run(db, "Give me 3 selections today", pool_fn=_pool_fn(db, extra)).proposal
+    assert "nhl:77:pick" not in set(p.selected["key"])
+    assert p.excluded.set_index("key").loc["nhl:77:pick", "reason_code"] == "unsupported_sport"
+
+
+def test_validation_checks_and_mixed_slip_rules_pass(db):
+    p = _run(db, "Give me 4 selections minimum odds 1.1").proposal
+    status = {c["check"]: c["status"] for c in p.checks}
+    for k in ("Exists in the system pool", "Traceable prediction record", "Within requested dates", "Not kicked off",
+              "Odds present and valid", "Individual odds limits", "One selection per match", "Supported sports only",
+              "Combined odds arithmetic", "Mixed-slip rules", "Fixture, start time and settlement"):
+        assert status[k] == "pass", (k, p.checks)
+    assert p.status in ("verified", "verified_with_disclosures")
+    assert any("NOT live SportyBet odds" in d for d in p.disclosures)
+
+
+# ---------------------------------------------------------------- saved slips (read-only)
+def test_saved_and_walkthrough_read_only(db):
+    acc = [{"id": "a1", "name": "Friday", "created_at": "2026-12-17T10:00:00+00:00", "prob": 0.5, "price": 2.0,
+            "legs": [{"key": "epl:501:home", "match_key": "epl:501", "sport": "Soccer", "competition": "EPL",
+                      "match": "Arsenal vs Fulham", "t": "2026-12-18T15:00:00+00:00", "market": "Arsenal to win",
+                      "side": "home", "prob": 0.72, "price": 1.30}]}]
+    loaders = {"load_accumulators": lambda: acc, "load_mixed": lambda: []}
+    res = _run(db, "Show me my saved accumulator", saved_loaders=loaders)
+    assert res.kind == "saved" and res.saved["accumulators"][0]["legs"][0]["status"] == "pending"
+    walk = _run(db, "Walk through my accumulator", saved_loaders=loaders)
+    assert walk.kind == "walkthrough" and "Friday" in walk.walkthrough_title
+    assert "Arsenal vs Fulham" in walk.walkthrough[0] and "72.0%" in walk.walkthrough[0]
+    broken = _run(db, "Show me my saved accumulator",
+                  saved_loaders={"load_accumulators": lambda: 1 / 0, "load_mixed": lambda: []})
+    assert "ZeroDivisionError" in broken.saved["errors"]["accumulators"]
+    assert SV.latest({"accumulators": [], "mixed": []}) is None
+
+
+
+def test_walkthrough_says_when_storage_cannot_be_read(db):
+    def broken():
+        raise RuntimeError("NBA_EDGE_STORAGE_REPO is not set")
+    both = _run(db, "Walk through my accumulator", saved_loaders={"load_accumulators": broken, "load_mixed": broken})
+    assert both.walkthrough == [] and "No saved accumulator or mixed slip was found" not in both.walkthrough_title
+    assert both.walkthrough_title.startswith("No walkthrough available: saved accumulators and mixed slips could "
+                                             "not be read")
+    one = _run(db, "Walk through my accumulator", saved_loaders={"load_accumulators": broken, "load_mixed": lambda: []})
+    assert "saved accumulators could not be read" in one.walkthrough_title
+    empty = _run(db, "Walk through my accumulator", saved_loaders={"load_accumulators": lambda: [],
+                                                                  "load_mixed": lambda: []})
+    assert empty.walkthrough_title == "No saved accumulator or mixed slip was found."
+    acc = [{"id": "a1", "name": "Friday", "created_at": "2026-12-17T10:00:00+00:00", "prob": 0.72, "price": 1.3,
+            "legs": [{"key": "epl:501:home", "match_key": "epl:501", "sport": "Soccer", "competition": "EPL",
+                      "match": "Arsenal vs Fulham", "t": "2026-12-18T15:00:00+00:00", "market": "Arsenal to win",
+                      "side": "home", "prob": 0.72, "price": 1.30}]}]
+    partial = _run(db, "Walk through my accumulator", saved_loaders={"load_accumulators": lambda: acc,
+                                                                    "load_mixed": broken})
+    assert "Friday" in partial.walkthrough_title
+    assert "saved mixed slips could not be read" in partial.walkthrough[-1]
+
+
+# ---------------------------------------------------------------- no writes, no invention
+def test_running_the_operator_changes_nothing(db, monkeypatch):
+    from nba_edge import mixed_slip_store as S
+    from nba_edge.cloud import storage
+
+    def boom(*a, **k):
+        raise AssertionError("the operator must not write")
+    for mod, name in ((A, "save_slip"), (A, "delete_slip"), (A, "_write"), (S, "save"), (S, "remove"),
+                      (S, "set_return"), (storage, "write_json")):
+        monkeypatch.setattr(mod, name, boom)
+    before = _snapshot(db)
+    pool_before = _pool_fn(db)(5)
+    for text in ("Give me 12 NBA and football selections today, minimum combined odds 10.00 and maximum individual "
+                 "odds 1.35", "Show me the strongest 8 system predictions", "Find system predictions between 1.10 "
+                 "and 1.35", "Show me my saved accumulator", "Walk through my accumulator"):
+        _run(db, text, saved_loaders={"load_accumulators": lambda: [], "load_mixed": lambda: []})
+    assert _snapshot(db) == before
+    pd.testing.assert_frame_equal(_pool_fn(db)(5), pool_before)
+
+
+def test_operator_source_has_no_write_paths():
+    src = "\n".join(p.read_text() for p in (ROOT / "nba_edge/system_operator").glob("*.py"))
+    page = (ROOT / "app_pages/ai_operator.py").read_text()
+    for text in (src, page):
+        for pat in (r"\bsave_slip\b", r"\bdelete_slip\b", r"write_json", r"\bS\.save\b", r"set_return",
+                    r"\bINSERT\b", r"\bUPDATE\b", r"\bDELETE\b", r"\.to_sql\(", r"\bexecute\(", r"requests\.",
+                    r"urllib", r"anthropic", r"openai", r"place_bet"):
+            assert not re.search(pat, text), pat
+
+
+def test_no_selection_without_a_pool_row(db):
+    """Whatever the request, every selection is a pool row with a stored prediction ID (no AI-made picks)."""
+    pool_keys = set(_pool_fn(db)(5)["key"])
+    for text in ("Give me 20 selections", "Show me the strongest 8 system predictions", "Give me 5 NBA selections",
+                 "Give me 10 football selections minimum combined odds 50"):
+        p = _run(db, text).proposal
+        assert set(p.selected["key"]) <= pool_keys and p.selected["prediction_id"].notna().all()
+
+
+# ---------------------------------------------------------------- presentation
+def test_headline_table_and_exclusion_summary(db):
+    p = _run(db, "Give me 12 NBA and football selections today, maximum individual odds 1.35, minimum combined "
+                 "odds 10").proposal
+    assert "of 12 requested" in E.headline(p) and "combined odds" in E.headline(p)
+    t = E.selected_table(p)
+    assert {"Prediction ID", "System probability", "NBA raw probability", "Reference odds", "Kick-off (Accra)",
+            "Why it passed"} <= set(t.columns)
+    summary = E.exclusion_summary(p)
+    assert summary and all(s["count"] > 0 for s in summary)
+
+
+def test_exclusion_summary_labels_are_complete():
+    assert set(PR.REASON_LABELS) == set(PR.REASONS)
+    for code, label in PR.REASON_LABELS.items():
+        assert label and "{" not in label and not label.endswith((":", ",", "the first")), code
+    rows = [("below_min_prob", "System probability 62.0% is below the 70% minimum."),
+            ("below_min_odds", "Odds 1.05 are below the 1.10 minimum."),
+            ("above_max_odds", "Odds 1.36 are above the 1.35 maximum."),
+            ("failed_check", "Failed a mandatory check: The match is postponed."),
+            ("beyond_count", "Qualifies, but the first 12 qualifying selections were already taken."),
+            ("unsupported_sport", "NFL is not supported by the operator."),
+            ("record_mismatch", "Does not match its stored prediction record (price differs)."),
+            ("checks_unavailable", "The mandatory checks could not run (x), so it cannot be offered.")]
+    ex = pd.DataFrame([{"rank": i, "key": f"k{i}", "match": "A vs B", "market": "A to win", "reason_code": c,
+                        "reason": r} for i, (c, r) in enumerate(rows)])
+    p = PR.Proposal.__new__(PR.Proposal)
+    p.excluded = ex
+    got = {s["code"]: s for s in E.exclusion_summary(p)}
+    assert got["below_min_prob"]["reason"] == "System probability below the requested minimum"
+    assert got["below_min_odds"]["reason"] == "Odds below the requested minimum"
+    assert got["above_max_odds"]["reason"] == "Odds above the requested maximum"
+    assert got["failed_check"]["reason"] == "Failed a mandatory check"
+    assert got["beyond_count"]["reason"] == "Qualifies, but the requested number of selections was already reached"
+    assert got["unsupported_sport"]["reason"] == "Sport not supported by the operator"
+    assert got["below_min_prob"]["first"] == "System probability 62.0% is below the 70% minimum."   # exact text kept
+
+
+# ---------------------------------------------------------------- regression: existing logic untouched
+def test_existing_combine_and_mixed_slip_behaviour_unchanged():
+    legs = pd.DataFrame([{"match_key": m, "prob": p, "price": pr} for m, p, pr in
+                         (("a", 0.8, 1.30), ("b", 0.7, 1.50), ("c", 0.9, 1.10))])
+    c = A.combine(legs)
+    assert c["prob"] == pytest.approx(0.504) and c["price"] == pytest.approx(2.145)
+    from nba_edge import mixed_slip as M
+    pool = pd.DataFrame([{"key": "nba:1:pick", "match_key": "nba:1", "sport": "NBA", "competition": "NBA",
+                          "match": "New York Knicks @ Boston Celtics", "t": pd.Timestamp("2026-12-18T20:00Z"),
+                          "market": "Boston Celtics to win", "side": "home", "prob": 0.8, "price": 1.25,
+                          "source": "model"}])
+    slip, missing = M.build(["nba:1:pick"], pool)
+    v = M.validate(slip, now=NOW)
+    assert missing == [] and v["status"].iloc[0] == "odds_missing" and not v["blocking"].iloc[0]
+    assert (C.DEFAULT_DAYS, C.DEFAULT_MIN_PROB, C.MAX_LEGS) == (5, 0.70, 20)
+    page = (ROOT / "app_pages/accumulator.py").read_text()
+    assert 'value=5, key="acc_days"' in page and "0.50, 0.99, 0.70" in page and "MAX_LEGS = 20" in page
+
+
+# ---------------------------------------------------------------- the page
+PAGE = str(ROOT / "app_pages/ai_operator.py")
+
+
+@pytest.fixture
+def _page_env(db_path, monkeypatch):
+    import streamlit as st
+    for name in ("NBA_EDGE_STORAGE_REPO", "NBA_EDGE_STORAGE_TOKEN", "NBA_EDGE_STORAGE_WRITE_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    st.cache_data.clear()
+    soon = pd.Timestamp.now(tz="UTC").floor("min") + pd.Timedelta(hours=4)   # the page runs on the real clock
+    with sqlite3.connect(db_path) as con:
+        con.execute("INSERT INTO predictions(game_id, created_at, model_version, model_kind, game_date, tipoff_utc, "
+                    "home_team_id, away_team_id, home_team, away_team, home_win_prob, away_win_prob, uncertainty, "
+                    "details_json, source) VALUES ('0022600900', ?, 'vtest', 'ensemble', ?, ?, 1, 2, 'BOS', 'NYK', "
+                    "0.82, 0.18, 'strong', '{\"raw_home_win_prob\": 0.85}', 'fixture')",
+                    (pd.Timestamp.now(tz="UTC").isoformat(), soon.strftime("%Y-%m-%d"), soon.isoformat()))
+        con.execute("INSERT INTO fixtures(game_id, season, game_date, tipoff_utc, home_team_id, away_team_id, "
+                    "home_team, away_team, status, source, updated_at) VALUES ('0022600900', '2026-27', ?, ?, 1, 2, "
+                    "'BOS', 'NYK', 'scheduled', 't', ?)",
+                    (soon.strftime("%Y-%m-%d"), soon.isoformat(), pd.Timestamp.now(tz="UTC").isoformat()))
+    yield db_path
+    st.cache_data.clear()
+
+
+def _page_run(text=None):
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(PAGE, default_timeout=60)
+    at.run()
+    assert not at.exception, at.exception
+    if text is not None:
+        at.text_area(key="op_text").input(text)
+        at.button[0].click().run()
+        assert not at.exception, at.exception
+    return at
+
+
+def _page_text(at) -> str:
+    return "\n".join([m.value for m in at.markdown] + [c.value for c in at.caption] + [w.value for w in at.warning]
+                     + [e.value for e in at.error] + [s.value for s in at.success] + [i.value for i in at.info])
+
+
+def test_page_is_read_only_and_asks_for_clarification(_page_env):
+    at = _page_run()
+    assert "Read-only" in _page_text(at) and not at.dataframe
+    at = _page_run("Build a mixed accumulator")
+    assert any("How many selections" in w.value for w in at.warning)
+    assert not any("save" in b.label.lower() for b in at.button)
+
+
+def test_page_shows_a_traced_proposal(_page_env):
+    at = _page_run("Give me 1 NBA selection")
+    assert at.dataframe, _page_text(at)
+    table = at.dataframe[0].value
+    assert list(table["Prediction ID"]) == [1] and table["System probability"].iloc[0] == pytest.approx(0.82)
+    assert table["NBA raw probability"].iloc[0] == pytest.approx(0.85)
+    text = _page_text(at)
+    assert "1 selection retrieved" in text and "NOT live SportyBet odds" in text
+    assert not any("save" in b.label.lower() for b in at.button)
+
+
+def test_page_search_shows_no_accumulator_figures(_page_env):
+    at = _page_run("Show me NBA predictions")
+    assert at.dataframe and not any("Combined" in m.label for m in at.metric)
+    assert any("Retrieved predictions" in h.value for h in at.subheader)
+    acc = _page_run("Give me 1 NBA selection")
+    assert any("Combined reference odds" in m.label for m in acc.metric)
+
+
+def test_page_walkthrough_with_unavailable_storage_is_not_contradictory(_page_env):
+    at = _page_run("Walk through my accumulator")             # storage env vars are unset by _page_env
+    heads = [h.value for h in at.subheader]
+    assert not any("No saved accumulator or mixed slip was found" in h for h in heads)
+    assert any(h.startswith("No walkthrough available") for h in heads)
+    assert any("could not be read" in w.value for w in at.warning)
