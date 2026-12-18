@@ -573,6 +573,29 @@ def test_saved_and_walkthrough_read_only(db):
     assert SV.latest({"accumulators": [], "mixed": []}) is None
 
 
+
+def test_walkthrough_says_when_storage_cannot_be_read(db):
+    def broken():
+        raise RuntimeError("NBA_EDGE_STORAGE_REPO is not set")
+    both = _run(db, "Walk through my accumulator", saved_loaders={"load_accumulators": broken, "load_mixed": broken})
+    assert both.walkthrough == [] and "No saved accumulator or mixed slip was found" not in both.walkthrough_title
+    assert both.walkthrough_title.startswith("No walkthrough available: saved accumulators and mixed slips could "
+                                             "not be read")
+    one = _run(db, "Walk through my accumulator", saved_loaders={"load_accumulators": broken, "load_mixed": lambda: []})
+    assert "saved accumulators could not be read" in one.walkthrough_title
+    empty = _run(db, "Walk through my accumulator", saved_loaders={"load_accumulators": lambda: [],
+                                                                  "load_mixed": lambda: []})
+    assert empty.walkthrough_title == "No saved accumulator or mixed slip was found."
+    acc = [{"id": "a1", "name": "Friday", "created_at": "2026-12-17T10:00:00+00:00", "prob": 0.72, "price": 1.3,
+            "legs": [{"key": "epl:501:home", "match_key": "epl:501", "sport": "Soccer", "competition": "EPL",
+                      "match": "Arsenal vs Fulham", "t": "2026-12-18T15:00:00+00:00", "market": "Arsenal to win",
+                      "side": "home", "prob": 0.72, "price": 1.30}]}]
+    partial = _run(db, "Walk through my accumulator", saved_loaders={"load_accumulators": lambda: acc,
+                                                                    "load_mixed": broken})
+    assert "Friday" in partial.walkthrough_title
+    assert "saved mixed slips could not be read" in partial.walkthrough[-1]
+
+
 # ---------------------------------------------------------------- no writes, no invention
 def test_running_the_operator_changes_nothing(db, monkeypatch):
     from nba_edge import mixed_slip_store as S
@@ -622,6 +645,32 @@ def test_headline_table_and_exclusion_summary(db):
             "Why it passed"} <= set(t.columns)
     summary = E.exclusion_summary(p)
     assert summary and all(s["count"] > 0 for s in summary)
+
+
+def test_exclusion_summary_labels_are_complete():
+    assert set(PR.REASON_LABELS) == set(PR.REASONS)
+    for code, label in PR.REASON_LABELS.items():
+        assert label and "{" not in label and not label.endswith((":", ",", "the first")), code
+    rows = [("below_min_prob", "System probability 62.0% is below the 70% minimum."),
+            ("below_min_odds", "Odds 1.05 are below the 1.10 minimum."),
+            ("above_max_odds", "Odds 1.36 are above the 1.35 maximum."),
+            ("failed_check", "Failed a mandatory check: The match is postponed."),
+            ("beyond_count", "Qualifies, but the first 12 qualifying selections were already taken."),
+            ("unsupported_sport", "NFL is not supported by the operator."),
+            ("record_mismatch", "Does not match its stored prediction record (price differs)."),
+            ("checks_unavailable", "The mandatory checks could not run (x), so it cannot be offered.")]
+    ex = pd.DataFrame([{"rank": i, "key": f"k{i}", "match": "A vs B", "market": "A to win", "reason_code": c,
+                        "reason": r} for i, (c, r) in enumerate(rows)])
+    p = PR.Proposal.__new__(PR.Proposal)
+    p.excluded = ex
+    got = {s["code"]: s for s in E.exclusion_summary(p)}
+    assert got["below_min_prob"]["reason"] == "System probability below the requested minimum"
+    assert got["below_min_odds"]["reason"] == "Odds below the requested minimum"
+    assert got["above_max_odds"]["reason"] == "Odds above the requested maximum"
+    assert got["failed_check"]["reason"] == "Failed a mandatory check"
+    assert got["beyond_count"]["reason"] == "Qualifies, but the requested number of selections was already reached"
+    assert got["unsupported_sport"]["reason"] == "Sport not supported by the operator"
+    assert got["below_min_prob"]["first"] == "System probability 62.0% is below the 70% minimum."   # exact text kept
 
 
 # ---------------------------------------------------------------- regression: existing logic untouched
@@ -710,3 +759,11 @@ def test_page_search_shows_no_accumulator_figures(_page_env):
     assert any("Retrieved predictions" in h.value for h in at.subheader)
     acc = _page_run("Give me 1 NBA selection")
     assert any("Combined reference odds" in m.label for m in acc.metric)
+
+
+def test_page_walkthrough_with_unavailable_storage_is_not_contradictory(_page_env):
+    at = _page_run("Walk through my accumulator")             # storage env vars are unset by _page_env
+    heads = [h.value for h in at.subheader]
+    assert not any("No saved accumulator or mixed slip was found" in h for h in heads)
+    assert any(h.startswith("No walkthrough available") for h in heads)
+    assert any("could not be read" in w.value for w in at.warning)

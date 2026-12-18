@@ -45,7 +45,12 @@ def run(text: str, now=None, db_path: Path | None = None, pool_fn=None, saved_lo
         res = Result(c.intent, parsed.text, [], None, parsed.notes, saved=saved)
         if c.intent == "walkthrough":
             last = SV.latest(saved)
-            if last is None:
+            unread = [("mixed slips" if what == "mixed" else "accumulators") for what in saved.get("errors", {})]
+            if last is None and unread:
+                res.walkthrough = []
+                res.walkthrough_title = (f"No walkthrough available: saved {' and '.join(unread)} could not be read, "
+                                         "so it is not known whether a saved slip exists.")
+            elif last is None:
                 res.walkthrough = []
                 res.walkthrough_title = "No saved accumulator or mixed slip was found."
             else:
@@ -55,6 +60,9 @@ def run(text: str, now=None, db_path: Path | None = None, pool_fn=None, saved_lo
                                          f"{(': ' + slip['name']) if slip.get('name') else ''}, saved "
                                          f"{str(slip.get('created_at', ''))[:16].replace('T', ' ')} UTC "
                                          f"({len(slip.get('legs', []))} legs, {slip.get('status', 'pending')})")
+                if unread:
+                    res.walkthrough.append(f"Note: saved {' and '.join(unread)} could not be read, so this may not be "
+                                           "your most recent saved slip.")
         return res
     prop = PR.build(c, now=now, db_path=db_path, pool_fn=pool_fn)
     return Result(c.intent, parsed.text, interp, None, parsed.notes, proposal=prop)
@@ -70,9 +78,7 @@ def exclusion_summary(p: PR.Proposal, examples: int = 3) -> list[dict]:
         if g.empty:
             continue
         ex = [f"{r['match']} - {r['market']}" for r in g.head(examples).to_dict("records")]
-        label = PR.REASONS[code].split("{")[0].strip().rstrip(".") if "{" in PR.REASONS[code] else \
-            PR.REASONS[code].rstrip(".")
-        out.append({"code": code, "reason": label or code, "count": len(g), "examples": ex,
+        out.append({"code": code, "reason": PR.REASON_LABELS.get(code, code), "count": len(g), "examples": ex,
                     "first": g["reason"].iloc[0]})
     return out
 

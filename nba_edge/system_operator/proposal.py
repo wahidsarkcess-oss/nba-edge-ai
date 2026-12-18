@@ -51,6 +51,28 @@ REASONS = {
     "beyond_count": "Qualifies, but the first {lim} qualifying selections were already taken.",
 }
 REASON_ORDER = list(REASONS)
+# Short, complete group labels for the exclusion summary (REASONS holds the per-selection text, some of it templated).
+REASON_LABELS = {
+    "sport_not_requested": "Sport not requested",
+    "unsupported_sport": "Sport not supported by the operator",
+    "no_record_screener": "Goals-screener estimate with no stored prediction record",
+    "outside_dates": "Kicks off outside the requested dates",
+    "kicked_off": "Kick-off has passed or its time is unreadable",
+    "invalid_prob": "System probability missing or invalid",
+    "below_min_prob": "System probability below the requested minimum",
+    "market_not_requested": "Market not requested",
+    "no_record": "No stored prediction record",
+    "record_settled": "Stored prediction already settled",
+    "record_mismatch": "Does not match its stored prediction record",
+    "invalid_price": "Stored price is not a valid decimal price",
+    "no_price": "No stored price, so the requested odds filters cannot be applied to it",
+    "below_min_odds": "Odds below the requested minimum",
+    "above_max_odds": "Odds above the requested maximum",
+    "failed_check": "Failed a mandatory check",
+    "checks_unavailable": "Mandatory checks could not run",
+    "same_match": "A higher-ranked selection from the same match was kept",
+    "beyond_count": "Qualifies, but the requested number of selections was already reached",
+}
 CHECK_FAILS = ("fixture", "start_time", "settlement")      # acc_quality checks that make a leg unusable
 PRICE_NOTE = ("Odds are stored reference prices from the app's free feeds (NBA: best stored pre-tip-off moneyline "
               "across bookmakers; football: the price stored with the prediction). They are NOT live SportyBet odds. "
