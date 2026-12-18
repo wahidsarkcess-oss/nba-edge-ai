@@ -62,7 +62,8 @@ with st.container(horizontal=True):
         st.metric("ROI", f"{r['roi']:+.1%}", border=True,
                   help=f"95% range: {R.fmt((r['roi_low'], r['roi_high'])) if pd.notna(r['roi_low']) else '-'}.")
         st.metric("Mean CLV", f"{r['clv_mean']:+.1%}" if r["clv_mean"] is not None else "n/a", border=True,
-                  help=f"{r['clv_n']} selections with a comparable closing price at the same bookmaker.")
+                  help=f"{r['clv_n']} selections with a comparable closing price at the same bookmaker "
+                       "(moneyline price-rule bets: against the market's closing fair chance).")
         st.metric("Max drawdown", f"{r['max_drawdown']:.1f} u", border=True)
     else:
         st.metric("Settled selections", "0", border=True)
