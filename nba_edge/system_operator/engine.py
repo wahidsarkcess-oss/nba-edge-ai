@@ -32,8 +32,8 @@ class Result:
     walkthrough_title: str | None = None
 
 
-def run(text: str, now=None, db_path: Path | None = None, pool_fn=None, saved_loaders: dict | None = None,
-        run_checks: bool = True) -> Result:
+def run(text: str, now=None, db_path: Path | None = None, pool_fn=None, saved_loaders: dict | None = None
+        ) -> Result:
     parsed = P.parse(text)
     interp = C.describe(parsed.constraints) if parsed.constraints is not None and \
         parsed.constraints.intent in ("proposal", "list") else []
@@ -56,7 +56,7 @@ def run(text: str, now=None, db_path: Path | None = None, pool_fn=None, saved_lo
                                          f"{str(slip.get('created_at', ''))[:16].replace('T', ' ')} UTC "
                                          f"({len(slip.get('legs', []))} legs, {slip.get('status', 'pending')})")
         return res
-    prop = PR.build(c, now=now, db_path=db_path, pool_fn=pool_fn, run_checks=run_checks)
+    prop = PR.build(c, now=now, db_path=db_path, pool_fn=pool_fn)
     return Result(c.intent, parsed.text, interp, None, parsed.notes, proposal=prop)
 
 

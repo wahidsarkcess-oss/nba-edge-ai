@@ -299,11 +299,94 @@ def test_minimum_probability_default_and_override(db):
 
 
 def test_one_selection_per_match_keeps_the_highest_ranked(db):
-    p = _run(db, "Show me football predictions today").proposal
+    p = _run(db, "Give me 3 football selections today").proposal
     assert not p.selected["match_key"].duplicated().any()
     arsenal = p.selected[p.selected["match_key"] == "epl:501"].iloc[0]
     assert arsenal["side"] == "dc1x"                                    # 90% ranks above the 72% home win
     assert p.excluded.set_index("key").loc["epl:501:home", "reason_code"] == "same_match"
+
+
+# ---------------------------------------------------------------- phase 1.1: the four approved behaviours
+def test_behaviour1_odds_filter_runs_before_one_per_match(db):
+    """Arsenal's 90% double chance has no stored price: under an odds filter it is excluded for that, and Arsenal's
+    priced home win (1.30) is used for the match instead."""
+    p = _run(db, "Give me 4 football selections today maximum odds 1.35").proposal
+    codes = dict(zip(p.excluded["key"], p.excluded["reason_code"]))
+    assert codes["epl:501:dc1x"] == "no_price"
+    assert "epl:501:home" in set(p.selected["key"])
+
+
+def test_behaviour2_prediction_search_keeps_every_market_of_a_match(db):
+    p = _run(db, "Show me football predictions today").proposal
+    assert p.constraints.intent == "list"
+    assert p.selected["match_key"].duplicated().any()                 # several markets of one match
+    arsenal = set(p.selected.loc[p.selected["match_key"] == "epl:501", "side"])
+    assert {"dc1x", "dc12", "home"} <= arsenal                         # 90%, 82%, 72%: all >= 70%
+    assert not (p.excluded["reason_code"] == "same_match").any()
+    assert p.combined["independent_price"] is None and p.combined["target"] is None   # not an accumulator
+    names = {c["check"] for c in p.checks}
+    assert "One selection per match" not in names and "Combined odds arithmetic" not in names
+    assert any("several markets of the same match" in x for x in C.describe(p.constraints))
+    # the same pool built as an accumulator keeps one per match
+    acc = _run(db, "Give me 3 football selections today").proposal
+    assert not acc.selected["match_key"].duplicated().any()
+
+
+def _postpone(db, game_id):
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE league_games SET status='postponed' WHERE game_id=?", (game_id,))
+
+
+def test_behaviour3_failed_check_is_excluded_and_replaced(db):
+    before = _run(db, "Give me 3 football selections").proposal
+    assert "epl:504" in set(before.selected["match_key"])
+    _postpone(db, "504")
+    p = _run(db, "Give me 3 football selections").proposal
+    assert "epl:504" not in set(p.selected["match_key"])               # never enters the accumulator
+    ex = p.excluded.set_index("key")
+    assert ex.loc["epl:504:dc1x", "reason_code"] == "failed_check"
+    assert "postponed" in ex.loc["epl:504:dc1x", "reason"]             # the exact reason
+    assert len(p.selected) == 3 and "epl:503" in set(p.selected["match_key"])   # next qualifying leg took its place
+    ranks = list(p.selected["rank"])
+    assert ranks == sorted(ranks)                                      # still the pool's own order
+    assert p.status != "failed"
+    assert any("failed a mandatory check" in d for d in p.disclosures)
+    # prediction searches drop failing legs too
+    s = _run(db, "Show me football predictions today").proposal
+    assert "epl:504" not in set(s.selected["match_key"])
+
+
+def test_behaviour3_finished_or_settled_fixture_is_excluded(db):
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE fixtures SET status='final' WHERE game_id='0022600104'")
+    p = _run(db, "Give me 2 NBA selections").proposal
+    assert "nba:0022600104:pick" not in set(p.selected["key"])
+    row = p.excluded.set_index("key").loc["nba:0022600104:pick"]
+    assert row["reason_code"] == "failed_check" and "finished" in row["reason"]
+
+
+def test_behaviour3_mandatory_checks_fail_closed(db, monkeypatch):
+    from nba_edge import acc_quality as Q
+
+    def broken(*a, **k):
+        raise RuntimeError("fixture list unreadable")
+    monkeypatch.setattr(Q, "check_legs", broken)
+    p = _run(db, "Give me 3 selections").proposal
+    assert p.selected.empty and p.status == "empty"
+    assert set(p.excluded["reason_code"]) >= {"checks_unavailable"}
+    assert "fixture list unreadable" in p.excluded[p.excluded["reason_code"] == "checks_unavailable"]["reason"].iloc[0]
+
+
+def test_behaviour4_nba_without_price_only_excluded_under_odds_filters(db):
+    unpriced = _pool_fn(db, prices=None)
+    with_filter = _run(db, "Show me NBA predictions today maximum odds 1.35", pool_fn=unpriced).proposal
+    assert with_filter.selected.empty
+    assert set(with_filter.excluded.set_index("key").loc[["nba:0022600101:pick", "nba:0022600104:pick"],
+                                                          "reason_code"]) == {"no_price"}
+    target = _run(db, "Give me 2 NBA selections minimum combined odds 1.5", pool_fn=unpriced).proposal
+    assert target.selected.empty
+    without = _run(db, "Show me NBA predictions today", pool_fn=unpriced).proposal
+    assert set(without.selected["key"]) == {"nba:0022600101:pick", "nba:0022600104:pick"}
 
 
 def test_markets_filter(db):
@@ -512,6 +595,10 @@ def _page_env(db_path, monkeypatch):
                     "details_json, source) VALUES ('0022600900', ?, 'vtest', 'ensemble', ?, ?, 1, 2, 'BOS', 'NYK', "
                     "0.82, 0.18, 'strong', '{\"raw_home_win_prob\": 0.85}', 'fixture')",
                     (pd.Timestamp.now(tz="UTC").isoformat(), soon.strftime("%Y-%m-%d"), soon.isoformat()))
+        con.execute("INSERT INTO fixtures(game_id, season, game_date, tipoff_utc, home_team_id, away_team_id, "
+                    "home_team, away_team, status, source, updated_at) VALUES ('0022600900', '2026-27', ?, ?, 1, 2, "
+                    "'BOS', 'NYK', 'scheduled', 't', ?)",
+                    (soon.strftime("%Y-%m-%d"), soon.isoformat(), pd.Timestamp.now(tz="UTC").isoformat()))
     yield db_path
     st.cache_data.clear()
 
@@ -550,3 +637,11 @@ def test_page_shows_a_traced_proposal(_page_env):
     text = _page_text(at)
     assert "1 selection retrieved" in text and "NOT live SportyBet odds" in text
     assert not any("save" in b.label.lower() for b in at.button)
+
+
+def test_page_search_shows_no_accumulator_figures(_page_env):
+    at = _page_run("Show me NBA predictions")
+    assert at.dataframe and not any("Combined" in m.label for m in at.metric)
+    assert any("Retrieved predictions" in h.value for h in at.subheader)
+    acc = _page_run("Give me 1 NBA selection")
+    assert any("Combined reference odds" in m.label for m in acc.metric)

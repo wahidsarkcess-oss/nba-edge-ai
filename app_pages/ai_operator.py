@@ -95,7 +95,7 @@ box(f"**{E.STATUS_TEXT[p.status]}.** {E.headline(p)}", icon=STATUS_ICON[p.status
 for u in p.unmet:
     st.warning(u, icon=":material/report:")
 
-if len(p.selected):
+if len(p.selected) and p.constraints.intent == "proposal":   # a prediction search is not an accumulator
     with st.container(horizontal=True):
         st.metric("Selections", f"{len(p.selected)}" + (f" / {p.constraints.count}" if p.constraints.count else ""),
                   border=True)
@@ -111,7 +111,8 @@ if len(p.selected):
         if target:
             st.metric("Combined odds target", {"met": "Met", "not_met": "Not met", "unknown": "Unknown"}[target],
                       border=True)
-    st.subheader("Proposed selections" if p.constraints.intent == "proposal" else "Retrieved selections")
+if len(p.selected):
+    st.subheader("Proposed selections" if p.constraints.intent == "proposal" else "Retrieved predictions")
     st.dataframe(E.selected_table(p), hide_index=True, width="stretch", column_config={
         "System probability": pct, "NBA raw probability": pct,
         "Reference odds": st.column_config.NumberColumn(format="%.2f"),

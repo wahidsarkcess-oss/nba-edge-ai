@@ -1,10 +1,14 @@
 """Proposal: the user's filters applied to the existing pool, in the pool's own order, and checked.
 
 Selection rule (approved in review, and the only one): walk the pool from its first row (highest existing
-probability) to its last; a row qualifies when it passes every filter, traces to its stored prediction record and is
-the first qualifying row of its match; the proposal is the first N qualifying rows. There is no scoring, no
-re-ordering and no search over combinations. Combined odds are a target that is reported as met or not met; the
-selections are never changed to reach it, and a shortfall in the number of selections is reported, never filled.
+probability) to its last. A row qualifies when it passes every filter, traces to its stored prediction record and
+passes the mandatory checks (``_mandatory``: the existing fixture, start-time and settlement checks and the mixed
+slip's blocking leg rules). A row that fails a mandatory check is excluded with the exact reason and the next
+qualifying row takes its place. For an accumulator ("proposal") only the first qualifying row of each match is kept;
+a prediction search ("list") keeps every qualifying row, several markets of one match included. The result is the
+first N qualifying rows (all of them when no N is given). There is no scoring, no re-ordering and no search over
+combinations. Combined odds (accumulators only) are a target that is reported as met or not met; the selections are
+never changed to reach it, and a shortfall in the number of selections is reported, never filled.
 
 Every pool row the operator looked at and did not use is returned with the reason. Checks reuse the existing
 engines: ``accumulator.combine`` (combined figures), ``acc_quality.check_legs`` (fixture, start time, settlement,
@@ -40,6 +44,9 @@ REASONS = {
     "no_price": "No stored price, so the requested odds filters cannot be applied to it.",
     "below_min_odds": "Odds {price:.2f} are below the {lim:.2f} minimum.",
     "above_max_odds": "Odds {price:.2f} are above the {lim:.2f} maximum.",
+    "failed_check": "Failed a mandatory check: {detail}",
+    "checks_unavailable": "The mandatory fixture, start-time and settlement checks could not run ({detail}), so it "
+                          "cannot be offered.",
     "same_match": "A higher-ranked selection from the same match was kept (one selection per match).",
     "beyond_count": "Qualifies, but the first {lim} qualifying selections were already taken.",
 }
@@ -93,7 +100,7 @@ def _reason(code: str, **kw) -> str:
         return REASONS[code].split("{")[0].strip()
 
 
-def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None, run_checks: bool = True) -> Proposal:
+def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None) -> Proposal:
     c = C.validate(c)
     now_ts = pd.Timestamp(R._utc(now))
     w = R.window(c, now_ts.to_pydatetime())
@@ -141,7 +148,7 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None,
 
     # ---- traceability to the stored prediction record
     traces = R.trace(pd.DataFrame(stage1), db_path) if stage1 else []
-    qualifying, used_matches = [], set()
+    candidates = []
     for r, tr in zip(stage1, traces, strict=True):
         if not tr.get("ok"):
             drop(r, tr.get("reason", "no_record"), detail=tr.get("detail", "unknown difference"))
@@ -159,11 +166,23 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None,
         if price is not None and c.max_odds is not None and price > c.max_odds:
             drop(r, "above_max_odds", price=price, lim=c.max_odds)
             continue
-        if r["match_key"] in used_matches:
+        candidates.append({**r, "price": price, "_trace": tr})
+
+    # ---- mandatory checks on every candidate, before any is taken: a failing leg never enters the result and the
+    # next qualifying leg in pool order takes its place
+    failures = _mandatory(candidates, now_ts, db_path)
+    accumulator = c.intent == "proposal"
+    qualifying, used_matches = [], set()
+    for r in candidates:
+        fail = failures.get(r["key"])
+        if fail is not None:
+            drop(r, fail[0], detail=fail[1])
+            continue
+        if accumulator and r["match_key"] in used_matches:     # one selection per match: accumulators only
             drop(r, "same_match")
             continue
         used_matches.add(r["match_key"])
-        qualifying.append({**r, "price": price, "_trace": tr})
+        qualifying.append(r)
 
     take = qualifying if c.count is None else qualifying[:c.count]
     for r in qualifying[len(take):]:
@@ -176,7 +195,7 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None,
                      f"{'ies' if len(take) == 1 else 'y'} under your filters. No selections were added to make up "
                      "the difference.")
     unmet += combined.pop("_unmet")
-    checks, leg_checks = _checks(selected, pool, c, w, now_ts, db_path, combined, run_checks, disclosures)
+    checks, leg_checks = _checks(selected, pool, c, w, now_ts, db_path, combined, disclosures)
     n_screener = sum(1 for e in excluded if e["reason_code"] == "no_record_screener")
     if n_screener:
         disclosures.append(f"{n_screener} goals-screener estimate(s) were left out: they have no stored prediction "
@@ -187,8 +206,13 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None,
         disclosures.append("NBA probability is the pool's chance adjusted for the model's live record; the raw model "
                            "chance is shown beside it. Neither is changed by the operator.")
     if selected["price"].isna().any() if len(selected) else False:
-        disclosures.append(f"{int(selected['price'].isna().sum())} selection(s) have no stored price, so the "
-                           "combined odds cannot be calculated.")
+        n = int(selected["price"].isna().sum())
+        disclosures.append(f"{n} selection(s) have no stored price" + (", so the combined odds cannot be calculated."
+                                                                       if accumulator else "."))
+    n_failed = sum(1 for e in excluded if e["reason_code"] in ("failed_check", "checks_unavailable"))
+    if n_failed:
+        disclosures.append(f"{n_failed} selection(s) failed a mandatory check and were left out (see Excluded); the "
+                           "next qualifying selections in the system's order were used instead.")
     if any(ch["status"] == "fail" for ch in checks):
         status = "failed"
     elif selected.empty:
@@ -218,7 +242,9 @@ def _selected_frame(rows: list[dict], c: C.Constraints, w: R.Window) -> pd.DataF
                f"kicks off within {w.label}"]
         if r["price"] is not None and (c.min_odds is not None or c.max_odds is not None):
             why.append(f"odds {r['price']:.2f} within {C._range(c.min_odds, c.max_odds)}")
-        why.append("highest-ranked qualifying selection of its match")
+        why.append("passed the fixture, start-time, settlement and mixed-slip leg checks")
+        if c.intent == "proposal":
+            why.append("highest-ranked qualifying selection of its match")
         out.append({"rank": r["rank"], "key": r["key"], "prediction_id": tr["prediction_id"],
                     "source_table": tr["table"], "sport": r["sport"], "competition": r.get("competition"),
                     "match": r["match"], "match_key": r["match_key"], "t": R._ts(r["t"]), "market": r["market"],
@@ -237,6 +263,8 @@ def _combined(sel: pd.DataFrame, c: C.Constraints) -> dict:
     combined-odds target status."""
     out = {"legs": len(sel), "engine": None, "prob": None, "price": None, "independent_price": None,
            "independent_prob": None, "agree": None, "target": None, "_unmet": []}
+    if c.intent != "proposal":
+        return out                     # a prediction search is not an accumulator: no combined figures
     if sel.empty:
         if c.min_combined_odds is not None or c.max_combined_odds is not None:
             out["target"] = "not_met"
@@ -275,7 +303,7 @@ def _check(name: str, status: str, note: str) -> dict:
     return {"check": name, "status": status, "note": note}
 
 
-def _checks(sel, pool, c, w, now_ts, db_path, combined, run_checks, disclosures):
+def _checks(sel, pool, c, w, now_ts, db_path, combined, disclosures):
     checks = []
     if sel.empty:
         checks.append(_check("Selections available", "warn", "No pool selection passes the filters."))
@@ -308,49 +336,89 @@ def _checks(sel, pool, c, w, now_ts, db_path, combined, run_checks, disclosures)
     if c.count is not None:
         checks.append(_check("Selection count", "pass" if len(sel) == c.count else "warn",
                              f"{len(sel)} of {c.count} requested."))
-    dup = sel["match_key"].duplicated().any()
-    checks.append(_check("One selection per match", "fail" if dup else "pass", "No match appears twice."))
+    accumulator = c.intent == "proposal"
+    if accumulator:
+        dup = sel["match_key"].duplicated().any()
+        checks.append(_check("One selection per match", "fail" if dup else "pass", "No match appears twice."))
     sports_ok = sel["sport"].isin(C.SPORTS).all()
     checks.append(_check("Supported sports only", "pass" if sports_ok else "fail", "NBA and football only."))
-    checks.append(_check("Combined odds arithmetic", "pass" if combined.get("agree") else "fail",
-                         "accumulator.combine agrees with an independent product of the selected prices."
-                         if combined.get("agree") else "accumulator.combine and the independent product disagree."))
-    # existing mixed-slip rules (duplicates, expired legs, unsupported sports or markets)
-    try:
-        from nba_edge import mixed_slip as M
-        slip, missing = M.build(list(sel["key"]), pool)
-        v = M.validate(slip, now=now_ts.to_pydatetime())
-        blocking = v[v["blocking"]]
-        ok = blocking.empty and not missing
-        checks.append(_check("Mixed-slip rules", "pass" if ok else "fail",
-                             "Passes the mixed slip's leg rules (SportyBet odds not entered: reference prices only)."
-                             if ok else "; ".join(f"{r['match']}: {r['message']}" for r in blocking.to_dict("records"))))
-    except Exception as exc:  # noqa: BLE001 - reported, never hidden
-        checks.append(_check("Mixed-slip rules", "warn", f"Could not run ({type(exc).__name__})."))
-    leg_checks = None
-    if run_checks:
+    if accumulator:
+        checks.append(_check("Combined odds arithmetic", "pass" if combined.get("agree") else "fail",
+                             "accumulator.combine agrees with an independent product of the selected prices."
+                             if combined.get("agree") else "accumulator.combine and the independent product disagree."))
+    # existing mixed-slip rules (duplicates, expired legs, unsupported sports or markets): accumulators only, since a
+    # prediction search may hold several markets of one match
+    if accumulator:
         try:
-            from nba_edge import acc_quality as Q
-            legs = sel[["key", "match_key", "sport", "competition", "match", "t", "market", "side", "prob", "price",
-                        "source"]]
-            leg_checks, _pairs = Q.check_legs(legs, now=now_ts.to_pydatetime(), db_path=db_path)
-            fails, warns = [], []
-            for r in leg_checks.to_dict("records"):
-                m = sel.loc[sel["key"] == r["key"], "match"].iloc[0]
-                for k in CHECK_FAILS:
-                    if r[k] == "fail":
-                        fails.append(f"{m}: {r[f'{k}_note']}")
-                for k in ("prediction_freshness", "odds_freshness", "fixture", "start_time"):
-                    if r[k] == "warn":
-                        warns.append(f"{m}: {r[f'{k}_note']}")
-            checks.append(_check("Fixture, start time and settlement", "fail" if fails else "pass",
-                                 "; ".join(fails) if fails else "Every fixture is scheduled, upcoming and unsettled."))
-            checks.append(_check("Data freshness", "warn" if warns else "pass",
-                                 "; ".join(warns) if warns else "Predictions and prices are within the freshness "
-                                 "limits."))
-            if warns:
-                disclosures.append("Some data is stale or has moved: " + "; ".join(warns))
+            from nba_edge import mixed_slip as M
+            slip, missing = M.build(list(sel["key"]), pool)
+            v = M.validate(slip, now=now_ts.to_pydatetime())
+            blocking = v[v["blocking"]]
+            ok = blocking.empty and not missing
+            checks.append(_check("Mixed-slip rules", "pass" if ok else "fail",
+                                 "Passes the mixed slip's leg rules (SportyBet odds not entered: reference prices "
+                                 "only)." if ok else
+                                 "; ".join(f"{r['match']}: {r['message']}" for r in blocking.to_dict("records"))))
         except Exception as exc:  # noqa: BLE001 - reported, never hidden
-            checks.append(_check("Leg quality checks", "warn", f"Could not run ({type(exc).__name__}: {exc})."))
-            disclosures.append("The fixture and freshness checks could not run, so freshness is unverified.")
+            checks.append(_check("Mixed-slip rules", "warn", f"Could not run ({type(exc).__name__})."))
+    # the leg checks run again on the final result: an independent re-check of the mandatory checks (failing legs
+    # were already excluded before selection) and the source of the freshness disclosures
+    leg_checks = None
+    try:
+        from nba_edge import acc_quality as Q
+        leg_checks, _pairs = Q.check_legs(sel[LEG_COLS], now=now_ts.to_pydatetime(), db_path=db_path)
+        fails, warns = [], []
+        for r in leg_checks.to_dict("records"):
+            m = sel.loc[sel["key"] == r["key"], "match"].iloc[0]
+            for k in CHECK_FAILS:
+                if r[k] == "fail":
+                    fails.append(f"{m}: {r[f'{k}_note']}")
+            for k in ("prediction_freshness", "odds_freshness", "fixture", "start_time"):
+                if r[k] == "warn":
+                    warns.append(f"{m}: {r[f'{k}_note']}")
+        checks.append(_check("Fixture, start time and settlement", "fail" if fails else "pass",
+                             "; ".join(fails) if fails else "Every fixture is scheduled, upcoming and unsettled."))
+        checks.append(_check("Data freshness", "warn" if warns else "pass",
+                             "; ".join(warns) if warns else "Predictions and prices are within the freshness limits."))
+        if warns:
+            disclosures.append("Some data is stale or has moved: " + "; ".join(warns))
+    except Exception as exc:  # noqa: BLE001 - reported, never hidden
+        checks.append(_check("Leg quality checks", "warn", f"Could not run ({type(exc).__name__}: {exc})."))
+        disclosures.append("The fixture and freshness checks could not run, so freshness is unverified.")
     return checks, leg_checks
+
+
+MIXED_BLOCKING = ("malformed_leg", "unsupported_sport", "unsupported_soccer_pick", "unsupported_market",
+                  "kickoff_unknown", "expired")
+
+
+def _mandatory(cands: list[dict], now_ts: pd.Timestamp, db_path) -> dict[str, tuple[str, str]]:
+    """{leg key: (reason code, detail)} for candidates that fail a mandatory check. Mandatory: the existing leg
+    checks ``fixture``, ``start_time`` and ``settlement`` (``acc_quality.check_legs``) and the mixed slip's blocking
+    leg rules (``mixed_slip.validate``: incomplete leg, unsupported sport or market, unknown or passed kick-off).
+    Duplicate matches are handled by the one-per-match rule instead. If the checks cannot run, every candidate fails
+    (closed, never open)."""
+    if not cands:
+        return {}
+    from nba_edge import acc_quality as Q
+    from nba_edge import mixed_slip as M
+    legs = pd.DataFrame([{k: r.get(k) for k in LEG_COLS} for r in cands], columns=LEG_COLS)
+    out: dict[str, tuple[str, str]] = {}
+    try:
+        checked, _pairs = Q.check_legs(legs, now=now_ts.to_pydatetime(), db_path=db_path)
+        slip, _missing = M.build(list(legs["key"]), legs)
+        v = M.validate(slip, now=now_ts.to_pydatetime())
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        why = f"{type(exc).__name__}: {exc}"
+        return {r["key"]: ("checks_unavailable", why) for r in cands}
+    for r in checked.to_dict("records"):
+        notes = [r[f"{k}_note"] for k in CHECK_FAILS if r[k] == "fail"]
+        if notes:
+            out[r["key"]] = ("failed_check", " ".join(notes))
+    for r in v.to_dict("records"):
+        if r["status"] in MIXED_BLOCKING and r["key"] not in out:
+            out[r["key"]] = ("failed_check", r["message"])
+    return out
+
+
+LEG_COLS = ["key", "match_key", "sport", "competition", "match", "t", "market", "side", "prob", "price", "source"]
