@@ -210,7 +210,8 @@ PRICE_RULE_COLS = ["period", "strategy", "market", "model_version", "bets", "win
                    "units", "roi", "avg_odds", "clv_mean", "clv_n", "close_coverage", "max_drawdown",
                    "running_max_drawdown", "pending"]
 PRICE_RULE_BET_COLS = ["game_date", "away_team", "home_team", "selection", "bookmaker", "decimal_odds", "fair_prob",
-                       "expected_value", "model_prob", "result", "units", "closing_odds", "clv", "status",
+                       "expected_value", "model_prob", "result", "units", "closing_odds", "closing_fair_prob", "clv",
+                       "status",
                        "model_version", "prediction_ref"]
 
 

@@ -291,6 +291,10 @@ with tabs[8]:
             "expected_value": st.column_config.NumberColumn("Price edge", format="percent"),
             "model_prob": st.column_config.NumberColumn("Model chance", format="percent"),
             "units": st.column_config.NumberColumn(format="%+.2f"),
+            "closing_fair_prob": st.column_config.NumberColumn("Market closing fair chance", format="percent"),
             "clv": st.column_config.NumberColumn("CLV", format="percent")})
         st.caption("Read from stored predictions and prices at each prediction's decision time (the Performance "
-                   "Ledger's \"Moneyline price rule\"). These bets are not yet frozen in the settlement records.")
+                   "Ledger's \"Moneyline price rule\"). These bets are not yet frozen in the settlement records. "
+                   "CLV here = odds taken x the market's closing fair chance (median no-vig of 3+ bookmakers' closing "
+                   "prices) - 1, the same yardstick as the price edge; blank when fewer than 3 bookmakers have a "
+                   "closing price.")
