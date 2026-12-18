@@ -71,6 +71,82 @@ def _num(x: str) -> float:
     return float(x)
 
 
+_MONTH = (r"(january|february|march|april|may|june|july|august|september|october|november|december|"
+          r"jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)")
+_ORD = r"(?:st|nd|rd|th)?"
+_SAVED_HELP = ("Name the saved slip by its date (for example 12 December 2026), time (07:59 UTC), number of legs "
+               "(4-leg) or ID, as shown in 'Show me my saved accumulators'.")
+
+
+def _month(name: str) -> int:
+    return next(i for i, m in enumerate(C.MONTHS, 1) if m.startswith(name[:3]))
+
+
+def _saved_query(t: _Text, mixed_kind: bool) -> tuple[C.SavedQuery | None, str | None]:
+    """Which saved slip the request names: (query, None), or (None, clarification). Every number must be placed;
+    a request whose details cannot all be read is asked about, never answered with a different slip."""
+    q: dict = {"kind": "mixed slip" if mixed_kind else None}
+    t.take(r"\b(?:mixed|sportybet)\s+(?:sportybet\s+)?slips?\b")
+    if t.has(r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|last\s+(?:week|month))\b"):
+        return None, "Please give the saved slip's date rather than a weekday or week. " + _SAVED_HELP
+    if t.take(r"\b(?:latest|newest|most\s+recent(?:ly)?|last)\b"):
+        q["latest"] = True
+    for m in t.take(r"\b(?:id|booking\s+code|code)\s*[:#]?\s*((?=[a-z]*\d)[a-z0-9]{4,32})\b"):
+        if q.get("ref") and q["ref"] != m.group(1).upper():
+            return None, "Please name one saved slip ID or booking code at a time."
+        q["ref"] = m.group(1).upper()
+    dates = []
+    for m in t.take(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b"):
+        dates.append((int(m.group(1)), int(m.group(2)), int(m.group(3))))
+    for m in t.take(rf"\b(\d{{1,2}}){_ORD}\s+(?:of\s+)?{_MONTH}\b\.?(?:\s+(\d{{4}}))?"):
+        dates.append((int(m.group(3)) if m.group(3) else None, _month(m.group(2)), int(m.group(1))))
+    for m in t.take(rf"\b{_MONTH}\.?\s+(\d{{1,2}}){_ORD}\b(?:\s+(\d{{4}}))?"):
+        dates.append((int(m.group(3)) if m.group(3) else None, _month(m.group(1)), int(m.group(2))))
+    if t.has(r"\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b"):
+        return None, ("A date written with numbers only (such as 12/11) can mean two different days. Please write the "
+                      "month as a word, for example 12 December 2026.")
+    rel = [0 for _ in t.take(r"\btoday\b")] + [-1 for _ in t.take(r"\byesterday\b")]
+    if len(set(dates)) + len(set(rel)) > 1:
+        return None, "Please give one date for the saved slip. " + _SAVED_HELP
+    if dates:
+        q["year"], q["month"], q["day"] = dates[0]
+    if rel:
+        q["relative_day"] = rel[0]
+    times = []
+    for m in t.take(r"\b(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm|a\.m\.|p\.m\.)?(?![\w:])"):
+        h, mi, ap = int(m.group(1)), int(m.group(2)), (m.group(3) or "").replace(".", "")
+        if ap and not 1 <= h <= 12:
+            return None, f"{m.group(0).strip()} is not a valid time. " + _SAVED_HELP
+        h = (h % 12) + (12 if ap == "pm" else 0) if ap else h
+        times.append(f"{h:02d}:{mi:02d}" if h < 24 and mi < 60 else "invalid")
+    for m in t.take(r"\b(\d{1,2})\s*(am|pm|a\.m\.|p\.m\.)(?!\w)"):
+        h, ap = int(m.group(1)), m.group(2).replace(".", "")
+        if not 1 <= h <= 12:
+            return None, f"{m.group(0).strip()} is not a valid time. " + _SAVED_HELP
+        times.append(f"{(h % 12) + (12 if ap == 'pm' else 0):02d}")
+    if "invalid" in times:
+        return None, "That time is not valid. " + _SAVED_HELP
+    if len(set(times)) > 1:
+        return None, "Please give one time for the saved slip. " + _SAVED_HELP
+    if times:
+        q["time"] = times[0]
+    if t.has(r"\b(?:est|edt|et|pst|pdt|pt|cst|cdt|bst|cet|cest|wat|eat|ist)\b"):
+        return None, ("Saved slips are stored and listed in UTC (which is also Ghana time). Please give the time in "
+                      "UTC, as shown in the saved-slips list.")
+    t.take(r"\b(?:utc|gmt|z|ghana(?:\s+time)?|accra(?:\s+time)?)\b")
+    legs = [int(m.group(1)) for m in t.take(r"\b(\d{1,2})\s*-?\s*(?:legs?|folds?|selections?|picks?)\b")]
+    legs += [int(m.group(1)) for m in t.take(r"\bwith\s+(\d{1,2})\s+(?:legs?|selections?)\b")]
+    if len(set(legs)) > 1:
+        return None, "Please give one number of legs for the saved slip. " + _SAVED_HELP
+    if legs:
+        q["legs"] = legs[0]
+    leftover = re.findall(r"\d+", t.s)
+    if leftover:
+        return None, (f"I could not tell what {', '.join(leftover)} refers to in a request for a saved slip, so "
+                      "nothing was shown in its place. " + _SAVED_HELP)
+    return C.SavedQuery(**{k: v for k, v in q.items() if v is not None}), None
+
+
 def parse(text: str | None) -> ParseResult:
     raw = (text or "").strip()
     if not raw:
@@ -81,14 +157,20 @@ def parse(text: str | None) -> ParseResult:
     asks: list[str] = []
 
     # ---- intent words for saved slips (checked first: "my accumulator" is not a new proposal)
+    mixed_kind = t.has(r"\b(?:mixed|sportybet)\s+(?:sportybet\s+)?slips?\b")
     walk = bool(t.take(r"\bwalk\s+(?:me\s+)?through\b"))
     saved = bool(t.take(r"\b(?:my|saved)\s+(?:saved\s+)?(?:accumulators?|accas?|slips?|mixed slips?)\b"))
+    # "the 4-leg accumulator saved on ...", "the slip I saved yesterday": a saved slip, never a new proposal
+    saved = bool(t.take(r"\b(?:accumulators?|accas?|slips?)\s+(?:that\s+)?(?:i\s+)?saved\b")) or saved
     if walk or saved:
-        leftover = re.findall(r"\d", t.s)
         intent = "walkthrough" if walk else "saved"
-        c = C.Constraints(intent=intent, defaults_used=())
-        if leftover and intent == "saved":
-            notes.append("Numbers in a request for saved slips are ignored; every saved slip is shown.")
+        query, ask = _saved_query(t, mixed_kind)
+        if ask:
+            return ParseResult(None, ask, notes, raw)
+        try:
+            c = C.validate(C.Constraints(intent=intent, defaults_used=(), saved_query=query))
+        except C.ConstraintError as exc:
+            return ParseResult(None, " ".join(f"{x[0].upper()}{x[1:]}." for x in exc.problems), notes, raw)
         return ParseResult(c, None, notes, raw)
 
     # ---- sports

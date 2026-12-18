@@ -10,6 +10,7 @@ guessed.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import asdict, dataclass, field, fields, replace
 
 # the Accumulator Lab's settings (app_pages/accumulator.py): days slider 1-5 (default 5), minimum leg probability
@@ -29,6 +30,89 @@ SCOPES = ("window", "today", "tomorrow")
 # market filters by the pool's ``side`` codes
 MARKETS = {"win": ("home", "away"), "draw": ("draw",), "double_chance": ("dc1x", "dc12", "dcx2")}
 MARKET_LABEL = {"win": "match winner", "draw": "draw", "double_chance": "double chance"}
+
+
+SAVED_KINDS = ("accumulator", "mixed slip")
+MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+          "november", "december")
+
+
+@dataclass(frozen=True)
+class SavedQuery:
+    """Which saved slip a saved-slip request means. Every field is optional; with none set the request is for the
+    latest slip (or every slip, for a listing). Dates and times are Ghana time (Africa/Accra, which is UTC+0), the
+    time the saved slips are stored and listed in.
+
+    ``relative_day`` is 0 for "today" and -1 for "yesterday" (resolved against the clock when the request runs).
+    ``time`` is "HH:MM", or "HH" when only an hour was given (for example "7am"). ``ref`` is a saved slip's ID or a
+    mixed slip's booking code. ``latest`` with other details means the newest slip that matches them."""
+    year: int | None = None
+    month: int | None = None
+    day: int | None = None
+    relative_day: int | None = None
+    time: str | None = None
+    legs: int | None = None
+    kind: str | None = None
+    ref: str | None = None
+    latest: bool = False
+
+    @property
+    def specific(self) -> bool:
+        """True when the request names a particular slip (anything beyond 'the latest')."""
+        return any(getattr(self, k) is not None for k in ("year", "month", "day", "relative_day", "time", "legs",
+                                                           "kind", "ref"))
+
+    def describe(self) -> str:
+        bits = []
+        if self.ref:
+            bits.append(f"ID or booking code {self.ref}")
+        if self.relative_day == 0:
+            bits.append("saved today")
+        elif self.relative_day == -1:
+            bits.append("saved yesterday")
+        elif self.month is not None:
+            bits.append(f"saved on {self.day} {MONTHS[self.month - 1].title()}{f' {self.year}' if self.year else ''}")
+        if self.time:
+            bits.append(f"at {self.time}{':xx' if len(self.time) == 2 else ''} UTC (Ghana time)")
+        if self.legs is not None:
+            bits.append(f"{self.legs} leg{'s' if self.legs != 1 else ''}")
+        if self.kind:
+            bits.append(f"{self.kind}s only")
+        if not bits:
+            return "the latest saved slip"
+        return ("the latest saved slip with " if self.latest else "") + ", ".join(bits)
+
+
+def saved_problems(q: SavedQuery) -> list[str]:
+    p: list[str] = []
+    ints = ("year", "month", "day", "relative_day", "legs")
+    if any(getattr(q, k) is not None and (not isinstance(getattr(q, k), int) or isinstance(getattr(q, k), bool))
+           for k in ints):
+        return ["saved-slip date, day and leg count must be whole numbers"]
+    if (q.month is None) != (q.day is None):
+        p.append("a saved date needs both a day and a month")
+    if q.year is not None and q.month is None:
+        p.append("a saved date needs a day and a month, not only a year")
+    if q.year is not None and not 2000 <= q.year <= 2100:
+        p.append("the saved date's year is not valid")
+    if q.month is not None and q.day is not None:
+        import calendar
+        if not 1 <= q.month <= 12 or not 1 <= q.day <= calendar.monthrange(q.year or 2024, q.month)[1]:
+            p.append("the saved date is not a real calendar date")
+    if q.relative_day is not None and (q.relative_day not in (0, -1) or q.month is not None):
+        p.append("give either today, yesterday or a date for the saved slip, not both")
+    if q.time is not None and (not isinstance(q.time, str) or not re.fullmatch(r"(?:[01]\d|2[0-3])(?::[0-5]\d)?",
+                                                                               q.time)):
+        p.append("the saved time must be a 24-hour time such as 07:59")
+    if q.legs is not None and not 1 <= q.legs <= 99:
+        p.append("the saved slip's number of legs must be 1 to 99")
+    if q.kind is not None and q.kind not in SAVED_KINDS:
+        p.append("the saved slip type must be accumulator or mixed slip")
+    if q.ref is not None and (not isinstance(q.ref, str) or not re.fullmatch(r"[A-Za-z0-9]{4,32}", q.ref)):
+        p.append("a saved slip ID or booking code is 4 to 32 letters or digits")
+    if not isinstance(q.latest, bool):
+        p.append("latest must be true or false")
+    return p
 
 
 class ConstraintError(ValueError):
@@ -54,6 +138,7 @@ class Constraints:
     markets: tuple[str, ...] = ()            # empty: every market
     timezone: str = TIMEZONE
     defaults_used: tuple[str, ...] = field(default=())
+    saved_query: SavedQuery | None = None    # saved-slip requests only: which saved slip is meant
 
     @property
     def needs_price(self) -> bool:
@@ -102,6 +187,13 @@ def validate(c: Constraints) -> Constraints:
         p.append(f"the operator works in {TIMEZONE} time")
     if c.intent == "proposal" and c.count is None:
         p.append("an accumulator needs a number of selections")
+    if c.saved_query is not None:
+        if not isinstance(c.saved_query, SavedQuery):
+            p.append("saved_query must be a saved-slip query")
+        elif c.intent not in ("saved", "walkthrough"):
+            p.append("a saved-slip query belongs to a saved-slip request only")
+        else:
+            p += saved_problems(c.saved_query)
     if p:
         raise ConstraintError(p)
     return c
@@ -124,6 +216,14 @@ def from_dict(d: dict) -> Constraints:
     for k in ("intent", "scope", "timezone"):
         if k in kw and not isinstance(kw[k], str):
             raise ConstraintError([f"{k} must be text"])
+    if kw.get("saved_query") is not None:
+        sq = kw["saved_query"]
+        if not isinstance(sq, dict):
+            raise ConstraintError(["saved_query must be an object"])
+        bad = sorted(set(sq) - {f.name for f in fields(SavedQuery)})
+        if bad:
+            raise ConstraintError([f"unknown saved_query field(s): {', '.join(bad)}"])
+        kw["saved_query"] = SavedQuery(**sq)
     try:
         return validate(Constraints(**kw))
     except TypeError as exc:   # pragma: no cover - dataclass guards

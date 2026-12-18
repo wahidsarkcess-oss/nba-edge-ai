@@ -30,6 +30,9 @@ class Result:
     saved: dict | None = None
     walkthrough: list[str] | None = None
     walkthrough_title: str | None = None
+    saved_filter: str | None = None        # the details of a request for a particular saved slip, in words
+    saved_status: str | None = None        # latest | match | none | ambiguous | empty (saved.select)
+    saved_matches: list = field(default_factory=list)   # [(kind, slip)]: matches or the closest slips, to choose from
 
 
 def run(text: str, now=None, db_path: Path | None = None, pool_fn=None, saved_loaders: dict | None = None
@@ -43,29 +46,94 @@ def run(text: str, now=None, db_path: Path | None = None, pool_fn=None, saved_lo
     if c.intent in ("saved", "walkthrough"):
         saved = SV.load(db_path, **(saved_loaders or {}))
         res = Result(c.intent, parsed.text, [], None, parsed.notes, saved=saved)
-        if c.intent == "walkthrough":
-            last = SV.latest(saved)
-            unread = [("mixed slips" if what == "mixed" else "accumulators") for what in saved.get("errors", {})]
-            if last is None and unread:
-                res.walkthrough = []
-                res.walkthrough_title = (f"No walkthrough available: saved {' and '.join(unread)} could not be read, "
-                                         "so it is not known whether a saved slip exists.")
-            elif last is None:
-                res.walkthrough = []
-                res.walkthrough_title = "No saved accumulator or mixed slip was found."
-            else:
-                kind, slip = last
-                res.walkthrough = SV.walkthrough(kind, slip)
-                res.walkthrough_title = (f"Your latest saved {kind}"
-                                         f"{(': ' + slip['name']) if slip.get('name') else ''}, saved "
-                                         f"{str(slip.get('created_at', ''))[:16].replace('T', ' ')} UTC "
-                                         f"({len(slip.get('legs', []))} legs, {slip.get('status', 'pending')})")
-                if unread:
-                    res.walkthrough.append(f"Note: saved {' and '.join(unread)} could not be read, so this may not be "
-                                           "your most recent saved slip.")
+        q = c.saved_query
+        sel = SV.select(saved, q, now=now)
+        res.saved_status = sel.status
+        if q is not None and q.specific:
+            res.saved_filter = sel.criteria
+            res.saved_matches = sel.candidates
+        if c.intent == "saved":
+            if q is not None and q.specific:
+                _filter_listing(res, sel)
+            return res
+        _walkthrough(res, sel)
         return res
     prop = PR.build(c, now=now, db_path=db_path, pool_fn=pool_fn)
     return Result(c.intent, parsed.text, interp, None, parsed.notes, proposal=prop)
+
+
+def _unread_note(sel: SV.Selection, what: str) -> str | None:
+    if not sel.unread:
+        return None
+    return f"Note: saved {' and '.join(sel.unread)} could not be read, so {what}"
+
+
+def _filter_listing(res: Result, sel: SV.Selection) -> None:
+    """A listing for particular saved slips shows only the slips that fit every detail (none when none fit)."""
+    keep = [sel.item] if sel.status == "match" else (sel.candidates if sel.status == "ambiguous" else [])
+    ids = {id(slip) for _kind, slip in keep}
+    res.saved = {**res.saved, "accumulators": [s for s in res.saved.get("accumulators", []) if id(s) in ids],
+                 "mixed": [s for s in res.saved.get("mixed", []) if id(s) in ids]}
+    res.saved_matches = sel.candidates if sel.status == "none" else []
+    res.notes = [*res.notes, f"Showing only saved slips that match your request: {sel.criteria}."]
+    if sel.unreadable_times:
+        res.notes.append(f"{sel.unreadable_times} saved slip(s) have no readable save time and could not be checked "
+                         "against the date or time you gave.")
+    note = _unread_note(sel, "a matching slip may be among them.")
+    if note:
+        res.notes.append(note)
+
+
+def _walkthrough(res: Result, sel: SV.Selection) -> None:
+    res.walkthrough = []
+    if sel.status in ("latest", "empty") and not res.saved_filter:
+        if sel.item is None and sel.unread:
+            res.walkthrough_title = (f"No walkthrough available: saved {' and '.join(sel.unread)} could not be read, "
+                                     "so it is not known whether a saved slip exists.")
+        elif sel.item is None:
+            res.walkthrough_title = "No saved accumulator or mixed slip was found."
+        else:
+            kind, slip = sel.item
+            res.walkthrough = SV.walkthrough(kind, slip)
+            res.walkthrough_title = (f"Your latest saved {kind}"
+                                     f"{(': ' + slip['name']) if slip.get('name') else ''}, saved "
+                                     f"{str(slip.get('created_at', ''))[:16].replace('T', ' ')} UTC "
+                                     f"({len(slip.get('legs', []))} legs, {slip.get('status', 'pending')})")
+            if sel.unread:
+                res.walkthrough.append(f"Note: saved {' and '.join(sel.unread)} could not be read, so this may not be "
+                                       "your most recent saved slip.")
+        return
+    # a particular saved slip was asked for: show it only if it fits every detail; otherwise say so and ask
+    extra = []
+    if sel.unreadable_times:
+        extra.append(f"{sel.unreadable_times} saved slip(s) have no readable save time and could not be checked "
+                     "against the date or time you gave.")
+    if sel.status == "match":
+        kind, slip = sel.item
+        res.walkthrough = SV.walkthrough(kind, slip)
+        res.walkthrough_title = (f"Saved {kind} matching your request ({sel.criteria}): "
+                                 f"{slip.get('name') or slip.get('booking_code') or slip.get('id')}, saved "
+                                 f"{str(slip.get('created_at', ''))[:16].replace('T', ' ')} UTC "
+                                 f"({len(slip.get('legs', []))} legs, {slip.get('status', 'pending')})")
+        note = _unread_note(sel, "another slip matching your request may exist.")
+        res.walkthrough += [*extra, *([note] if note else [])]
+        return
+    if sel.status == "ambiguous":
+        res.walkthrough_title = (f"{len(sel.candidates)} saved slips match your request ({sel.criteria}). Which one "
+                                 "do you mean? Add the time or the ID shown below, for example 'Walk me through the "
+                                 f"accumulator with ID {sel.candidates[0][1].get('id', '...')}'.")
+        res.saved_matches = sel.candidates
+    elif sel.status == "empty" and not sel.unread:
+        res.walkthrough_title = (f"No saved accumulator or mixed slip was found, so none matches your request "
+                                 f"({sel.criteria}).")
+    else:
+        what = "matches your request" if not sel.unread else "that could be read matches your request"
+        res.walkthrough_title = (f"No saved slip {what} ({sel.criteria}). Nothing else was shown in its place. "
+                                 "Please check the date, time or number of legs"
+                                 + (" (the closest saved slips are listed below)." if sel.candidates else "."))
+        res.saved_matches = sel.candidates
+    note = _unread_note(sel, "a matching slip may be among them.")
+    res.walkthrough += [*extra, *([note] if note else [])]
 
 
 def exclusion_summary(p: PR.Proposal, examples: int = 3) -> list[dict]:
