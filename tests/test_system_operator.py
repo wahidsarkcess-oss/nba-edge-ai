@@ -1352,6 +1352,71 @@ def test_cleared_old_slips_in_a_new_accumulator_request_is_parsed_as_on_main():
     assert r.clarification is None and r.notes == [] and r.constraints.count == 5
 
 
+@pytest.mark.parametrize("text", [
+    # PR #27 review: a change asked for after the slip is named, slang deletes, and building a changed copy of a saved
+    # slip are refused; none of them shows the latest slip
+    "My latest slip needs to be cancelled", "My latest accumulator needs cancelling",
+    "I'd like the stake on my latest accumulator doubled", "I want the stake on my latest slip increased",
+    "I'd like my latest accumulator duplicated", "Please get my latest slip settled",
+    "Show me my latest accumulator, it needs to be cancelled", "My most recent accumulator, please void",
+    "My latest acca should be split in two", "My latest accumulator should be deleted",
+    "I want my latest accumulator deleted", "Can my latest accumulator be deleted?",
+    "Please have my 4-leg accumulator removed", "Kill my latest slip", "Nuke my latest slip", "Nuke my accumulators",
+    "Make a copy of my latest accumulator", "Create a duplicate of my 07:59 slip",
+    "Make the stake on my latest accumulator 10", "Make my latest accumulator a 6-leg one",
+    "Generate a new version of my latest slip without leg 2", "Delete my betslip", "Delete my latest ticket",
+    "Cancel my betslip", "Get my latest slip settled",
+])
+def test_changes_worded_after_the_slip_are_refused_and_show_nothing(db, text):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "clarification" and res.clarification.startswith(
+        "The operator is read-only, so it cannot delete, remove or change saved slips, and nothing was deleted")
+    assert res.saved is None and res.walkthrough is None and res.proposal is None and not res.saved_matches
+
+
+@pytest.mark.parametrize("text", [
+    # PR #27 review: contractions, adverbs and statements without a subject are still deletion statements
+    "I've deleted my 4-leg accumulator", "We've removed both 4-leg accas", "I just deleted my 4-leg accumulator",
+    "I already deleted my 20-leg accumulator", "I also removed my 4-leg acca yesterday", "I'd deleted my 20-leg slip",
+    "Deleted my 4-leg accumulator yesterday", "I\u2019ve deleted my 4-leg accumulator",
+    "The 4-leg accas I saved on 12 December were removed",
+])
+def test_deletion_statements_with_contractions_or_no_subject_are_asked_about(db, text):
+    r = P.parse(text)
+    assert r.constraints is None and "I cannot tell which saved slip you mean by" in r.clarification, r.clarification
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and res.proposal is None and res.saved is None and not res.saved_matches
+    assert "How many selections" not in res.clarification
+
+
+@pytest.mark.parametrize("text, _count", [
+    # PR #27 review: an explicit request for a number of legs, outside the deletion statement, is a new accumulator,
+    # as on main, even when the deleted slip's own leg count is mentioned
+    ("Give me 6 NBA legs, my 4-leg acca was deleted", 6), ("Give me 5 legs, I deleted my 4-leg accumulator", 5),
+    ("I need 4 legs tonight, my 20-leg accumulator was deleted", 4),
+    ("Suggest 5 NBA picks since my 4-leg slip was trashed", 5), ("Give me 5 NBA legs, I've deleted my old slips", 5),
+])
+def test_an_explicit_request_for_legs_beside_a_deleted_slip_is_a_new_accumulator(text, _count):
+    r = P.parse(text)
+    # the count is read exactly as main reads it (main takes the last leg count in the sentence)
+    assert r.constraints is not None and r.constraints.intent == "proposal" and r.constraints.count is not None
+    assert r.constraints.saved_query is None and "read-only" not in (r.clarification or "")
+
+
+@pytest.mark.parametrize("text", [
+    # change words that describe predictions or a slip's state, not a requested change, keep the earlier behaviour
+    "Can you show me the latest accumulator with minimum combined odds 10",
+    "Can you show me the latest slip excluding deleted fixtures",
+    "Can you show me the latest acca skipping removed games",
+    "Please show me my latest accumulator, my stake was doubled by a boost",
+    "Can you show me my latest accumulator please",
+    "I want to see my latest accumulator", "I'd like to see my latest slip",
+])
+def test_show_requests_with_change_words_are_not_refused(text):
+    r = P.parse(text)
+    assert "read-only" not in (r.clarification or ""), r.clarification
+
+
 def test_latest_slip_with_a_leg_count_and_a_show_verb_is_still_a_saved_slip(db):
     res = _run(db, "Show me the latest slip with 4 legs", saved_loaders=_saved([OLD4, EVENING4, NEW20]))
     assert res.kind == "walkthrough" and "2026-12-12 18:20" in res.walkthrough_title     # the newest 4-leg slip
@@ -1650,7 +1715,9 @@ def test_running_the_operator_changes_nothing(db, monkeypatch):
                  "Mark my accumulator as won", "Duplicate my latest accumulator", "Split my 20-leg accumulator",
                  "Merge my two accumulators", "Show me my latest accumulator and remove leg 2",
                  "Delete everything I saved", "I deleted both my 4-leg accumulators",
-                 "I saved my 4-leg accumulator at 18:20 and deleted it yesterday"):
+                 "I saved my 4-leg accumulator at 18:20 and deleted it yesterday",
+                 "My latest slip needs to be cancelled", "I'd like the stake on my latest accumulator doubled",
+                 "Make a copy of my latest accumulator", "Kill my latest slip", "I've deleted my 4-leg accumulator"):
         _run(db, text, saved_loaders=_saved(slips, mixed))
     assert json.dumps([slips, mixed], sort_keys=True) == slips_before          # saved records are read, never changed
     assert _snapshot(db) == before
