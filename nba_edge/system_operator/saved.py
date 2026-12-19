@@ -57,6 +57,7 @@ class Selection:
     criteria: str = ""
     unread: list[str] = field(default_factory=list)
     unreadable_times: int = 0
+    latest_of_kind: bool = False    # only a slip type was named ("my mixed slip"): the newest slip of that type
 
 
 def _items(saved: dict) -> list[tuple[str, dict]]:
@@ -110,6 +111,12 @@ def select(saved: dict, query: C.SavedQuery | None, now=None, tz: str = C.TIMEZO
     if not q.specific:
         last = latest(saved)
         return Selection("latest" if last else "empty", last, [], q.describe(), unread)
+    if q.kind is not None and not any(getattr(q, k) is not None for k in ("year", "month", "day", "relative_day",
+                                                                         "time", "legs", "ref")):
+        of_kind = _newest([(k, x) for k, x in items if k == q.kind])
+        unread_kind = [u for u in unread if u == q.kind + "s"]
+        return Selection("latest" if of_kind else "empty", of_kind[0] if of_kind else None, of_kind, q.describe(),
+                         unread_kind, latest_of_kind=True)
     today = (pd.Timestamp(now) if now is not None else pd.Timestamp.now(tz="UTC"))
     today = (today.tz_localize("UTC") if today.tzinfo is None else today).tz_convert(zone).date()
     fits, unknown = [], 0

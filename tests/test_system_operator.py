@@ -729,6 +729,81 @@ def test_unclear_saved_slip_details_are_asked_about(db, text, asks):
     assert res.walkthrough is None and res.saved is None                 # nothing shown in its place
 
 
+MIX_BC = {"id": "c0ffee123456", "bookmaker": "SportyBet", "booking_code": "BC12345",
+          "created_at": "2026-12-11T09:00:00+00:00", "stake": 10, "legs": _slip("x", "", 3, base=200)["legs"]}
+MIX_QW = {"id": "beef00112233", "bookmaker": "SportyBet", "booking_code": "QWERTY",
+          "created_at": "2026-12-16T09:00:00+00:00", "stake": 10, "legs": _slip("y", "", 2, base=300)["legs"]}
+
+
+@pytest.mark.parametrize("text, asks", [
+    ("Walk me through my accumulator from December", "day as well as the month"),
+    ("Walk me through my accumulator saved in December 2026", "day as well as the month"),
+    ("Walk me through my four-leg accumulator", "number 'four' in digits"),
+    ("Walk me through my oldest accumulator", "by 'oldest'"),
+    ("Walk me through the first accumulator I saved", "by 'first'"),
+    ("Walk me through my previous accumulator", "by 'previous'"),
+    ("Walk me through my second last accumulator", "by 'second'"),
+    ("Walk me through the accumulator saved before 12 December", "by 'before'"),
+    ("Walk me through the earliest slip I saved", "by 'earliest'"),
+    ("Walk me through the accumulator I saved last night", "rather than 'last night'"),
+    ("Walk me through the accumulator I saved this morning", "rather than 'morning'"),
+    ("Walk me through the accumulator I saved tonight", "rather than 'tonight'"),
+    ("Walk me through the accumulator called Friday", "cannot be looked up by name"),
+    ("Walk me through my accumulator named Evening", "cannot be looked up by name"),
+    ("Walk me through my saved slip with booking code", "straight after the words"),
+])
+def test_unresolved_descriptions_are_asked_about_never_answered_with_the_latest(db, text, asks):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "clarification" and asks in res.clarification, res.clarification
+    assert res.walkthrough is None and res.saved is None                 # no slip of any kind was shown
+
+
+def test_last_means_latest_only_without_a_time_word(db):
+    res = _run(db, "Walk me through my last accumulator", saved_loaders=_saved([OLD4, NEW20]))
+    assert res.saved_status == "latest" and "2026-12-17 21:10" in res.walkthrough_title
+    assert _run(db, "Walk me through the slip I saved last week",
+                saved_loaders=_saved([OLD4, NEW20])).kind == "clarification"
+    # "the one" is a pronoun, not the number one
+    one = _run(db, "Walk me through the one I saved on 12 December 2026 at 07:59", saved_loaders=_saved([OLD4, NEW20]))
+    assert one.saved_status == "match" and "2026-12-12 07:59" in one.walkthrough_title
+
+
+def test_letter_only_booking_code_after_the_words_booking_code(db):
+    for text in ("Walk me through my saved slip with booking code QWERTY",
+                 "Walk me through my saved slip, booking code is QWERTY"):
+        res = _run(db, text, saved_loaders=_saved([OLD4, NEW20], [MIX_BC, MIX_QW]))
+        assert res.saved_status == "match" and "QWERTY, saved 2026-12-16 09:00" in res.walkthrough_title, text
+        assert len(res.walkthrough) == 2 and all("Team 30" in line for line in res.walkthrough)
+    # letters only without "booking code" is not taken as an ID
+    assert _run(db, "Walk me through my saved slip with booking code BC12345",
+                saved_loaders=_saved([OLD4], [MIX_BC, MIX_QW])).walkthrough_title.count("BC12345") >= 1
+
+
+def test_my_mixed_slip_is_the_latest_mixed_slip(db):
+    loaders = _saved([OLD4, NEW20], [MIX_BC, MIX_QW])
+    for text in ("Walk me through my mixed slip", "Walk me through my latest mixed slip"):
+        res = _run(db, text, saved_loaders=loaders)
+        assert res.saved_status == "latest", text
+        assert res.walkthrough_title.startswith("Your latest saved mixed slip, saved 2026-12-16 09:00")
+        assert len(res.walkthrough) == 2 and not any("Team 10" in x for x in res.walkthrough)   # never the 20-leg
+    listing = _run(db, "Show me my saved mixed slips", saved_loaders=loaders)
+    assert listing.saved["accumulators"] == [] and {s["id"] for s in listing.saved["mixed"]} == {MIX_BC["id"],
+                                                                                                 MIX_QW["id"]}
+    none = _run(db, "Walk me through my mixed slip", saved_loaders=_saved([OLD4, NEW20], []))
+    assert none.saved_status == "empty" and none.walkthrough_title == "No saved mixed slip was found."
+
+
+def test_several_matches_example_fits_the_slip_type(db):
+    twin = {**MIX_BC, "id": "c0ffee654321", "booking_code": "BC99999", "created_at": "2026-12-11T15:00:00+00:00"}
+    mixed = _run(db, "Walk me through my mixed slip saved on 11 December 2026",
+                 saved_loaders=_saved([OLD4], [MIX_BC, twin]))
+    assert mixed.saved_status == "ambiguous"
+    assert "'Walk me through the mixed slip with booking code BC99999'" in mixed.walkthrough_title
+    acc = _run(db, "Walk me through my accumulator saved on 12 December 2026",
+               saved_loaders=_saved([OLD4, EVENING4]))
+    assert f"'Walk me through the accumulator with ID {EVENING4['id']}'" in acc.walkthrough_title
+
+
 def test_saved_query_schema_is_strict():
     q = C.from_dict({"intent": "walkthrough", "saved_query": {"month": 12, "day": 12, "legs": 4, "time": "07:59"}})
     assert q.saved_query == C.SavedQuery(month=12, day=12, legs=4, time="07:59") and q.saved_query.specific

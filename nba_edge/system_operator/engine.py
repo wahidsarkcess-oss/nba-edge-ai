@@ -70,7 +70,10 @@ def _unread_note(sel: SV.Selection, what: str) -> str | None:
 
 def _filter_listing(res: Result, sel: SV.Selection) -> None:
     """A listing for particular saved slips shows only the slips that fit every detail (none when none fit)."""
-    keep = [sel.item] if sel.status == "match" else (sel.candidates if sel.status == "ambiguous" else [])
+    if sel.latest_of_kind:                       # "my saved mixed slips": every slip of that type
+        keep = sel.candidates
+    else:
+        keep = [sel.item] if sel.status == "match" else (sel.candidates if sel.status == "ambiguous" else [])
     ids = {id(slip) for _kind, slip in keep}
     res.saved = {**res.saved, "accumulators": [s for s in res.saved.get("accumulators", []) if id(s) in ids],
                  "mixed": [s for s in res.saved.get("mixed", []) if id(s) in ids]}
@@ -86,12 +89,13 @@ def _filter_listing(res: Result, sel: SV.Selection) -> None:
 
 def _walkthrough(res: Result, sel: SV.Selection) -> None:
     res.walkthrough = []
-    if sel.status in ("latest", "empty") and not res.saved_filter:
+    if sel.status in ("latest", "empty") and (not res.saved_filter or sel.latest_of_kind):
+        what = "mixed slip" if sel.latest_of_kind else "accumulator or mixed slip"
         if sel.item is None and sel.unread:
             res.walkthrough_title = (f"No walkthrough available: saved {' and '.join(sel.unread)} could not be read, "
                                      "so it is not known whether a saved slip exists.")
         elif sel.item is None:
-            res.walkthrough_title = "No saved accumulator or mixed slip was found."
+            res.walkthrough_title = f"No saved {what} was found."
         else:
             kind, slip = sel.item
             res.walkthrough = SV.walkthrough(kind, slip)
@@ -119,9 +123,12 @@ def _walkthrough(res: Result, sel: SV.Selection) -> None:
         res.walkthrough += [*extra, *([note] if note else [])]
         return
     if sel.status == "ambiguous":
+        kind, first = sel.candidates[0]
+        example = (f"mixed slip with booking code {first['booking_code']}" if kind == "mixed slip" and
+                   first.get("booking_code") else f"{kind} with ID {first.get('id', '...')}")
         res.walkthrough_title = (f"{len(sel.candidates)} saved slips match your request ({sel.criteria}). Which one "
                                  "do you mean? Add the time or the ID shown below, for example 'Walk me through the "
-                                 f"accumulator with ID {sel.candidates[0][1].get('id', '...')}'.")
+                                 f"{example}'.")
         res.saved_matches = sel.candidates
     elif sel.status == "empty" and not sel.unread:
         res.walkthrough_title = (f"No saved accumulator or mixed slip was found, so none matches your request "

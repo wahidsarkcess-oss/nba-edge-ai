@@ -74,6 +74,15 @@ def _num(x: str) -> float:
 _MONTH = (r"(january|february|march|april|may|june|july|august|september|october|november|december|"
           r"jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)")
 _ORD = r"(?:st|nd|rd|th)?"
+_LAST_TIME = r"\blast\s+(?:night|evening|morning|afternoon|time)\b"     # "last Friday / week": the weekday check
+# a month name left over once every full date was read ("may" only before a year: it is also a common verb)
+_MONTH_ALONE = (r"\b(?:january|february|march|april|june|july|august|september|october|november|december|jan|feb|"
+                r"mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b|\bmay\s+\d{4}\b")
+# "one" only next to a leg word: "the one I saved" is a pronoun
+_NUMBER_WORD = (r"\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
+                r"sixteen|seventeen|eighteen|nineteen|twenty)\b|\bone\s*-?\s*(?:legs?|folds?|selections?)\b")
+_ORDER_WORD = r"\b(?:oldest|first|earliest|previous|before|second|earlier)\b"
+_TIME_OF_DAY = r"\b(?:night|morning|afternoon|evening|tonight)\b"
 _SAVED_HELP = ("Name the saved slip by its date (for example 12 December 2026), time (07:59 UTC), number of legs "
                "(4-leg) or ID, as shown in 'Show me my saved accumulators'.")
 
@@ -87,14 +96,25 @@ def _saved_query(t: _Text, mixed_kind: bool) -> tuple[C.SavedQuery | None, str |
     a request whose details cannot all be read is asked about, never answered with a different slip."""
     q: dict = {"kind": "mixed slip" if mixed_kind else None}
     t.take(r"\b(?:mixed|sportybet)\s+(?:sportybet\s+)?slips?\b")
-    if t.has(r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|last\s+(?:week|month))\b"):
+    if t.has(r"\b(?:called|named)\b"):
+        return None, ("Saved slips cannot be looked up by name yet. " + _SAVED_HELP)
+    if t.has(_LAST_TIME):
+        return None, ("Please give the saved slip's date and time (for example 12 December 2026 at 21:10 UTC) "
+                      "rather than 'last night' or similar. " + _SAVED_HELP)
+    if t.has(r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|last\s+(?:week|month|year))\b"):
         return None, "Please give the saved slip's date rather than a weekday or week. " + _SAVED_HELP
     if t.take(r"\b(?:latest|newest|most\s+recent(?:ly)?|last)\b"):
         q["latest"] = True
-    for m in t.take(r"\b(?:id|booking\s+code|code)\s*[:#]?\s*((?=[a-z]*\d)[a-z0-9]{4,32})\b"):
-        if q.get("ref") and q["ref"] != m.group(1).upper():
-            return None, "Please name one saved slip ID or booking code at a time."
-        q["ref"] = m.group(1).upper()
+    # a booking code can be letters only when the words "booking code" introduce it; an ID always has a digit
+    refs = [m.group(1) for m in t.take(r"\bbooking\s+code\s*(?:is\s+|of\s+)?[:#]?\s*([a-z0-9]{4,32})\b")]
+    refs += [m.group(1) for m in t.take(r"\b(?:id|code)\s*(?:is\s+|of\s+)?[:#]?\s*((?=[a-z]*\d)[a-z0-9]{4,32})\b")]
+    if len({r.upper() for r in refs}) > 1:
+        return None, "Please name one saved slip ID or booking code at a time."
+    if refs:
+        q["ref"] = refs[0].upper()
+    if t.has(r"\b(?:booking\s+code|id)\b"):
+        return None, ("Please put the ID or booking code straight after the words 'ID' or 'booking code', exactly as "
+                      "shown in the saved-slips list. " + _SAVED_HELP)
     dates = []
     for m in t.take(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b"):
         dates.append((int(m.group(1)), int(m.group(2)), int(m.group(3))))
@@ -140,10 +160,21 @@ def _saved_query(t: _Text, mixed_kind: bool) -> tuple[C.SavedQuery | None, str |
         return None, "Please give one number of legs for the saved slip. " + _SAVED_HELP
     if legs:
         q["legs"] = legs[0]
+    if t.has(_MONTH_ALONE):
+        return None, "Please give the day as well as the month, for example 12 December 2026. " + _SAVED_HELP
     leftover = re.findall(r"\d+", t.s)
     if leftover:
         return None, (f"I could not tell what {', '.join(leftover)} refers to in a request for a saved slip, so "
                       "nothing was shown in its place. " + _SAVED_HELP)
+    # descriptions without numbers that name a particular slip the operator cannot look up: asked about, never
+    # answered with the latest slip
+    if (m := re.search(_NUMBER_WORD, t.s)) is not None:
+        return None, (f"Please write the number '{m.group(0).strip()}' in digits, for example '4-leg'. " + _SAVED_HELP)
+    if (m := re.search(_ORDER_WORD, t.s)) is not None:
+        return None, (f"I cannot look up a saved slip by '{m.group(0).strip()}'. " + _SAVED_HELP)
+    if (m := re.search(_TIME_OF_DAY, t.s)) is not None:
+        return None, (f"Please give the time the slip was saved (for example 07:59 UTC) rather than "
+                      f"'{m.group(0).strip()}'. " + _SAVED_HELP)
     return C.SavedQuery(**{k: v for k, v in q.items() if v is not None}), None
 
 
