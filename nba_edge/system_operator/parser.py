@@ -84,16 +84,22 @@ _MONTH_ALONE = (r"\b(?:january|february|march|april|june|july|august|september|o
 _NUMBER_WORD = (r"\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
                 r"sixteen|seventeen|eighteen|nineteen|twenty)\b|\bone\s*-?\s*(?:legs?|folds?|selections?)\b")
 _ORDER_WORD = r"\b(?:oldest|first|earliest|previous|before|second|earlier)\b"
+_SLIP_NOUN = r"(?:accumulators?|accas?|(?:(?:mixed|sportybet)\s+)*slips?)"
 # a latest-slip phrase names a saved slip, never a new accumulator ("the last 3 days" has no slip noun)
-_LATEST_SLIP = (r"\b(?:latest|last|newest|most\s+recent)\s+(?:saved\s+)?(?:accumulators?|accas?|"
-                r"(?:(?:mixed|sportybet)\s+)*slips?)\b")
-# a slip described as gone is a saved slip being looked for, never a new accumulator ("another" or "different" can be)
-_GONE_SLIP = (r"(?:\b(?:non-?existent|non-?existing|missing|deleted|removed)\b|\b(?:does|do)\s*n[o']?t\s+exist\b)"
-              r".*\b(?:accumulators?|accas?|slips?)\b|\b(?:accumulators?|accas?|slips?)\b.*"
-              r"\b(?:does|do)\s*n[o']?t\s+exist\b")
-# words that point at a particular slip without saying which one
-_UNNAMED_SLIP = (r"\b(?:non-?existent|non-?existing|missing|deleted|removed|specific|particular|certain|another|"
-                 r"other|different|unknown|older|old)\b|\b(?:does\s*n[o']?t|do\s*n[o']?t)\s+exist\b")
+_LATEST_SLIP = rf"\b(?:latest|last|newest|most\s+recent)\s+(?:saved\s+)?{_SLIP_NOUN}\b"
+# a count of selections to retrieve: "give me 5 selections for my latest accumulator" stays a new proposal
+_SELECTION_COUNT = r"\b\d+\s+(?:selections?|picks?|predictions?|games?|tips?)\b"
+# a slip described as gone or never saved: the word must belong to the slip itself ("a deleted accumulator", "the
+# slip I deleted", "an accumulator that never existed"), never to a fixture, price or selection ("missing odds")
+_GONE_WORD = r"(?:non-?existent|non-?existing|missing|deleted|removed|fake|imaginary|made-?up|invented)"
+_GONE_SLIP = (rf"\b{_GONE_WORD}\s+(?:saved\s+)?{_SLIP_NOUN}\b"
+              rf"|\b{_SLIP_NOUN}\s+(?:(?:that|which)\s+)?(?:(?:i|you|we)\s+)?(?:have\s+|had\s+)?(?:deleted|removed)\b"
+              rf"|\b{_SLIP_NOUN}\s+(?:(?:that|which)\s+)?(?:(?:i|you|we|was|were|has|have|had|is|are)\s+)*"
+              r"(?:does\s*n[o']?t\s+exist|do\s*n[o']?t\s+exist|did\s*n[o']?t\s+exist|never\s+(?:been\s+)?"
+              r"(?:saved|existed|made|created)|(?:is|was)\s*n[o']?t\s+saved)\b")
+# words that point at a particular slip without saying which one (asked about only when no detail identifies it)
+_UNNAMED_SLIP = (rf"\b{_GONE_WORD}\b|\b(?:specific|particular|certain|another|other|different|unknown|older|old)\b"
+                 r"|\b(?:does|do|did)\s*n[o']?t\s+exist\b|\bnever\s+(?:been\s+)?(?:saved|existed|made|created)\b")
 _TIME_OF_DAY = r"\b(?:night|morning|afternoon|evening|tonight)\b"
 _SAVED_HELP = ("Name the saved slip by its date (for example 12 December 2026), time (07:59 UTC), number of legs "
                "(4-leg) or ID, as shown in 'Show me my saved accumulators'.")
@@ -103,7 +109,8 @@ def _month(name: str) -> int:
     return next(i for i, m in enumerate(C.MONTHS, 1) if m.startswith(name[:3]))
 
 
-def _saved_query(t: _Text, mixed_kind: bool, kind: str | None = None) -> tuple[C.SavedQuery | None, str | None]:
+def _saved_query(t: _Text, mixed_kind: bool, kind: str | None = None, gone: str | None = None,
+                 listing: bool = False) -> tuple[C.SavedQuery | None, str | None]:
     """Which saved slip the request names: (query, None), or (None, clarification). Every number must be placed;
     a request whose details cannot all be read is asked about, never answered with a different slip."""
     q: dict = {"kind": "mixed slip" if mixed_kind else kind}
@@ -182,10 +189,16 @@ def _saved_query(t: _Text, mixed_kind: bool, kind: str | None = None) -> tuple[C
     # answered with the latest slip
     if (m := re.search(_NUMBER_WORD, t.s)) is not None:
         return None, (f"Please write the number '{m.group(0).strip()}' in digits, for example '4-leg'. " + _SAVED_HELP)
-    if (m := re.search(_UNNAMED_SLIP, t.s)) is not None:
-        return None, (f"I cannot tell which saved slip you mean by '{m.group(0).strip()}', so nothing was shown. A "
+    # a slip named by a date, time, number of legs, ID or booking code is looked up as asked; without any of them a
+    # slip described as gone or as "the other one" cannot be identified. A listing of several slips ("my old saved
+    # accumulators") lists them all as before, unless the slips are described as gone.
+    identified = any(q.get(k) is not None for k in ("day", "relative_day", "time", "legs", "ref"))
+    vague = re.search(_UNNAMED_SLIP, t.s)
+    word = gone or (vague.group(0) if vague and not listing else None)
+    if word and not identified:
+        return None, (f"I cannot tell which saved slip you mean by '{word.strip()}', so nothing was shown. A "
                       "particular saved slip can only be found by its date, time, number of legs, ID or booking "
-                      "code; a slip that was never saved cannot be shown. " + _SAVED_HELP)
+                      "code; a slip that was deleted or never saved cannot be shown. " + _SAVED_HELP)
     if (m := re.search(_ORDER_WORD, t.s)) is not None:
         return None, (f"I cannot look up a saved slip by '{m.group(0).strip()}'. " + _SAVED_HELP)
     if (m := re.search(_TIME_OF_DAY, t.s)) is not None:
@@ -205,20 +218,30 @@ def parse(text: str | None) -> ParseResult:
 
     # ---- intent words for saved slips (checked first: "my accumulator" is not a new proposal)
     mixed_kind = t.has(r"\b(?:mixed|sportybet)\s+(?:sportybet\s+)?slips?\b")
+    # read before any words are consumed: "my latest saved slip" is the latest slip, "the slip I deleted" a gone one
+    latest = re.search(_LATEST_SLIP, t.s)
+    gone_m = re.search(_GONE_SLIP, t.s)
+    gone = re.search(rf"{_GONE_WORD}|(?:does|do|did)\s*n[o']?t\s+exist|never\s+(?:been\s+)?\w+|(?:is|was)\s*n[o']?t"
+                     r"\s+saved|deleted|removed", gone_m.group(0)).group(0) if gone_m else None
+    plural = bool(re.search(r"\b(?:accumulators|accas|slips)\b", t.s))
     walk = bool(t.take(r"\bwalk\s+(?:me\s+)?through\b"))
+    if latest and not walk and t.has(_SELECTION_COUNT):
+        latest = None
     saved = bool(t.take(r"\b(?:my|saved)\s+(?:saved\s+)?(?:accumulators?|accas?|slips?|mixed slips?)\b"))
     # "the 4-leg accumulator saved on ...", "the slip I saved yesterday": a saved slip, never a new proposal
     saved = bool(t.take(r"\b(?:accumulators?|accas?|slips?)\s+(?:that\s+)?(?:i\s+)?saved\b")) or saved
     # "the latest slip", "my newest accumulator", "my most recent mixed slip": the latest saved slip, shown leg by leg
-    latest = re.search(_LATEST_SLIP, t.s)
-    saved = saved or t.has(_GONE_SLIP)
+    saved = saved or gone is not None
     # "my newest accumulator" means a saved accumulator; "the latest slip" either kind; "mixed slip" a mixed slip
     acc_kind = "accumulator" if latest and not mixed_kind and re.search(r"\bacc", latest.group(0)) else None
     if walk or saved or latest:
         intent = "walkthrough" if walk or latest else "saved"
-        query, ask = _saved_query(t, mixed_kind, acc_kind)
+        query, ask = _saved_query(t, mixed_kind, acc_kind, gone, listing=intent == "saved" and plural)
         if ask:
             return ParseResult(None, ask, notes, raw)
+        if gone:      # only reached with identifying details: say what can and cannot be shown
+            notes.append(f"You described the slip as '{gone.strip()}': a slip that was deleted or never saved cannot "
+                         "be shown. Only saved slips that match the details you gave are shown, if any.")
         try:
             c = C.validate(C.Constraints(intent=intent, defaults_used=(), saved_query=query))
         except C.ConstraintError as exc:
