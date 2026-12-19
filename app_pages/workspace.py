@@ -51,6 +51,9 @@ with t_health:
         app_sync = importlib.reload(app_sync)
     st.markdown("**Application**")
     st.caption(f"NBA EDGE AI v{__version__} · personal workspace")
+    from nba_edge import app_version
+    from nba_edge.ui import fresh
+    st.caption(fresh.reloaded(app_version).deployed().caption())   # read on every run: Cloud pulls without a restart
     app_sync.status_panel()
     st.page_link("app_pages/data_collection.py", label="Data collection status",
                  icon=":material/fact_check:")

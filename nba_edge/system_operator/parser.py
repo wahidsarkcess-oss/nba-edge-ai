@@ -95,6 +95,9 @@ _LATEST_SLIP = (rf"\b(?:latest|last|newest|most\s+recent)\s+(?:saved\s+)?{_SLIP_
 # "give me the latest accumulator" asks for a new one unless the slip is the user's own ("give me my latest slip")
 _GIVE_VERB = r"\b(?:give|get|send|want|need|suggest|recommend)\b"
 _OWNED = r"\b(?:my|mine|saved)\b"
+# "my 4-leg acca", "the user's old saved 20-leg slip": words before a leg count that describe an existing slip
+_SLIP_OWNER = (r"\b(?:my|our|your|his|her|their|old|previous|last|saved|deleted|existing|earlier|former)\s+"
+               r"(?:(?:old|previous|last|saved|deleted|existing|earlier|former|nba|football|soccer|mixed)\s+){0,3}$")
 # prediction filters ("for tonight", "with odds under 1.40", "for the next 3 days", "excluding ...") ask for new
 # predictions: with them a latest-slip phrase is not a saved-slip lookup, and a filter is never a saved-slip detail.
 # "saved today" is a saved detail, so a filter word straight after "saved" does not count
@@ -679,9 +682,22 @@ def parse(text: str | None) -> ParseResult:
         v["min_prob"] = p / 100 if p > 1 else p
 
     # ---- number of selections
+    # "give me 6 NBA legs, my 4-leg acca was deleted": a leg count that describes an existing slip ("my 4-leg acca")
+    # is not the requested number; the requested one wins. Two different requested numbers are asked about.
+    counts = []
     for m in t.take(rf"\b(?:top|strongest|best)\s+(\d+)\b|\b(\d+)\s*-?\s*{_COUNT_FILLER}{_COUNT_NOUN}\b"
                     rf"|\b(\d+)\s*-?\s*(?:leg|fold|selection)\s+(?:accumulator|acca|slip|multiple|parlay)\b"):
-        v["count"] = int(next(g for g in m.groups() if g))
+        n = int(next(g for g in m.groups() if g))
+        slip = m.group(3) is not None or re.match(rf"\s*(?:{_SLIP_NOUN}|multiples?|parlays?)\b", t.s[m.end():])
+        counts.append((n, bool(slip) and re.search(_SLIP_OWNER, t.s[:m.start()]) is not None))
+    requested = list(dict.fromkeys(n for n, describes in counts if not describes))
+    if requested:
+        v["count"] = requested[-1]
+        if len(requested) > 1:
+            asks.append(f"Please give one number of selections (you mentioned {', '.join(map(str, requested[:-1]))}"
+                        f" and {requested[-1]}).")
+    elif counts:
+        v["count"] = counts[-1][0]
 
     # ---- dates
     if t.take(r"\b(?:today|tonight|this evening)\b"):

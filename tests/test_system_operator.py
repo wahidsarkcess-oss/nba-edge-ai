@@ -1756,9 +1756,41 @@ def test_deletion_statements_with_contractions_or_no_subject_are_asked_about(db,
 ])
 def test_an_explicit_request_for_legs_beside_a_deleted_slip_is_a_new_accumulator(text, _count):
     r = P.parse(text)
-    # the count is read exactly as main reads it (main takes the last leg count in the sentence)
-    assert r.constraints is not None and r.constraints.intent == "proposal" and r.constraints.count is not None
+    # the requested count wins over the deleted slip's own leg count
+    assert r.ok and r.constraints.intent == "proposal" and r.constraints.count == _count
     assert r.constraints.saved_query is None and "read-only" not in (r.clarification or "")
+
+
+@pytest.mark.parametrize("text, count", [
+    # the leg count of an existing or deleted slip ("my 4-leg acca") never replaces the requested number
+    ("My 4-leg acca was deleted, build me a 6-leg acca", 6),
+    ("Build 8 selections from my old 4-leg slip", 8),
+    ("Give me 6 legs like my last 4 leg slip", 6),
+    ("Give me 7 NBA picks, my previous 3-leg accumulator lost", 7),
+    ("Suggest 5 legs since my saved 12-fold parlay was deleted", 5),
+    # a single count, or the same number twice, is read as before
+    ("Give me a 6-leg accumulator", 6), ("Give me 6 legs", 6), ("Top 5 NBA picks, 5 legs", 5),
+])
+def test_the_requested_number_of_selections_wins_over_an_existing_slips_leg_count(text, count):
+    r = P.parse(text)
+    assert r.constraints is not None and r.constraints.count == count
+    assert "one number of selections" not in (r.clarification or "")
+
+
+@pytest.mark.parametrize("text, said", [
+    # two different requested numbers are asked about, never silently resolved to one of them
+    ("Give me 5 legs or 6 legs", "5 and 6"), ("Give me 3 NBA legs and 2 football legs", "3 and 2"),
+    ("Build a 4-leg acca with 6 selections", "4 and 6"),
+])
+def test_two_different_requested_numbers_of_selections_are_asked_about(text, said):
+    r = P.parse(text)
+    assert not r.ok and r.clarification and f"Please give one number of selections (you mentioned {said})" \
+        in r.clarification
+
+
+def test_a_lone_slip_leg_count_is_still_read_as_before():
+    # with no other count, "my 4-leg acca" keeps main's reading (nothing else could be the number)
+    assert P.parse("Build an acca like my 4-leg acca").constraints.count == 4
 
 
 @pytest.mark.parametrize("text", [
