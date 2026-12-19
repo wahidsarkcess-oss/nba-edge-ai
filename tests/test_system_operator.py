@@ -1091,6 +1091,86 @@ def test_undo_or_restore_is_refused_as_read_only(db, text):
     assert P.parse("Build an accumulator to restore my losses").constraints.intent == "proposal"
 
 
+@pytest.mark.parametrize("text, removed", [
+    # merge blocker: a removal date or time before the deletion clause is never read as the saved date or time
+    ("At 07:59 I deleted the slip", "at 07:59"),
+    ("Yesterday I removed my accumulator", "yesterday"),
+    ("On 12 December 2026 at 18:20 I deleted my accumulator", "12 December 2026 at 18:20"),
+    ("At 18:20 yesterday I removed the mixed slip", "at 18:20 yesterday"),
+    ("Last Friday I deleted my accumulator", "last Friday"),
+    ("Yesterday at 07:59 my friend accidentally deleted my accumulator", "yesterday at 07:59"),
+    ("12 December 2026 at 07:59 I removed the slip", "12 December 2026 at 07:59"),
+    ("On Friday I deleted my accumulator", "Friday"),
+    # ... and after it, with the slip named between the verb and the time
+    ("I deleted the slip at 07:59", "at 07:59"),
+    ("I removed my accumulator on 12 December 2026", "12 December 2026"),
+    ("I deleted the mixed slip yesterday at 09:00", "yesterday at 09:00"),
+    ("Someone deleted my saved accumulator at 18:20", "at 18:20"),
+])
+def test_removal_time_before_or_after_the_verb_never_selects_a_slip(db, text, removed):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "clarification" and res.saved is None and res.walkthrough is None, res.walkthrough_title
+    assert res.proposal is None and not res.saved_matches
+    assert res.clarification.startswith(f"'{removed}' is when the slip was removed, not when it was saved")
+
+
+@pytest.mark.parametrize("text, slip, removed", [
+    # a genuine save time or date still identifies the slip, whatever the removal time
+    ("The 07:59 slip I deleted", OLD4, None),
+    ("Show me the 07:59 slip I deleted", OLD4, None),
+    ("The slip saved at 07:59 that I deleted yesterday", OLD4, "yesterday"),
+    ("The slip saved at 07:59 I deleted yesterday", OLD4, "yesterday"),
+    ("The slip saved on 12 December at 18:20 and deleted yesterday", EVENING4, "yesterday"),
+    ("The slip saved on 12 December at 18:20 I deleted at 07:59", EVENING4, "at 07:59"),
+    ("Show me the 07:59 slip I cleared", OLD4, None),
+])
+def test_save_identifiers_next_to_a_removal_find_only_that_slip(db, text, slip, removed):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "saved" and res.saved_status == "match", res.clarification
+    assert [s["id"] for s in res.saved["accumulators"] + res.saved["mixed"]] == [slip["id"]]
+    assert any("described the slip" in n for n in res.notes), res.notes
+    if removed:
+        assert any(n.startswith(f"'{removed}' is when the slip was removed") for n in res.notes), res.notes
+
+
+@pytest.mark.parametrize("text", [
+    "Delete my latest accumulator", "Remove my saved accumulator",
+    "Delete the 4-leg accumulator saved on 12 December 2026",
+    "Please delete my mixed slip", "Clear my slip", "Get rid of my accumulator", "Trash the slip",
+    "Remove 2 legs from my accumulator", "Take out the NBA legs from my latest accumulator",
+])
+def test_delete_or_remove_commands_are_refused_as_read_only(db, text):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and res.clarification.startswith(
+        "The operator is read-only, so it cannot delete, remove or change saved slips, and nothing was deleted")
+    assert res.saved is None and res.walkthrough is None and res.proposal is None and not res.saved_matches
+
+
+@pytest.mark.parametrize("text, word", [
+    ("Show me the slip I trashed", "trashed"), ("Show me the trashed slip", "trashed"),
+    ("Show me the accumulator I cleared", "cleared"), ("Show me the accumulator I got rid of", "got rid of"),
+    ("At 07:59 I cleared the slip", "cleared"), ("Yesterday I got rid of my accumulator", "got rid of"),
+    ("I trashed my accumulator at 07:59", "trashed"),
+])
+def test_trashed_cleared_and_got_rid_of_are_asked_about(db, text, word):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and f"by '{word}'" in res.clarification, res.clarification
+    assert res.proposal is None and res.saved is None and res.walkthrough is None
+
+
+@pytest.mark.parametrize("text, intent", [
+    ("Give me 4 legs where the favourite cleared the spread", "proposal"),
+    ("Which teams got rid of their coach", "list"),
+    ("Build an accumulator that cleared the line", "proposal"),
+    ("Give me 5 legs and remove the NBA games from the slip", "proposal"),
+])
+def test_cleared_and_removal_wording_in_prediction_requests_stays_a_prediction_request(text, intent):
+    r = P.parse(text)
+    assert r.constraints is not None and r.constraints.intent == intent and r.constraints.saved_query is None
+    assert "read-only" not in (r.clarification or "") and "saved slip" not in (r.clarification or "")
+    assert not any("slip" in n or "removed" in n for n in r.notes)
+
+
 def test_latest_slip_with_a_leg_count_and_a_show_verb_is_still_a_saved_slip(db):
     res = _run(db, "Show me the latest slip with 4 legs", saved_loaders=_saved([OLD4, EVENING4, NEW20]))
     assert res.kind == "walkthrough" and "2026-12-12 18:20" in res.walkthrough_title     # the newest 4-leg slip
@@ -1271,7 +1351,15 @@ def test_running_the_operator_changes_nothing(db, monkeypatch):
                  "Give me a 4-leg accumulator like my last slip", "The slip I removed yesterday",
                  "Show me the 4-leg accumulator I deleted yesterday", "Give me the latest accumulator",
                  "Show me the slip I removed at 07:59", "Undo the deletion of my accumulator",
-                 "Show me the latest accumulator with odds under 1.40"):
+                 "Show me the latest accumulator with odds under 1.40", "At 07:59 I deleted the slip",
+                 "Yesterday I removed my accumulator", "On 12 December 2026 at 18:20 I deleted my accumulator",
+                 "At 18:20 yesterday I removed the mixed slip", "Last Friday I deleted my accumulator",
+                 "I deleted the slip at 07:59", "The 07:59 slip I deleted",
+                 "The slip saved at 07:59 that I deleted yesterday",
+                 "The slip saved on 12 December at 18:20 and deleted yesterday", "Delete my latest accumulator",
+                 "Remove my saved accumulator", "Delete the 4-leg accumulator saved on 12 December 2026",
+                 "Show me the slip I trashed", "Show me the accumulator I cleared",
+                 "Show me the accumulator I got rid of", "Remove 2 legs from my accumulator"):
         _run(db, text, saved_loaders=_saved(slips, mixed))
     assert json.dumps([slips, mixed], sort_keys=True) == slips_before          # saved records are read, never changed
     assert _snapshot(db) == before
