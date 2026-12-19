@@ -4,9 +4,10 @@ Selection rule (approved in review, and the only one): walk the pool from its fi
 probability) to its last. A row qualifies when it passes every filter, traces to its stored prediction record and
 passes the mandatory checks (``_mandatory``: the existing fixture, start-time and settlement checks and the mixed
 slip's blocking leg rules). A row that fails a mandatory check is excluded with the exact reason and the next
-qualifying row takes its place. For an accumulator ("proposal") only the first qualifying row of each match is kept;
-a prediction search ("list") keeps every qualifying row, several markets of one match included. The result is the
-first N qualifying rows (all of them when no N is given). There is no scoring, no re-ordering and no search over
+qualifying row takes its place. For an accumulator ("proposal"), and for any request for a number of selections, only
+the first qualifying row of each fixture is kept (``fixture_ids``); a prediction search without a number ("list")
+keeps every qualifying row, several markets of one match included. The result is the first N qualifying rows after
+that (all of them when no N is given). There is no scoring, no re-ordering and no search over
 combinations. Combined odds (accumulators only) are a target that is reported as met or not met; the selections are
 never changed to reach it, and a shortfall in the number of selections is reported, never filled.
 
@@ -25,6 +26,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from nba_edge import acc_quality as Q
 from nba_edge import accumulator as A
 from nba_edge.system_operator import constraints as C
 from nba_edge.system_operator import retrieval as R
@@ -197,16 +199,18 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
     # next qualifying leg in pool order takes its place
     failures = _mandatory(candidates, now_ts, db_path)
     accumulator = c.intent == "proposal"
-    qualifying, used_matches = [], set()
+    one_per_match = one_selection_per_match(c)
+    qualifying, used = [], set()
     for r in candidates:
         fail = failures.get(r["key"])
         if fail is not None:
             drop(r, fail[0], detail=fail[1])
             continue
-        if accumulator and r["match_key"] in used_matches:     # one selection per match: accumulators only
+        ids = fixture_ids(r)
+        if one_per_match and used & ids:      # a higher-ranked selection of this fixture was already kept
             drop(r, "same_match")
             continue
-        used_matches.add(r["match_key"])
+        used |= ids
         qualifying.append(r)
 
     take = qualifying if c.count is None else qualifying[:c.count]
@@ -260,6 +264,25 @@ SEL_COLS = ["rank", "key", "prediction_id", "source_table", "sport", "competitio
             "side", "prob", "nba_raw_prob", "stored_prob", "price", "price_source", "price_bookmaker",
             "price_captured_at", "price_quote_id", "confidence", "confidence_basis", "model_version", "created_at",
             "source", "why"]
+
+
+def one_selection_per_match(c: C.Constraints) -> bool:
+    """Accumulators, and any request for a number of selections ("show me 20 football selections"), hold one
+    selection per match. An open prediction search without a count keeps every qualifying market of a match."""
+    return c.intent == "proposal" or c.count is not None
+
+
+def fixture_ids(r) -> set:
+    """What identifies a selection's fixture: its pool ``match_key`` (league and game id) and, when the match label
+    names both teams, (sport, competition, home, away, scheduled date) with normalised names. Selections sharing either
+    are the same match; the same teams in another competition or on another date are a different match."""
+    ids = {("key", r.get("match_key"))}
+    pair = Q.teams(r.get("sport"), r.get("match"))
+    t = R._ts(r.get("t"))
+    if pair is not None and t is not None:
+        ids.add(("fixture", r.get("sport"), Q._norm(r.get("competition") or ""), Q._norm(pair[0]), Q._norm(pair[1]),
+                 t.date().isoformat()))
+    return ids
 
 
 def _selected_frame(rows: list[dict], c: C.Constraints, w: R.Window) -> pd.DataFrame:
@@ -373,8 +396,12 @@ def _checks(sel, pool, c, w, now_ts, db_path, combined, disclosures):
         checks.append(_check("Selection count", "pass" if len(sel) == c.count else "warn",
                              f"{len(sel)} of {c.count} requested."))
     accumulator = c.intent == "proposal"
-    if accumulator:
-        dup = sel["match_key"].duplicated().any()
+    if one_selection_per_match(c):
+        seen, dup = set(), False
+        for r in sel.to_dict("records"):
+            ids = fixture_ids(r)
+            dup = dup or bool(seen & ids)
+            seen |= ids
         checks.append(_check("One selection per match", "fail" if dup else "pass", "No match appears twice."))
     sports_ok = sel["sport"].isin(C.SPORTS).all()
     checks.append(_check("Supported sports only", "pass" if sports_ok else "fail", "NBA and football only."))
