@@ -15,6 +15,11 @@ file when it was imported, and a module without one predates this check. The dig
 behaviour but not the interface (the API marker alone missed those). After a reload each module's digest matches
 its file again, so the next run reloads nothing: there is no reload loop. The operator modules never import this
 module, so there is no circular import.
+
+Each file's digest is cached under its stat signature (modification time, change time, size and inode, all in
+nanoseconds where available): a page run re-reads a file only when that signature changed. Any write to a file
+changes its change time (which, unlike the modification time, cannot be set back), so an edited file is never
+mistaken for an unchanged one.
 """
 
 from __future__ import annotations
@@ -57,6 +62,31 @@ def file_digest(path: str | None) -> str | None:
         return None
 
 
+_DIGESTS: dict[str, tuple[tuple, str | None]] = {}   # path -> (stat signature, digest) from the last check
+
+
+def _signature(path: str | None) -> tuple | None:
+    try:
+        st = os.stat(path)
+    except (OSError, TypeError):
+        return None
+    return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
+
+
+def current_digest(path: str | None) -> str | None:
+    """``file_digest`` of ``path``, read again only when the file's stat signature changed since the last check."""
+    sig = _signature(path)
+    if sig is None:
+        return file_digest(path)
+    cached = _DIGESTS.get(path)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    digest = file_digest(path)
+    if _signature(path) == sig:                      # unchanged while it was read: safe to remember
+        _DIGESTS[path] = (sig, digest)
+    return digest
+
+
 def _loaded(name: str):
     return sys.modules.get(f"{PACKAGE}.{name}")
 
@@ -72,7 +102,7 @@ def stale_reasons(modules: dict | None = None) -> list[str]:
         path = getattr(m, "__file__", None)
         if m is None or path is None:
             continue
-        on_disk = file_digest(path)
+        on_disk = current_digest(path)
         recorded = getattr(m, "SOURCE_DIGEST", None)
         if recorded is None:
             out.append(f"{name} was imported before source checks existed")
