@@ -1012,6 +1012,85 @@ def test_removal_date_is_never_used_as_the_saved_date(db):
     assert any(n.startswith("'yesterday' is when the slip was removed") for n in res.notes)
 
 
+@pytest.mark.parametrize("text", [
+    # merge blocker: a latest-slip phrase with prediction filters asks for new predictions, exactly as on main
+    "Show me the latest accumulator with odds under 1.40",
+    "Show me the latest acca for tonight",
+    "Show me the latest slip for the next 3 days",
+    "Show me the latest slip today",
+    "Find me the latest accumulator for tomorrow at 20:00",
+    "Show me the latest accumulator excluding deleted fixtures",
+    "Find me the newest slip with minimum combined odds 10",
+    "Show me the last accumulator for NBA",
+    "Show me the latest mixed slip between 1.10 and 1.35",
+])
+def test_latest_slip_phrase_with_prediction_filters_is_parsed_as_on_main(text):
+    r = P.parse(text)
+    assert r.constraints is not None and r.constraints.intent == "proposal" and r.constraints.saved_query is None
+    assert "saved slip" not in (r.clarification or "")
+    assert not any("slip" in n or "removed" in n for n in r.notes)           # only main's own notes, if any
+
+
+@pytest.mark.parametrize("text, newest", [
+    ("Show me the latest saved slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10"),
+    ("Show me my latest slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10"),
+    ("Show me the latest accumulator", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10"),
+    ("Show me the latest slip with 4 legs", "accumulator"),
+])
+def test_bare_latest_saved_slip_requests_still_show_the_saved_slip(db, text, newest):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "walkthrough" and res.saved_status in ("latest", "match"), res.clarification
+    assert newest in res.walkthrough_title
+
+
+@pytest.mark.parametrize("text, removed", [
+    # merge blocker: a removal time is never a save time (OLD4 was saved at 07:59, EVENING4 at 18:20)
+    ("Show me the slip I removed at 07:59", "at 07:59"),
+    ("Show me the accumulator I deleted at 18:20 today", "at 18:20 today"),
+    ("Show me the slip I deleted yesterday at 07:59", "yesterday at 07:59"),
+    ("Show me the slip I removed on 12 December 2026 at 18:20 UTC", "12 December 2026 at 18:20 UTC"),
+    ("Show me the slip I deleted 2 days ago", "2 days ago"),
+    ("Show me the slip I removed yesterday morning", "yesterday morning"),
+])
+def test_removal_time_or_period_never_selects_a_slip(db, text, removed):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and res.saved is None and res.walkthrough is None, res.walkthrough_title
+    assert res.clarification.startswith(f"'{removed}' is when the slip was removed, not when it was saved")
+
+
+@pytest.mark.parametrize("text, slip, removed", [
+    # genuine save details alongside a separate removal date or time: found by the save details only
+    ("Walk me through the accumulator saved on 12 December 2026 at 07:59 that I deleted yesterday at 18:20",
+     OLD4, "yesterday at 18:20"),
+    ("Walk me through the 4-leg accumulator I saved at 18:20 and removed at 07:59", EVENING4, "at 07:59"),
+])
+def test_save_details_with_a_separate_removal_time_find_the_saved_slip(db, text, slip, removed):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.saved_status == "match" and slip["created_at"][:16].replace("T", " ") in res.walkthrough_title
+    assert any(n.startswith(f"'{removed}' is when the slip was removed") for n in res.notes), res.notes
+
+
+@pytest.mark.parametrize("text, word", [
+    ("Show me the slip I accidentally deleted", "deleted"),
+    ("Find the accumulator my friend deleted", "deleted"),
+    ("Show me a slip which no longer exists", "no longer exists"),
+    ("Show me the erased accumulator", "erased"),
+])
+def test_more_deleted_wording_is_asked_about(db, text, word):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and f"by '{word}'" in res.clarification, res.clarification
+    assert res.proposal is None and res.saved is None and res.walkthrough is None
+
+
+@pytest.mark.parametrize("text", ["Undo the deletion of my accumulator", "Restore my deleted accumulator",
+                                  "Recover my removed mixed slip"])
+def test_undo_or_restore_is_refused_as_read_only(db, text):
+    res = _run(db, text, saved_loaders=_saved([OLD4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and res.clarification.startswith("The operator is read-only")
+    assert res.saved is None and res.walkthrough is None and res.proposal is None
+    assert P.parse("Build an accumulator to restore my losses").constraints.intent == "proposal"
+
+
 def test_latest_slip_with_a_leg_count_and_a_show_verb_is_still_a_saved_slip(db):
     res = _run(db, "Show me the latest slip with 4 legs", saved_loaders=_saved([OLD4, EVENING4, NEW20]))
     assert res.kind == "walkthrough" and "2026-12-12 18:20" in res.walkthrough_title     # the newest 4-leg slip
@@ -1190,7 +1269,9 @@ def test_running_the_operator_changes_nothing(db, monkeypatch):
                  "my latest saved slip", "Show me my old saved accumulators",
                  "Walk me through the missing 4-leg accumulator saved on 12 December 2026 at 07:59",
                  "Give me a 4-leg accumulator like my last slip", "The slip I removed yesterday",
-                 "Show me the 4-leg accumulator I deleted yesterday", "Give me the latest accumulator"):
+                 "Show me the 4-leg accumulator I deleted yesterday", "Give me the latest accumulator",
+                 "Show me the slip I removed at 07:59", "Undo the deletion of my accumulator",
+                 "Show me the latest accumulator with odds under 1.40"):
         _run(db, text, saved_loaders=_saved(slips, mixed))
     assert json.dumps([slips, mixed], sort_keys=True) == slips_before          # saved records are read, never changed
     assert _snapshot(db) == before
