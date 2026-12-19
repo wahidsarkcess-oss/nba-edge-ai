@@ -54,33 +54,56 @@ if res.kind == "clarification":
 
 pct = st.column_config.NumberColumn(format="percent")
 
+def _slips_table(items: list[tuple[str, dict]], with_kind: bool = False) -> None:
+    cols = {"Type": [k for k, _s in items]} if with_kind else {}
+    cols.update({
+        "Saved (UTC)": [str(s.get("created_at", ""))[:16].replace("T", " ") for _k, s in items],
+        "Name / code": [s.get("name") or s.get("booking_code") or s.get("id") for _k, s in items],
+        "ID": [s.get("id") for _k, s in items],
+        "Legs": [len(s.get("legs", [])) for _k, s in items],
+        "Legs won": [s.get("legs_won") for _k, s in items],
+        "Status (provisional)": [s.get("status") for _k, s in items],
+        "Stored price": [s.get("price", s.get("reference_price")) for _k, s in items]})
+    st.dataframe(pd.DataFrame(cols), hide_index=True, width="stretch",
+                 column_config={"Stored price": st.column_config.NumberColumn(format="%.2f")})
+
+
 if res.kind in ("saved", "walkthrough"):
     saved = res.saved or {}
     for what, err in saved.get("errors", {}).items():
         st.warning(f"Saved {'mixed slips' if what == 'mixed' else 'accumulators'} could not be read ({err}). "
                    "Nothing was changed.", icon=":material/cloud_off:")
+    if res.saved_filter:
+        st.info(f"**Looking for:** {res.saved_filter}", icon=":material/manage_search:")
     if res.kind == "walkthrough":
-        st.subheader(res.walkthrough_title or "Walkthrough")
+        if res.saved_status in ("none", "ambiguous") or (res.saved_filter and res.saved_status == "empty"):
+            st.warning(res.walkthrough_title, icon=":material/help:")
+        else:
+            st.subheader(res.walkthrough_title or "Walkthrough")
         for line in res.walkthrough or []:
             st.markdown(f"- {line}")
-        st.caption("Read back exactly as saved. Results are the app's provisional grading from stored scores.")
+        if res.saved_matches and res.saved_status in ("none", "ambiguous"):
+            st.markdown("**Matching saved slips**" if res.saved_status == "ambiguous" else
+                        "**Closest saved slips (same date or same number of legs)**")
+            _slips_table(res.saved_matches, with_kind=True)
+        if res.walkthrough:
+            st.caption("Read back exactly as saved. Results are the app's provisional grading from stored scores.")
         st.stop()
     accs, mixed = saved.get("accumulators", []), saved.get("mixed", [])
     if not accs and not mixed and not saved.get("errors"):
-        st.info("No saved accumulators or mixed slips yet.", icon=":material/inbox:")
-    for title, items in (("Saved accumulators", accs), ("Saved mixed slips", mixed)):
+        if res.saved_filter:
+            st.warning(f"No saved slip matches your request ({res.saved_filter}). Please check the date, time or "
+                       "number of legs.", icon=":material/help:")
+            if res.saved_matches:
+                st.markdown("**Closest saved slips (same date or same number of legs)**")
+                _slips_table(res.saved_matches, with_kind=True)
+        else:
+            st.info("No saved accumulators or mixed slips yet.", icon=":material/inbox:")
+    for title, kind, items in (("Saved accumulators", "accumulator", accs), ("Saved mixed slips", "mixed slip", mixed)):
         if not items:
             continue
         st.subheader(f"{title} · {len(items)}")
-        st.dataframe(pd.DataFrame({
-            "Saved (UTC)": [str(s.get("created_at", ""))[:16].replace("T", " ") for s in items],
-            "Name / code": [s.get("name") or s.get("booking_code") or s.get("id") for s in items],
-            "Legs": [len(s.get("legs", [])) for s in items],
-            "Legs won": [s.get("legs_won") for s in items],
-            "Status (provisional)": [s.get("status") for s in items],
-            "Stored price": [s.get("price", s.get("reference_price")) for s in items]}),
-            hide_index=True, width="stretch",
-            column_config={"Stored price": st.column_config.NumberColumn(format="%.2f")})
+        _slips_table([(kind, x) for x in items])
     st.caption("Read-only view. Save, remove or record returns on the Accumulator Builder and Mixed SportyBet Slip "
                "pages.")
     st.stop()
