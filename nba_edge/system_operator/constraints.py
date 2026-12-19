@@ -257,7 +257,7 @@ def describe(c: Constraints) -> list[str]:
                      + _range(c.min_combined_odds, c.max_combined_odds))
     if c.markets:
         lines.append("Markets: " + ", ".join(MARKET_LABEL[m] for m in c.markets))
-    if c.intent == "proposal":
+    if c.intent == "proposal" or c.count is not None:
         lines.append("One selection per match (the highest-ranked one that passes every check)")
     else:
         lines.append("Prediction search: every qualifying prediction, including several markets of the same match")

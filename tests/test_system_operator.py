@@ -351,6 +351,185 @@ def test_behaviour2_prediction_search_keeps_every_market_of_a_match(db):
     assert not acc.selected["match_key"].duplicated().any()
 
 
+# ---------------------------------------------------------------- one selection per fixture for a requested count
+# synthetic fixtures: (prediction_id, league, game_id, tipoff, home, away, p_home, p_draw); double chance has no price
+FIXTURES = [
+    (1710, "eredivisie", "9101", "2026-12-19T19:00:00Z", "PSV Eindhoven", "PEC Zwolle", 0.70, 0.18),    # 1X 88%, 12 82%
+    (1557, "laliga", "9201", "2026-12-19T20:00:00Z", "Barcelona", "Real Sociedad", 0.72, 0.15),        # 1X 87%, 12 85%
+]
+
+
+def _seed_fixtures(db, rows):
+    """Stored football predictions and their scheduled games (synthetic; double chance stays unpriced)."""
+    with sqlite3.connect(db) as con:
+        for pid, lg, gid, t, h, a, ph, pdw in rows:
+            con.execute(
+                "INSERT INTO league_predictions(prediction_id, league, game_id, created_at, model_version, game_date, "
+                "tipoff_utc, home_id, home_name, away_id, away_name, home_win_prob, draw_prob, ml_home, ml_draw, "
+                "ml_away, odds_provider) VALUES (?, ?, ?, '2026-12-18T06:00:00Z', 'soccer-test', ?, ?, 'H', ?, 'A', "
+                "?, ?, ?, 1.40, 4.5, 7.0, 'DraftKings')", (pid, lg, gid, t[:10], t, h, a, ph, pdw))
+    store.upsert_games([{"league": lg, "game_id": gid, "season": 2027, "game_date": t[:10], "tipoff_utc": t,
+                         "home_id": "H", "home_name": h, "home_abbr": h[:3].upper(), "away_id": "A", "away_name": a,
+                         "away_abbr": a[:3].upper(), "neutral": 0, "status": "scheduled", "home_score": None,
+                         "away_score": None} for _pid, lg, gid, t, h, a, *_ in rows], db)
+
+
+def _fixture(r):
+    return (r["sport"], r["competition"], r["match"], str(r["t"])[:10])
+
+
+def _no_fixture_twice(sel):
+    fx = [_fixture(r) for r in sel.to_dict("records")]
+    return len(fx) == len(set(fx)) and not sel["match_key"].duplicated().any()
+
+
+@pytest.mark.parametrize("text", ["Show me 20 football selections", "Find 10 football selections over 75%",
+                                  "Give me 20 football selections", "List 6 football selections for tomorrow"])
+def test_psv_and_barcelona_double_chance_never_appear_twice(db, text):
+    """The export bug: PSV (#1710) and Barcelona (#1557) each appeared as both 1X and 12."""
+    _seed_fixtures(db, FIXTURES)
+    sel = _run(db, text).proposal.selected
+    assert _no_fixture_twice(sel)
+    for pid in (1710, 1557):
+        assert (sel["prediction_id"] == pid).sum() <= 1
+    psv = sel[sel["prediction_id"] == 1710]
+    assert list(psv["side"]) == ["dc1x"]                         # 88% 1X ranks above the 82% 12
+    assert list(sel.loc[sel["prediction_id"] == 1557, "side"]) == ["dc1x"]
+
+
+def test_the_highest_ranked_selection_is_kept_even_if_a_later_one_has_a_higher_probability(db):
+    _seed_fixtures(db, FIXTURES)
+    base = _pool_fn(db)
+
+    def reordered(days):                         # the system's order puts PSV's 12 above its 1X
+        p = base(days)
+        i, j = p.index[p["key"] == "eredivisie:9101:dc12"][0], p.index[p["key"] == "eredivisie:9101:dc1x"][0]
+        order = list(p.index)
+        order.remove(i)
+        order.insert(order.index(j), i)
+        return p.loc[order].reset_index(drop=True)
+    p = _run(db, "Show me 20 football selections", pool_fn=reordered).proposal
+    psv = p.selected[p.selected["match_key"] == "eredivisie:9101"]
+    assert list(psv["side"]) == ["dc12"] and float(psv["prob"].iloc[0]) == pytest.approx(0.82)
+    codes = dict(zip(p.excluded["key"], p.excluded["reason_code"], strict=True))
+    assert codes["eredivisie:9101:dc1x"] == "same_match"         # 88%, but ranked below the kept 12
+
+
+def test_the_same_teams_on_different_dates_are_different_fixtures(db):
+    _seed_fixtures(db, [(3001, "eredivisie", "9301", "2026-12-19T19:00:00Z", "Ajax", "Twente", 0.75, 0.15),
+                        (3002, "eredivisie", "9302", "2026-12-21T19:00:00Z", "Ajax", "Twente", 0.75, 0.15)])
+    sel = _run(db, "Show me 20 football selections").proposal.selected
+    ajax = sel[sel["match"] == "Ajax vs Twente"]
+    assert sorted(ajax["match_key"]) == ["eredivisie:9301", "eredivisie:9302"]     # both kept, one row each
+
+
+def test_the_same_team_names_in_different_competitions_are_different_fixtures(db):
+    _seed_fixtures(db, [(3101, "serie_a", "9401", "2026-12-19T19:45:00Z", "Inter", "Milan", 0.74, 0.16),
+                        (3102, "ucl", "9402", "2026-12-19T19:45:00Z", "Inter", "Milan", 0.74, 0.16)])
+    sel = _run(db, "Show me 20 football selections").proposal.selected
+    inter = sel[sel["match"] == "Inter vs Milan"]
+    assert sorted(inter["competition"]) == ["Champions League", "Serie A"] and len(inter) == 2
+
+
+def test_two_records_of_the_same_fixture_count_as_one_match(db):
+    """Different prediction ids (and game ids) for one fixture: same sport, competition, teams and date."""
+    _seed_fixtures(db, [(1710, "eredivisie", "9101", "2026-12-19T19:00:00Z", "PSV Eindhoven", "PEC Zwolle", 0.70, 0.18),
+                        (1711, "eredivisie", "9102", "2026-12-19T19:00:00Z", "PSV  Eindhoven", "pec zwolle", 0.70,
+                         0.18)])
+    sel = _run(db, "Show me 20 football selections").proposal.selected
+    psv = sel[sel["competition"] == "Eredivisie"]
+    assert len(psv) == 1
+
+
+def _many(n, start=4000):
+    return [(start + i, "championship", str(start + i), f"2026-12-{19 + i % 3}T{12 + i % 8}:00:00Z", f"Home {i}",
+             f"Away {i}", 0.72, 0.16) for i in range(n)]
+
+
+def test_twenty_requested_selections_are_twenty_unique_fixtures(db):
+    _seed_fixtures(db, _many(25))
+    p = _run(db, "Show me 20 football selections").proposal
+    assert len(p.selected) == 20 and _no_fixture_twice(p.selected)
+    assert list(p.selected["rank"]) == sorted(p.selected["rank"])                  # the pool's order
+    assert (p.excluded["reason_code"] == "same_match").any()
+    assert {c["check"]: c["status"] for c in p.checks}["One selection per match"] == "pass"
+
+
+def test_twelve_unique_fixtures_give_twelve_selections_not_twenty(db):
+    sel0 = _run(db, "Show me 20 football selections").proposal.selected
+    _seed_fixtures(db, _many(12 - len(sel0)))                          # with the seeded matches: 12 fixtures in all
+    p = _run(db, "Show me 20 football selections").proposal
+    assert len(p.selected) == 12 and _no_fixture_twice(p.selected)
+    assert any("only 12 qualify" in u for u in p.unmet)
+    assert {c["check"]: c["status"] for c in p.checks}["Selection count"] == "warn"
+
+
+def _ranked_keys(db, text):
+    sel = _run(db, text).proposal.selected
+    return list(zip(sel["rank"], sel["key"], strict=True))
+
+
+def test_nba_only_results_are_unchanged(db, monkeypatch):
+    texts = ["Show me 3 NBA predictions today", "Give me 2 NBA selections today", "Show me NBA predictions"]
+    now = [_ranked_keys(db, t) for t in texts]
+    monkeypatch.setattr(PR, "one_selection_per_match", lambda c: c.intent == "proposal")   # the earlier rule
+    before = [_ranked_keys(db, t) for t in texts]
+    assert now == before and all(now)
+
+
+def test_mixed_nba_and_football_still_hold_one_selection_per_match(db):
+    _seed_fixtures(db, FIXTURES)
+    for text in ("Show me 12 NBA and football selections", "Give me 10 NBA and football selections"):
+        sel = _run(db, text).proposal.selected
+        assert set(sel["sport"]) == {"NBA", "Soccer"} and _no_fixture_twice(sel)
+
+
+def test_missing_odds_stay_unavailable(db):
+    _seed_fixtures(db, FIXTURES)
+    p = _run(db, "Show me 20 football selections").proposal
+    dc = p.selected[p.selected["side"].isin(["dc1x", "dc12", "dcx2"])]
+    assert len(dc) and dc["price"].isna().all()                        # double chance has no stored price
+    assert any("have no stored price" in d for d in p.disclosures)
+
+
+def test_kept_selections_keep_their_ids_markets_probabilities_competitions_and_ranks(db):
+    _seed_fixtures(db, FIXTURES)
+    pool = R.load_pool(R.window(P.parse("Show me 20 football selections").constraints, now=NOW), now=NOW,
+                       pool_fn=_pool_fn(db)).set_index("key")
+    sel = _run(db, "Show me 20 football selections").proposal.selected.set_index("key")
+    psv = sel.loc["eredivisie:9101:dc1x"]
+    assert int(psv["prediction_id"]) == 1710 and psv["competition"] == "Eredivisie"
+    assert psv["market"] == "PSV Eindhoven or draw (1X)" and float(psv["prob"]) == pytest.approx(0.88)
+    assert int(sel.loc["laliga:9201:dc1x", "prediction_id"]) == 1557
+    for k, r in sel.iterrows():
+        assert int(r["rank"]) == int(pool.loc[k, "rank"]) and float(r["prob"]) == pytest.approx(pool.loc[k, "prob"])
+        assert r["market"] == pool.loc[k, "market"] and r["competition"] == pool.loc[k, "competition"]
+
+
+def test_deduplication_is_deterministic_and_follows_the_pool_order(db):
+    _seed_fixtures(db, FIXTURES + _many(6))
+    runs = [list(_run(db, "Show me 20 football selections").proposal.selected["key"]) for _ in range(3)]
+    assert runs[0] == runs[1] == runs[2]
+    pool = R.load_pool(R.window(P.parse("Show me 20 football selections").constraints, now=NOW), now=NOW,
+                       pool_fn=_pool_fn(db))
+    p = _run(db, "Show me 20 football selections").proposal
+    kept_rank = dict(zip(p.selected["match_key"], p.selected["rank"], strict=True))
+    match_of = dict(zip(pool["key"], pool["match_key"], strict=True))
+    same = p.excluded[p.excluded["reason_code"] == "same_match"]
+    assert len(same)
+    for r in same.to_dict("records"):                # every dropped duplicate ranks below the kept row of its match
+        assert r["rank"] > kept_rank[match_of[r["key"]]]
+    assert list(p.selected["rank"]) == sorted(p.selected["rank"])
+
+
+def test_an_open_prediction_search_still_lists_every_market(db):
+    """Unchanged: without a requested number, a prediction search keeps several markets of one match."""
+    _seed_fixtures(db, FIXTURES)
+    p = _run(db, "Show me football predictions").proposal
+    assert p.constraints.count is None and p.selected["match_key"].duplicated().any()
+    assert set(p.selected.loc[p.selected["match_key"] == "eredivisie:9101", "side"]) >= {"dc1x", "dc12", "home"}
+
+
 def _postpone(db, game_id):
     with sqlite3.connect(db) as con:
         con.execute("UPDATE league_games SET status='postponed' WHERE game_id=?", (game_id,))
