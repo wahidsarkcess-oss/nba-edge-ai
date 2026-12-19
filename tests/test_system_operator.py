@@ -943,6 +943,67 @@ def test_gone_and_latest_words_about_fixtures_or_prices_stay_proposals(text):
     assert r.constraints.saved_query is None and "saved slip" not in (r.clarification or "")
 
 
+@pytest.mark.parametrize("text, count", [
+    # merge blocker 1: a latest-slip phrase inside a request for a new accumulator (parsed as on main)
+    ("Give me a 4-leg accumulator like my last slip", 4),
+    ("Build 4 legs for my latest accumulator", 4),
+    ("Give me 5 NBA selections, unlike my last accumulator", 5),
+    ("Build an accumulator; my last accumulator lost", None),
+    ("Build my last slip again with new games", None),
+    ("Build me the latest accumulator for tonight", None),
+    ("Build a last accumulator before the weekend", None),
+    ("Make the newest accumulator from today's games", None),
+    ("Give me 4 selections like my latest slip", 4),
+    # merge blocker 2: a gone word that says what to leave out
+    ("Build an accumulator excluding deleted slips", None),
+    ("Give me 4 selections without removed accumulators", 4),
+])
+def test_new_accumulator_requests_mentioning_saved_slips_stay_proposals(text, count):
+    r = P.parse(text)
+    assert r.constraints is not None and r.constraints.intent == "proposal", r.clarification
+    assert r.constraints.saved_query is None and r.constraints.count == count
+    assert "saved slip" not in (r.clarification or "") and not any("described the slip" in n for n in r.notes)
+
+
+def test_latest_slip_with_a_leg_count_and_a_show_verb_is_still_a_saved_slip(db):
+    res = _run(db, "Show me the latest slip with 4 legs", saved_loaders=_saved([OLD4, EVENING4, NEW20]))
+    assert res.kind == "walkthrough" and "2026-12-12 18:20" in res.walkthrough_title     # the newest 4-leg slip
+
+
+@pytest.mark.parametrize("text", ["Show me my saved slips except the deleted ones",
+                                  "Show me my saved accumulators with missing results"])
+def test_excluded_or_unrelated_gone_words_list_saved_slips_without_a_note(db, text):
+    res = _run(db, text, saved_loaders=_saved([OLD4, NEW20], [MIX_BC]))
+    assert res.kind == "saved" and len(res.saved["accumulators"]) == 2
+    assert not any("described the slip" in n for n in res.notes)
+
+
+@pytest.mark.parametrize("text, status, word", [
+    # merge blocker 3: details between the gone word and the slip; the word is never dropped silently
+    ("Walk me through the missing 4-leg accumulator saved on 12 December 2026 at 07:59", "match", "missing"),
+    ("Walk me through the deleted 4-leg accumulator", "ambiguous", "deleted"),
+    ("Walk me through my accumulator saved on 12 December 2026 at 07:59, the deleted one", "match", "deleted"),
+    ("Walk me through the fake 20-leg accumulator", "match", "fake"),
+    ("Walk me through the removed 7-leg accumulator", "none", "removed"),
+])
+def test_gone_word_with_details_is_always_disclosed(db, text, status, word):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.saved_status == status, res.clarification or res.walkthrough_title
+    assert any(f"described the slip as '{word}'" in n and "cannot be shown" in n for n in res.notes), res.notes
+    if status == "none":
+        assert res.walkthrough == []                                       # nothing shown in its place
+
+
+def test_page_shows_the_gone_note_next_to_a_matching_slip(_page_env, monkeypatch):
+    from nba_edge import accumulator as acc
+    from nba_edge import mixed_slip_store as store
+    monkeypatch.setattr(acc, "load_slips", lambda *a, **k: [OLD4, EVENING4, NEW20])
+    monkeypatch.setattr(store, "load", lambda *a, **k: [])
+    at = _page_run("Walk me through the missing 4-leg accumulator saved on 12 December 2026 at 07:59")
+    assert "described the slip as 'missing'" in _page_text(at)
+    assert any("2026-12-12 07:59" in h.value for h in at.subheader)
+
+
 @pytest.mark.parametrize("text, slip", [
     ("Walk me through the other 4-leg accumulator saved on 12 December 2026 at 18:20", EVENING4),
     ("Walk me through my older accumulator from 12 December 2026 at 07:59", OLD4),
@@ -1079,7 +1140,9 @@ def test_running_the_operator_changes_nothing(db, monkeypatch):
                  "Show me my saved accumulators from 12 December", *LATEST_WORDING,
                  "A nonexistent saved accumulator", "Walk me through my other accumulator",
                  "Show me the accumulator I deleted", "Show me my deleted accumulator from 12 December 2026",
-                 "my latest saved slip", "Show me my old saved accumulators"):
+                 "my latest saved slip", "Show me my old saved accumulators",
+                 "Walk me through the missing 4-leg accumulator saved on 12 December 2026 at 07:59",
+                 "Give me a 4-leg accumulator like my last slip"):
         _run(db, text, saved_loaders=_saved(slips, mixed))
     assert json.dumps([slips, mixed], sort_keys=True) == slips_before          # saved records are read, never changed
     assert _snapshot(db) == before

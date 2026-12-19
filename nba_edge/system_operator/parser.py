@@ -87,12 +87,22 @@ _ORDER_WORD = r"\b(?:oldest|first|earliest|previous|before|second|earlier)\b"
 _SLIP_NOUN = r"(?:accumulators?|accas?|(?:(?:mixed|sportybet)\s+)*slips?)"
 # a latest-slip phrase names a saved slip, never a new accumulator ("the last 3 days" has no slip noun)
 _LATEST_SLIP = rf"\b(?:latest|last|newest|most\s+recent)\s+(?:saved\s+)?{_SLIP_NOUN}\b"
-# a count of selections to retrieve: "give me 5 selections for my latest accumulator" stays a new proposal
-_SELECTION_COUNT = r"\b\d+\s+(?:selections?|picks?|predictions?|games?|tips?)\b"
+# a request for a new accumulator: a building verb, or a number of legs or selections without a showing verb.
+# There a latest or gone phrase only describes the new accumulator ("give me a 4-leg accumulator like my last slip",
+# "build an accumulator excluding deleted slips"); it never turns the request into a saved-slip lookup
+_NEW_ACCA_VERB = r"\b(?:build|make|create|generate|construct|put\s+together)\b"
+_SELECTION_COUNT = (r"\b\d+\s*-?\s*(?:(?:nba|football|soccer|basketball|more|new|strong(?:est)?|safe|good)\s+)?"
+                    r"(?:legs?|folds?|selections?|picks?|predictions?|games?|tips?)\b")
+_SHOW_VERB = r"\b(?:show|display|open|view|see|walk)\b"
+# a gone word after these describes what to leave out, not the slip being asked about
+_EXCLUDING = (r"(?:excluding|exclude|except|without|skip(?:ping)?|ignor(?:e|ing)|not|no|apart\s+from|other\s+than|"
+              r"minus|leave\s+out|leaving\s+out)\s+(?:the\s+|my\s+|any\s+|all\s+)?$")
 # a slip described as gone or never saved: the word must belong to the slip itself ("a deleted accumulator", "the
 # slip I deleted", "an accumulator that never existed"), never to a fixture, price or selection ("missing odds")
 _GONE_WORD = r"(?:non-?existent|non-?existing|missing|deleted|removed|fake|imaginary|made-?up|invented)"
-_GONE_SLIP = (rf"\b{_GONE_WORD}\s+(?:saved\s+)?{_SLIP_NOUN}\b"
+# details may stand between the word and the slip: "the missing 4-leg accumulator", "a deleted saved mixed slip"
+_GONE_FILLER = r"(?:(?:saved|the|my|\d+\s*-?\s*(?:legs?|folds?)|mixed|sportybet)\s+){0,3}"
+_GONE_SLIP = (rf"\b{_GONE_WORD}\s+{_GONE_FILLER}{_SLIP_NOUN}\b"
               rf"|\b{_SLIP_NOUN}\s+(?:(?:that|which)\s+)?(?:(?:i|you|we)\s+)?(?:have\s+|had\s+)?(?:deleted|removed)\b"
               rf"|\b{_SLIP_NOUN}\s+(?:(?:that|which)\s+)?(?:(?:i|you|we|was|were|has|have|had|is|are)\s+)*"
               r"(?:does\s*n[o']?t\s+exist|do\s*n[o']?t\s+exist|did\s*n[o']?t\s+exist|never\s+(?:been\s+)?"
@@ -101,6 +111,15 @@ _GONE_SLIP = (rf"\b{_GONE_WORD}\s+(?:saved\s+)?{_SLIP_NOUN}\b"
 _UNNAMED_SLIP = (rf"\b{_GONE_WORD}\b|\b(?:specific|particular|certain|another|other|different|unknown|older|old)\b"
                  r"|\b(?:does|do|did)\s*n[o']?t\s+exist\b|\bnever\s+(?:been\s+)?(?:saved|existed|made|created)\b")
 _TIME_OF_DAY = r"\b(?:night|morning|afternoon|evening|tonight)\b"
+# a gone word that describes something else ("missing results", "deleted games") is not about the slip
+_GONE_ANY = (rf"\b{_GONE_WORD}\b(?!\s+(?:results?|odds|prices?|legs?|games?|fixtures?|matches|data|scores?|"
+             r"selections?|picks?|lines?|markets?|teams?|players?))|\b(?:does|do|did)\s*n[o']?t\s+exist\b|\bnever\s+(?:been\s+)?(?:saved|existed|made|"
+             r"created)\b|\b(?:is|was)\s*n[o']?t\s+saved\b")
+
+
+def _not_excluded(pattern: str, s: str):
+    """The first match of ``pattern`` that does not follow an excluding word ("except the deleted ones")."""
+    return next((m for m in re.finditer(pattern, s) if not re.search(_EXCLUDING, s[:m.start()])), None)
 _SAVED_HELP = ("Name the saved slip by its date (for example 12 December 2026), time (07:59 UTC), number of legs "
                "(4-leg) or ID, as shown in 'Show me my saved accumulators'.")
 
@@ -220,13 +239,15 @@ def parse(text: str | None) -> ParseResult:
     mixed_kind = t.has(r"\b(?:mixed|sportybet)\s+(?:sportybet\s+)?slips?\b")
     # read before any words are consumed: "my latest saved slip" is the latest slip, "the slip I deleted" a gone one
     latest = re.search(_LATEST_SLIP, t.s)
-    gone_m = re.search(_GONE_SLIP, t.s)
+    gone_m = _not_excluded(_GONE_SLIP, t.s)
     gone = re.search(rf"{_GONE_WORD}|(?:does|do|did)\s*n[o']?t\s+exist|never\s+(?:been\s+)?\w+|(?:is|was)\s*n[o']?t"
                      r"\s+saved|deleted|removed", gone_m.group(0)).group(0) if gone_m else None
+    gone_any = _not_excluded(_GONE_ANY, t.s)
     plural = bool(re.search(r"\b(?:accumulators|accas|slips)\b", t.s))
+    new_acca = t.has(_NEW_ACCA_VERB) or (t.has(_SELECTION_COUNT) and not t.has(_SHOW_VERB))
     walk = bool(t.take(r"\bwalk\s+(?:me\s+)?through\b"))
-    if latest and not walk and t.has(_SELECTION_COUNT):
-        latest = None
+    if new_acca and not walk:
+        latest = gone = gone_any = None
     saved = bool(t.take(r"\b(?:my|saved)\s+(?:saved\s+)?(?:accumulators?|accas?|slips?|mixed slips?)\b"))
     # "the 4-leg accumulator saved on ...", "the slip I saved yesterday": a saved slip, never a new proposal
     saved = bool(t.take(r"\b(?:accumulators?|accas?|slips?)\s+(?:that\s+)?(?:i\s+)?saved\b")) or saved
@@ -239,8 +260,9 @@ def parse(text: str | None) -> ParseResult:
         query, ask = _saved_query(t, mixed_kind, acc_kind, gone, listing=intent == "saved" and plural)
         if ask:
             return ParseResult(None, ask, notes, raw)
-        if gone:      # only reached with identifying details: say what can and cannot be shown
-            notes.append(f"You described the slip as '{gone.strip()}': a slip that was deleted or never saved cannot "
+        # reached only with identifying details (or a listing): a slip described as gone is never shown silently
+        if word := gone or (gone_any.group(0) if gone_any else None):
+            notes.append(f"You described the slip as '{word.strip()}': a slip that was deleted or never saved cannot "
                          "be shown. Only saved slips that match the details you gave are shown, if any.")
         try:
             c = C.validate(C.Constraints(intent=intent, defaults_used=(), saved_query=query))
