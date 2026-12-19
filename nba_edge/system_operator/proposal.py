@@ -18,6 +18,7 @@ also recomputed independently from the selected decimal prices and must agree wi
 
 from __future__ import annotations
 
+import hashlib
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,8 @@ import pandas as pd
 from nba_edge import accumulator as A
 from nba_edge.system_operator import constraints as C
 from nba_edge.system_operator import retrieval as R
+
+SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 REASONS = {
     "sport_not_requested": "Sport not requested.",

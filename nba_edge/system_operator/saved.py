@@ -7,6 +7,7 @@ reported, never hidden or worked around.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -19,6 +20,7 @@ from nba_edge import mixed_slip as M
 from nba_edge.system_operator import constraints as C
 
 API = 3   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 
 def load(db_path: Path | None = None, load_accumulators=None, load_mixed=None) -> dict:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from nba_edge.system_operator import proposal as PR
 from nba_edge.system_operator import saved as SV
 
 API = 3   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 READ_ONLY = ("Read-only: the operator retrieves and filters predictions the NBA Edge engines already made. It does not "
              "create predictions, save slips, change records or place bets.")

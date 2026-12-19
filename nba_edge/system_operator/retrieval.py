@@ -23,6 +23,7 @@ runs), so they are never traced and the operator excludes them. Read-only: SELEC
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from dataclasses import dataclass
@@ -35,6 +36,8 @@ import pandas as pd
 from nba_edge import accumulator as A
 from nba_edge.db import read_sql
 from nba_edge.system_operator import constraints as C
+
+SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 TOL = 1e-9
 

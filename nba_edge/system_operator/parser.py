@@ -8,12 +8,15 @@ without one (how many selections an accumulator should have) is asked for.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from nba_edge.system_operator import constraints as C
 
 API = 3   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 N = r"(\d+(?:\.\d+)?)"
 _MIN_WORDS = r"min(?:imum)?|at least|over|above|from|no less than|more than|greater than"
@@ -113,12 +116,20 @@ _EXCLUDING = (r"(?:excluding|exclude|except|without|skip(?:ping)?|ignor(?:e|ing)
               r"minus|leave\s+out|leaving\s+out)\s+(?:the\s+|my\s+|any\s+|all\s+)?$")
 # a slip described as gone or never saved: the word must belong to the slip itself ("a deleted accumulator", "the
 # slip I deleted", "an accumulator that never existed"), never to a fixture, price or selection ("missing odds")
-_GONE_WORD = (r"(?:non[-\s]?existent|non[-\s]?existing|missing|deleted|removed|erased|wiped|trashed|binned|fake|"
-              r"imaginary|made-?up|invented)")
+_GONE_WORD_ALONE = (r"(?:non[-\s]?existent|non[-\s]?existing|missing|deleted|removed|erased|wiped|fake|imaginary|"
+                    r"made-?up|invented)")
+# "trashed" and "binned" also describe teams and results ("the Lakers got trashed"): they count only next to a slip
+_GONE_WORD = rf"(?:{_GONE_WORD_ALONE[3:-1]}|trashed|binned)"
 _GONE_VERB = r"(?:deleted|removed|erased|wiped(?:\s+out)?|trashed|binned)"
 # "cleared" and "got rid of" also describe games and teams ("the favourite cleared the spread"): they count only
 # when a person did it to a slip ("the slip I cleared", "I got rid of my accumulator")
 _CLEARED = r"(?:cleared(?:\s+out)?|got\s+rid\s+of)"
+# what may follow a removal verb that ends the clause ("the slip I cleared yesterday", "... I deleted and ..."); an
+# object after it means the verb was about something else ("my saved slips, I cleared my cache")
+_CLAUSE_END = (r"(?=\s*$|\s+(?:(?:it|them)\b|and\b|but\b|so\b|then\b|because\b|by\b|from\b|before\b|after\b|"
+               r"again\b|too\b|already\b|accidentally\b|earlier\b|just\b|recently\b|yesterday\b|today\b|this\b|"
+               r"last\b|on\b|at\b|in\b|around\b|about\b|\d|\w+ly\b|\w+ago\b|ago\b|was\b|is\b|can\b|could\b|please\b|"
+               r"show\b|walk\b|find\b))")
 _ANY_GONE_VERB = rf"(?:{_GONE_VERB}|{_CLEARED})"
 _PERSON = (r"(?:i|you|we|they|he|she|someone|somebody|my\s+\w+)\s+(?:\w+ly\s+)?(?:have\s+|had\s+|has\s+)?"
            r"(?:\w+ly\s+)?")
@@ -129,7 +140,7 @@ _GONE_SUBJECT = (r"(?:(?:i|you|we|they|he|she|someone|somebody|my\s+\w+|the\s+\w
                  r"(?:have\s+|had\s+|has\s+)?(?:\w+ly\s+)?")
 _GONE_SLIP = (rf"\b{_GONE_WORD}\s+{_GONE_FILLER}{_SLIP_NOUN}\b"
               rf"|\b{_SLIP_NOUN}\s+(?:(?:that|which)\s+)?{_GONE_SUBJECT}{_GONE_VERB}\b"
-              rf"|\b{_SLIP_NOUN}\s+(?:(?:that|which)\s+)?{_PERSON}{_CLEARED}(?!\w)"
+              rf"|\b{_SLIP_NOUN}\s+(?:(?:that|which)\s+)?{_PERSON}{_CLEARED}{_CLAUSE_END}"
               rf"|\b{_PERSON}{_CLEARED}\s+{_GONE_FILLER}{_SLIP_NOUN}\b"
               # "an accumulator that was deleted", "my slip got removed", "the accumulator that went missing"
               rf"|\b{_SLIP_NOUN}\s+(?:(?:that|which)\s+)?(?:was|were|is|are|has\s+been|have\s+been|had\s+been|got)\s+"
@@ -139,24 +150,56 @@ _GONE_SLIP = (rf"\b{_GONE_WORD}\s+{_GONE_FILLER}{_SLIP_NOUN}\b"
               rf"|\b{_SLIP_NOUN}\s+(?:(?:that|which)\s+)?(?:(?:i|you|we|was|were|has|have|had|is|are)\s+)*"
               r"(?:does\s*n[o']?t\s+exist|do\s*n[o']?t\s+exist|did\s*n[o']?t\s+exist|never\s+(?:been\s+)?"
               r"(?:saved|existed|made|created)|(?:is|was)\s*n[o']?t\s+saved|no\s+longer\s+exists?)\b")
+# a clear statement that a slip was deleted or removed, active or passive: "I deleted my saved 4-leg accumulator",
+# "the slip I removed", "At 07:59 the slip was deleted", "my slip got removed", "the accumulator went missing", "the
+# slip from 12 December I deleted yesterday". A leg count or date in it describes the deleted slip, never a new one
+_SLIP_DET = (r"(?:(?:the|my|this|that|a|an|our|his|her|their|saved|mixed|sportybet|old|latest|last|"
+             r"\d+\s*-?\s*(?:legs?|folds?))\s+)*")
+_PASSIVE_GONE = (rf"(?:(?:that|which)\s+)?(?:(?:was|were|is|are|got|has\s+been|have\s+been|had\s+been)\s+(?:\w+ly\s+)?"
+                 rf"{_GONE_VERB}|(?:went|has\s+gone|have\s+gone|had\s+gone|got|was|is|are|were)\s+missing)\b")
+_DELETION_STATEMENT = (rf"\b{_PERSON}{_ANY_GONE_VERB}\s+{_SLIP_DET}{_SLIP_NOUN}\b"
+                       rf"|\b{_SLIP_NOUN}\s+(?:(?:that|which)\s+)?{_PERSON}{_ANY_GONE_VERB}{_CLAUSE_END}"
+                       rf"|\b{_SLIP_NOUN}\s+{_PASSIVE_GONE}"
+                       rf"|\b{_SLIP_NOUN}\s+{_GONE_VERB}{_CLAUSE_END}"
+                       rf"|\b{_SLIP_NOUN}\s+(?:from|saved|made|created|placed)\s+"
+                       r"(?:(?!(?:games?|fixtures?|matches|odds|legs?|predictions?|selections?|picks?|teams?|markets?|"
+                       r"prices?|results?)\b)[\w:-]+\s+){0,6}?"
+                       rf"(?:(?:and|that|which)\s+(?:{_PERSON})?|{_PERSON}){_ANY_GONE_VERB}{_CLAUSE_END}")
+# a deleted slip that only describes a new accumulator ("4 selections like the accumulator I deleted")
+_LIKE_BEFORE = r"\b(?:like|unlike|similar\s+to|same\s+as|as|than|instead\s+of|replac(?:e|ing))\s+(?:\S+\s+){0,3}$"
 # a request to undo a deletion or restore a slip: the operator is read-only and cannot do it
 _RESTORE = (rf"\b(?:undo|reverse)\s+(?:the\s+)?(?:deletion|removal)\s+of\b|\b(?:undelete|restore|recover|bring\s+back)"
             rf"\s+(?:my\s+|the\s+|a\s+|that\s+)?(?:(?:deleted|removed|erased|lost|old|saved)\s+)*{_SLIP_NOUN}\b")
-# a request to delete or remove a saved slip ("delete my latest accumulator"): refused, as the operator is read-only
-_DELETE_COMMAND = (r"\b(?:delete|remove|erase|wipe|trash|bin|discard|clear|get\s+rid\s+of)\s+"
-                   r"(?:(?:my|the|this|that|these|those|all|every|both|a|an|of|saved|latest|last|newest|most\s+recent|"
-                   rf"old|older|mixed|sportybet|\d+\s*-?\s*(?:legs?|folds?))\s+)*{_SLIP_NOUN}\b"
-                   # "remove 2 legs from my accumulator": a change to a saved slip, refused in the same way
-                   r"|\b(?:delete|remove|erase|trash|clear|drop|take\s+out|get\s+rid\s+of)\s+(?:[\w-]+\s+){0,5}?"
-                   r"(?:from|off|out\s+of)\s+(?:my|the\s+saved|my\s+saved|this|that)\s+"
-                   rf"(?:(?:saved|latest|last|newest|most\s+recent|mixed|sportybet|\d+\s*-?\s*(?:legs?|folds?))\s+)*"
-                   rf"{_SLIP_NOUN}\b")
+# a request to delete, remove or change a saved slip ("delete my latest accumulator", "remove the third leg of my
+# accumulator", "show me my latest accumulator and delete it", "cancel my accumulator"): refused, as the operator is
+# read-only. The slip may be named by its details ("delete my 07:59 slip", "delete booking code BC12345")
+_SLIP_MODS = (rf"(?:(?:my|the|this|that|these|those|all|every|both|a|an|of|saved|latest|last|newest|most\s+recent|"
+              rf"old|older|mixed|sportybet|\d+\s*-?\s*(?:legs?|folds?)|\d{{1,2}}:\d{{2}}(?:\s*(?:am|pm))?|utc|gmt|"
+              rf"\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}(?:\s+\d{{4}})?|{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?"
+              rf"(?:\s+\d{{4}})?|\d{{4}}-\d{{1,2}}-\d{{1,2}}|yesterday'?s?|today'?s?)\s+)*")
+_DELETE_VERB = r"(?:delete|remove|erase|wipe|trash|bin|discard|clear|get\s+rid\s+of)"
+_MODIFY_VERB = r"(?:cancel|void|edit|modify|amend|update|rename|alter|change|cash\s+out|settle)"
+_DELETE_COMMAND = (rf"\b{_DELETE_VERB}\s+{_SLIP_MODS}{_SLIP_NOUN}\b"
+                   rf"|\b{_DELETE_VERB}\s+(?:the\s+|my\s+|this\s+|that\s+)?(?:saved\s+)?(?:slip\s+)?"
+                   r"(?:booking\s+code|id)\b")
+# "cancel my accumulator", "void my latest slip", "edit the 07:59 slip": a change to a saved slip ("update the
+# accumulator with tonight's games" alone may describe a new accumulator)
+_MODIFY_COMMAND = rf"\b{_MODIFY_VERB}\s+(?P<mods>{_SLIP_MODS}){_SLIP_NOUN}\b"
+# a change to a saved slip's legs or stake: "remove leg 3 from the accumulator saved on 12 December", "add a leg to my
+# latest accumulator", "change the stake on my mixed slip"; "the accumulator" alone may be a new accumulator
+_LEG_CHANGE = (r"\b(?:delete|remove|erase|trash|clear|drop|take\s+out|take|cut|get\s+rid\s+of|swap|replace|change|"
+               r"edit|add|insert|put|move|update|increase|reduce|lower|raise)\s+(?:[\w'-]+\s+){0,5}?"
+               r"(?:from|off|out\s+of|of|in|on|to|into)\s+(?P<det>my|your|this|that|the)\s+"
+               rf"(?P<mods>{_SLIP_MODS}){_SLIP_NOUN}\b")
+# "... and delete it", "... then remove it" after a saved slip was named
+_DELETE_IT = rf"\b(?:{_DELETE_VERB}|{_MODIFY_VERB})\s+(?:it|them|this\s+one|that\s+one|both)\b"
 # words that point at a particular slip without saying which one (asked about only when no detail identifies it)
-_UNNAMED_SLIP = (rf"\b{_GONE_WORD}\b|\b(?:specific|particular|certain|another|other|different|unknown|older|old)\b"
+_UNNAMED_SLIP = (rf"\b{_GONE_WORD_ALONE}\b"
+                 r"|\b(?:specific|particular|certain|another|other|different|unknown|older|old)\b"
                  r"|\b(?:does|do|did)\s*n[o']?t\s+exist\b|\bnever\s+(?:been\s+)?(?:saved|existed|made|created)\b"
                  r"|\bno\s+longer\s+exists?\b")
 # a gone word that describes something else ("missing results", "deleted games") is not about the slip
-_GONE_ANY = (rf"\b{_GONE_WORD}\b(?!\s+(?:results?|odds|prices?|legs?|games?|fixtures?|matches|data|scores?|"
+_GONE_ANY = (rf"\b{_GONE_WORD_ALONE}\b(?!\s+(?:results?|odds|prices?|legs?|games?|fixtures?|matches|data|scores?|"
              r"selections?|picks?|lines?|markets?|teams?|players?))|\b(?:does|do|did)\s*n[o']?t\s+exist\b"
              r"|\bnever\s+(?:been\s+)?(?:saved|existed|made|created)\b|\b(?:is|was)\s*n[o']?t\s+saved\b"
              r"|\bno\s+longer\s+exists?\b")
@@ -176,7 +219,8 @@ _WHEN_RUN = (rf"((?:(?:on|at|in|around|about)\s+)?{_WHEN_PART}"
 _REMOVAL_WHEN = (rf"\b(?:{_ANY_GONE_VERB}|missing)\s+(?:(?:it|them)\s+|(?:(?:this|that|the|my|a|an|saved|mixed|"
                  rf"sportybet|\d+\s*-?\s*(?:legs?|folds?))\s+)*{_SLIP_NOUN}\s+)?{_WHEN_RUN}")
 # ... or before it ("At 07:59 I deleted the slip", "Yesterday I removed my accumulator", "Last Friday I deleted")
-_REMOVAL_BEFORE = rf"\b{_WHEN_RUN}\s+(?={_PERSON}{_ANY_GONE_VERB}(?!\w))"
+_REMOVAL_BEFORE = (rf"\b{_WHEN_RUN}\s+(?={_PERSON}{_ANY_GONE_VERB}(?!\w)"
+                   rf"|{_SLIP_DET}{_SLIP_NOUN}\s+{_PASSIVE_GONE})")
 # a date or time that belongs to the saving, not the removal ("the slip saved at 07:59 I deleted yesterday")
 _SAVE_LEAD = (rf"\b(?:saved|from|made|created|placed|built)\s+(?:(?:on|at|in|around|about)\s+)?"
               rf"(?:{_WHEN_PART}\s+(?:(?:on|at|in|around|about)\s+)?)*$")
@@ -211,7 +255,7 @@ def _month(name: str) -> int:
 
 
 def _saved_query(t: _Text, mixed_kind: bool, kind: str | None = None, gone: str | None = None,
-                 listing: bool = False) -> tuple[C.SavedQuery | None, str | None]:
+                 listing: bool = False, stated: bool = False) -> tuple[C.SavedQuery | None, str | None]:
     """Which saved slip the request names: (query, None), or (None, clarification). Every number must be placed;
     a request whose details cannot all be read is asked about, never answered with a different slip."""
     q: dict = {"kind": "mixed slip" if mixed_kind else kind}
@@ -294,12 +338,20 @@ def _saved_query(t: _Text, mixed_kind: bool, kind: str | None = None, gone: str 
     # slip described as gone or as "the other one" cannot be identified. A listing of several slips ("my old saved
     # accumulators") lists them all as before, unless the slips are described as gone.
     identified = any(q.get(k) is not None for k in ("day", "relative_day", "time", "legs", "ref"))
+    # the user said the slip was deleted: a leg count or a date alone may describe the deleted slip itself, so only
+    # the time it was saved, its ID or its booking code can point at a slip that is still saved
+    described = stated and gone and identified and q.get("time") is None and q.get("ref") is None
+    if described:
+        identified = False
     vague = re.search(_UNNAMED_SLIP, t.s)
     word = gone or (vague.group(0) if vague and not listing else None)
     if word and not identified:
         return None, (f"I cannot tell which saved slip you mean by '{word.strip()}', so nothing was shown. A "
                       "particular saved slip can only be found by its date, time, number of legs, ID or booking "
-                      "code; a slip that was deleted or never saved cannot be shown. " + _SAVED_HELP)
+                      "code; a slip that was deleted or never saved cannot be shown. " +
+                      ("A number of legs or a date alone may describe the deleted slip itself, so if the slip is "
+                       "still saved, please add the time it was saved (for example 07:59 UTC), its ID or its booking "
+                       "code. " if described else "") + _SAVED_HELP)
     if (m := re.search(_ORDER_WORD, t.s)) is not None:
         return None, (f"I cannot look up a saved slip by '{m.group(0).strip()}'. " + _SAVED_HELP)
     if (m := re.search(_TIME_OF_DAY, t.s)) is not None:
@@ -328,15 +380,35 @@ def parse(text: str | None) -> ParseResult:
     gone_any = _not_excluded(_GONE_ANY, t.s)
     plural = bool(re.search(r"\b(?:accumulators|accas|slips)\b", t.s))
     new_acca = t.has(_NEW_ACCA_VERB) or (t.has(_SELECTION_COUNT) and not t.has(_SHOW_VERB))
+    # "I deleted my saved 4-leg accumulator": a statement about a deleted slip, whatever its leg count
+    stated = next((m for m in re.finditer(_DELETION_STATEMENT, t.s)
+                   if not re.search(_EXCLUDING, t.s[:m.start()]) and not re.search(_LIKE_BEFORE, t.s[:m.start()])),
+                  None)
+    if stated and not t.has(_NEW_ACCA_VERB):
+        new_acca = False
+        if not gone:
+            gone = re.search(rf"{_ANY_GONE_VERB}|missing", stated.group(0)).group(0)
     walk = bool(t.take(r"\bwalk\s+(?:me\s+)?through\b"))
     if new_acca and not walk:
-        latest = gone = gone_any = None
+        latest = gone = gone_any = stated = None
     if latest and not walk and t.has(_GIVE_VERB) and not t.has(_OWNED):
         latest = None
     # "the latest acca for tonight", "the latest accumulator with odds under 1.40": new predictions, as on main
     if latest and not walk and t.has(_PREDICTION_FILTER):
         latest = None
-    if not t.has(_NEW_ACCA_VERB) and t.has(_DELETE_COMMAND):
+    leg_change = re.search(_LEG_CHANGE, t.s)
+    # "remove NBA from the accumulator" can describe a new accumulator; "the accumulator saved on ..." is a saved one
+    if leg_change and leg_change.group("det") == "the" and latest is None and \
+            not re.search(r"\d|\b(?:saved|latest|last|newest|most)\b", leg_change.group("mods")) and \
+            not t.has(r"\b(?:my|mine|saved|booking\s+code|id)\b"):
+        leg_change = None
+    slip_named = t.has(rf"\b{_SLIP_NOUN}\b") and (t.has(_OWNED) or latest is not None or walk or t.has(_SHOW_VERB))
+    modify = re.search(_MODIFY_COMMAND, t.s)
+    if modify and not re.search(r"\b(?:my|saved|latest|last|newest|most|this|that|these|those)\b|\d",
+                                modify.group("mods")) and not t.has(_OWNED):
+        modify = None
+    if not t.has(_NEW_ACCA_VERB) and (t.has(_DELETE_COMMAND) or modify or leg_change or
+                                      (slip_named and t.has(_DELETE_IT))):
         return ParseResult(None, ("The operator is read-only, so it cannot delete, remove or change saved slips, and "
                                   "nothing was deleted or changed. To see a saved slip instead, name it by its date, "
                                   "time, number of legs, ID or booking code. " + _SAVED_HELP), notes, raw)
@@ -355,7 +427,8 @@ def parse(text: str | None) -> ParseResult:
     acc_kind = "accumulator" if latest and not mixed_kind and re.search(r"\bacc", latest.group(0)) else None
     if walk or saved or latest:
         intent = "walkthrough" if walk or latest else "saved"
-        query, ask = _saved_query(t, mixed_kind, acc_kind, gone, listing=intent == "saved" and plural)
+        query, ask = _saved_query(t, mixed_kind, acc_kind, gone, listing=intent == "saved" and plural,
+                                  stated=stated is not None)
         shown = re.sub(r"^(?:on|in|around|about)\s+", "", removed_when[0].strip()) if removed_when else ""
         shown = re.sub(r"\b(?:utc|gmt)\b", lambda m: m.group(0).upper(),
                        re.sub(rf"\b(?:{_MONTH[1:-1]}|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",

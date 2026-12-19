@@ -8,10 +8,18 @@ handles the same problem for ``nba_edge.cloud.app_sync``.
 This module is new, so it is always read from disk. ``current_modules`` checks that the loaded operator modules are
 the current ones and, only if one is stale, reloads all of them once, in dependency order. Nothing is read from or
 written to storage; only Python modules are reloaded.
+
+A module is stale when its interface version (``API``) is not the expected one, or when its source file on disk is
+no longer the source it was imported from: every operator module records ``SOURCE_DIGEST``, the SHA-256 of its own
+file when it was imported, and a module without one predates this check. The digest catches updates that change
+behaviour but not the interface (the API marker alone missed those). After a reload each module's digest matches
+its file again, so the next run reloads nothing: there is no reload loop. The operator modules never import this
+module, so there is no circular import.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import os
 import sys
@@ -40,6 +48,15 @@ def outdated() -> bool:
     return _mtime(__file__) != SOURCE_MTIME
 
 
+def file_digest(path: str | None) -> str | None:
+    """SHA-256 of a file's bytes, or None when it cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except (OSError, TypeError):
+        return None
+
+
 def _loaded(name: str):
     return sys.modules.get(f"{PACKAGE}.{name}")
 
@@ -50,6 +67,17 @@ def stale_reasons(modules: dict | None = None) -> list[str]:
     will be read from disk)."""
     mods = modules if modules is not None else {n: _loaded(n) for n in RELOAD_ORDER}
     out = []
+    for name in RELOAD_ORDER:
+        m = mods.get(name)
+        path = getattr(m, "__file__", None)
+        if m is None or path is None:
+            continue
+        on_disk = file_digest(path)
+        recorded = getattr(m, "SOURCE_DIGEST", None)
+        if recorded is None:
+            out.append(f"{name} was imported before source checks existed")
+        elif on_disk is not None and recorded != on_disk:
+            out.append(f"{name} changed on disk after it was imported")
     for name in API_MODULES:
         m = mods.get(name)
         if m is not None and getattr(m, "API", None) != EXPECTED_API:
