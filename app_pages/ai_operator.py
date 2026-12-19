@@ -6,13 +6,19 @@ checks the result with the existing combination maths, leg checks and mixed-slip
 prediction, never saves a slip and never places a bet. All logic lives in ``nba_edge.system_operator``.
 """
 
+import importlib
+
 import pandas as pd
 import streamlit as st
 
 from nba_edge import access
 from nba_edge import accumulator as A
-from nba_edge.system_operator import engine as E
-from nba_edge.system_operator import parser as P
+from nba_edge.system_operator import freshness
+
+# after an update Streamlit may still hold the previous operator modules: reload them once if they are stale
+if freshness.outdated():
+    freshness = importlib.reload(freshness)
+E, P = freshness.current_modules()
 
 access.require("internal_pages")
 

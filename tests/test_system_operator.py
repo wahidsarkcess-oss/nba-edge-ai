@@ -8,6 +8,7 @@ in the pool's own order, and that nothing is ever written.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import math
 import re
@@ -832,6 +833,150 @@ def test_page_walkthrough_of_a_specific_saved_slip(_page_env, monkeypatch):
     assert "Team 0 vs Rival 0" not in "\n".join(m.value for m in at.markdown)
 
 
+# ---------------------------------------------------------------- "the latest slip" and unnamed slips
+MIX_NEWEST = {**MIX_QW, "id": "feed00998877", "booking_code": "NEWEST", "created_at": "2026-12-18T09:00:00+00:00"}
+LATEST_WORDING = ("The latest slip", "Latest slip", "Show the latest slip", "My latest slip", "My newest accumulator",
+                  "My most recent mixed slip")
+
+
+@pytest.mark.parametrize("text", LATEST_WORDING)
+def test_latest_slip_wording_is_a_saved_slip_never_a_new_proposal(db, text):
+    assert P.parse(text).constraints.intent == "walkthrough"
+    res = _run(db, text, saved_loaders=_saved([OLD4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "walkthrough" and res.saved_status == "latest", res.clarification
+    assert res.clarification is None and res.proposal is None and res.walkthrough
+
+
+@pytest.mark.parametrize("text, newest, legs", [
+    # the newest overall is the 20-leg accumulator (17 Dec) unless a newer mixed slip exists
+    ("The latest slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10", 20),
+    ("Latest slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10", 20),
+    ("Show the latest slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10", 20),
+    ("My latest slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10", 20),
+    ("My newest accumulator", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10", 20),
+    ("My most recent mixed slip", "mixed slip, saved 2026-12-16 09:00", 2),      # an older mixed slip, not the acca
+])
+def test_latest_slip_selection_by_type(db, text, newest, legs):
+    res = _run(db, text, saved_loaders=_saved([OLD4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.walkthrough_title.startswith(f"Your latest saved {newest}"), res.walkthrough_title
+    assert len(res.walkthrough) == legs
+
+
+def test_latest_accumulator_skips_a_newer_mixed_slip_but_latest_slip_does_not(db):
+    loaders = _saved([OLD4, NEW20], [MIX_BC, MIX_NEWEST])                  # the mixed slip is newest overall
+    for text in ("My newest accumulator", "My last accumulator", "Walk me through my latest accumulator"):
+        res = _run(db, text, saved_loaders=loaders)
+        assert res.walkthrough_title.startswith("Your latest saved accumulator: 20-leg accumulator"), text
+    for text in ("The latest slip", "My latest slip"):
+        res = _run(db, text, saved_loaders=loaders)
+        assert res.walkthrough_title.startswith("Your latest saved mixed slip, saved 2026-12-18 09:00"), text
+    mixed = _run(db, "My most recent mixed slip", saved_loaders=_saved([OLD4, NEW20], [MIX_BC]))
+    assert mixed.walkthrough_title.startswith("Your latest saved mixed slip, saved 2026-12-11 09:00")
+    none = _run(db, "My newest accumulator", saved_loaders=_saved([], [MIX_NEWEST]))
+    assert none.saved_status == "empty" and none.walkthrough_title == "No saved accumulator was found."
+    assert _run(db, "My most recent mixed slip", saved_loaders=_saved([NEW20], [])).walkthrough_title == \
+        "No saved mixed slip was found."
+
+
+@pytest.mark.parametrize("text, kind, count", [
+    ("Show me NBA predictions from the last 3 days", "list", None),
+    ("Show me predictions for the last 7 days", "list", None),
+    ("Show me the latest predictions", "list", None),
+    ("Show me the most recent NBA predictions", "list", None),
+    ("Find the newest system predictions between 1.10 and 1.35", "list", None),
+    ("Give me 5 selections from the last 3 days", "proposal", 5),
+    ("Give me my last 4 football selections", "proposal", 4),
+    ("Give me the latest 6 NBA selections", "proposal", 6),
+])
+def test_latest_words_in_prediction_requests_are_unchanged(text, kind, count):
+    c = P.parse(text).constraints
+    assert c.intent == kind and c.saved_query is None
+    assert c.count == count
+
+
+@pytest.mark.parametrize("text, word", [
+    ("A nonexistent saved accumulator", "nonexistent"),
+    ("Show me a non-existent accumulator", "non-existent"),
+    ("Show me a saved accumulator that does not exist", "does not exist"),
+    ("Walk me through my other accumulator", "other"),
+    ("Walk me through a specific saved slip", "specific"),
+    ("Show me my deleted accumulator", "deleted"),
+])
+def test_unnamed_saved_slip_is_asked_about_never_listed(db, text, word):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "clarification" and f"by '{word}'" in res.clarification, res.clarification
+    assert "date, time, number of legs, ID or booking code" in res.clarification
+    assert res.saved is None and res.walkthrough is None and not res.saved_matches
+
+
+# ---------------------------------------------------------------- stale operator modules after an update
+def _modules(**over):
+    mods = {"constraints": C, "retrieval": R, "proposal": PR, "saved": SV, "parser": P, "engine": E}
+    mods.update(over)
+    return mods
+
+
+def test_current_operator_modules_are_not_stale():
+    from nba_edge.system_operator import freshness as F
+    assert F.stale_reasons() == [] and F.stale_reasons(_modules()) == []
+    assert all(getattr(m, "API", None) == F.EXPECTED_API for n, m in _modules().items() if n in F.API_MODULES)
+    assert F.stale_reasons({}) == []                                        # nothing imported yet is current
+
+
+def test_stale_operator_modules_are_detected():
+    import dataclasses
+    from types import SimpleNamespace
+
+    from nba_edge.system_operator import freshness as F
+
+    @dataclasses.dataclass
+    class OldResult:                                                        # the pre-update Result
+        kind: str
+    old_engine = SimpleNamespace(Result=OldResult)                          # no API marker, no saved_filter
+    reasons = F.stale_reasons(_modules(engine=old_engine))
+    assert "engine.Result has no saved_filter field" in reasons and any("engine is version" in r for r in reasons)
+    old_saved = SimpleNamespace(API=F.EXPECTED_API, load=SV.load)           # no select()
+    assert F.stale_reasons(_modules(saved=old_saved)) == ["saved has no select()"]
+    assert F.stale_reasons(_modules(parser=SimpleNamespace(API=2))) == ["parser is version 2, expected 3"]
+
+
+_RELOAD_CHECK = r"""
+import importlib, sys
+from nba_edge.system_operator import engine, freshness, parser, saved
+calls = []
+real = importlib.reload
+importlib.reload = lambda m: (calls.append(m.__name__.rsplit(".", 1)[1]), real(m))[1]
+e, p = freshness.current_modules()
+assert calls == [] and e is engine and p is parser, calls                       # current: nothing is reloaded
+engine.API = 0
+del saved.select
+e, p = freshness.current_modules()
+assert calls == list(freshness.RELOAD_ORDER), calls                             # stale: all, in dependency order
+assert e is sys.modules["nba_edge.system_operator.engine"] and engine.API == freshness.EXPECTED_API
+assert hasattr(saved, "select") and "saved_filter" in e.Result.__dataclass_fields__ and freshness.stale_reasons() == []
+calls.clear()
+freshness.current_modules()
+assert calls == []                                                              # once only
+print("ok")
+"""
+
+
+def test_stale_operator_modules_are_reloaded_once_in_dependency_order():
+    import subprocess
+    import sys
+    # a fresh interpreter, so reloading never swaps the classes this test session uses
+    out = subprocess.run([sys.executable, "-c", _RELOAD_CHECK], cwd=ROOT, capture_output=True, text=True, check=False,
+                         timeout=120)
+    assert out.returncode == 0 and out.stdout.strip() == "ok", out.stderr
+
+
+def test_freshness_module_notices_its_own_update(monkeypatch):
+    from nba_edge.system_operator import freshness as F
+    assert not F.outdated()
+    monkeypatch.setattr(F, "SOURCE_MTIME", -1.0)
+    assert F.outdated()
+
+
 # ---------------------------------------------------------------- no writes, no invention
 def test_running_the_operator_changes_nothing(db, monkeypatch):
     from nba_edge import mixed_slip_store as S
@@ -848,14 +993,15 @@ def test_running_the_operator_changes_nothing(db, monkeypatch):
                  "odds 1.35", "Show me the strongest 8 system predictions", "Find system predictions between 1.10 "
                  "and 1.35", "Show me my saved accumulator", "Walk through my accumulator"):
         _run(db, text, saved_loaders={"load_accumulators": lambda: [], "load_mixed": lambda: []})
-    slips = [OLD4, EVENING4, NEW20]
-    slips_before = json.dumps(slips, sort_keys=True)
+    slips, mixed = [OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]
+    slips_before = json.dumps([slips, mixed], sort_keys=True)
     for text in ("Walk me through the 4-leg accumulator saved on 12 December 2026 at 07:59 UTC.",
                  "Walk me through the 4-leg accumulator saved on 12 December 2026",
                  "Walk me through my accumulator saved on 3 December",
-                 "Show me my saved accumulators from 12 December"):
-        _run(db, text, saved_loaders=_saved(slips))
-    assert json.dumps(slips, sort_keys=True) == slips_before          # saved records are read, never changed
+                 "Show me my saved accumulators from 12 December", *LATEST_WORDING,
+                 "A nonexistent saved accumulator", "Walk me through my other accumulator"):
+        _run(db, text, saved_loaders=_saved(slips, mixed))
+    assert json.dumps([slips, mixed], sort_keys=True) == slips_before          # saved records are read, never changed
     assert _snapshot(db) == before
     pd.testing.assert_frame_equal(_pool_fn(db)(5), pool_before)
 
@@ -1011,3 +1157,45 @@ def test_page_walkthrough_with_unavailable_storage_is_not_contradictory(_page_en
     assert not any("No saved accumulator or mixed slip was found" in h for h in heads)
     assert any(h.startswith("No walkthrough available") for h in heads)
     assert any("could not be read" in w.value for w in at.warning)
+
+
+def _stale_engine(monkeypatch):
+    """What Streamlit Cloud held after the PR #26 update: the old Result (no saved_filter) and no saved.select."""
+    import dataclasses
+    fields = [(f.name, f.type, dataclasses.field(default=f.default, default_factory=f.default_factory))
+              for f in dataclasses.fields(E.Result) if f.name not in ("saved_filter", "saved_status", "saved_matches")]
+    monkeypatch.setattr(E, "Result", dataclasses.make_dataclass("Result", fields))
+    monkeypatch.setattr(E, "API", 2)
+    monkeypatch.delattr(SV, "select")
+
+
+@pytest.mark.parametrize("text", ["A nonexistent saved accumulator", "The latest slip"])
+def test_page_renders_after_an_update_left_stale_modules(_page_env, monkeypatch, text):
+    from nba_edge import accumulator as acc
+    from nba_edge import mixed_slip_store as store
+    from nba_edge.system_operator import freshness as F
+    monkeypatch.setattr(acc, "load_slips", lambda *a, **k: [OLD4, NEW20])
+    monkeypatch.setattr(store, "load", lambda *a, **k: [MIX_BC])
+    real_reload = importlib.reload
+    reloaded = []
+    monkeypatch.setattr(F.importlib, "reload", lambda m: (reloaded.append(m.__name__), real_reload(m))[1])
+    _stale_engine(monkeypatch)
+    assert F.stale_reasons()
+    at = _page_run(text)                                                   # raises on any AttributeError
+    assert reloaded and F.stale_reasons() == []
+    body = _page_text(at) + "\n".join(h.value for h in at.subheader)
+    if text.startswith("A nonexistent"):
+        assert "cannot tell which saved slip you mean by 'nonexistent'" in body
+        assert "Team 0 vs Rival 0" not in body and not at.dataframe        # nothing listed
+    else:
+        assert "Your latest saved accumulator: 20-leg accumulator" in body and "How many" not in body
+
+
+def test_page_does_not_reload_current_modules(_page_env, monkeypatch):
+    from nba_edge.system_operator import freshness as F
+
+    def boom(m):
+        raise AssertionError(f"{m.__name__} was reloaded although it is current")
+    monkeypatch.setattr(F.importlib, "reload", boom)
+    at = _page_run("Show me NBA predictions")
+    assert at.dataframe

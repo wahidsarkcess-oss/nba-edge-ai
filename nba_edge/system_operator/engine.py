@@ -12,6 +12,8 @@ from nba_edge.system_operator import parser as P
 from nba_edge.system_operator import proposal as PR
 from nba_edge.system_operator import saved as SV
 
+API = 3   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+
 READ_ONLY = ("Read-only: the operator retrieves and filters predictions the NBA Edge engines already made. It does not "
              "create predictions, save slips, change records or place bets.")
 STATUS_TEXT = {"verified": "Verified", "verified_with_disclosures": "Verified, with disclosures",
@@ -90,7 +92,7 @@ def _filter_listing(res: Result, sel: SV.Selection) -> None:
 def _walkthrough(res: Result, sel: SV.Selection) -> None:
     res.walkthrough = []
     if sel.status in ("latest", "empty") and (not res.saved_filter or sel.latest_of_kind):
-        what = "mixed slip" if sel.latest_of_kind else "accumulator or mixed slip"
+        what = (sel.kind or "accumulator or mixed slip") if sel.latest_of_kind else "accumulator or mixed slip"
         if sel.item is None and sel.unread:
             res.walkthrough_title = (f"No walkthrough available: saved {' and '.join(sel.unread)} could not be read, "
                                      "so it is not known whether a saved slip exists.")

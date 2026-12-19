@@ -13,6 +13,8 @@ import math
 import re
 from dataclasses import asdict, dataclass, field, fields, replace
 
+API = 3   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+
 # the Accumulator Lab's settings (app_pages/accumulator.py): days slider 1-5 (default 5), minimum leg probability
 # slider 0.50-0.99 (default 0.70), at most 20 legs
 DEFAULT_DAYS = 5
