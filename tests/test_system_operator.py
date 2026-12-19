@@ -530,6 +530,185 @@ def test_an_open_prediction_search_still_lists_every_market(db):
     assert set(p.selected.loc[p.selected["match_key"] == "eredivisie:9101", "side"]) >= {"dc1x", "dc12", "home"}
 
 
+# ---------------------------------------------------------------- football markets and their lines
+def _screener(rows):
+    """Goals-screener pool rows (estimates with no stored prediction record), as accumulator.pool builds them."""
+    return pd.DataFrame([{"key": f"{mk}:{side}", "match_key": mk, "sport": "Soccer", "competition": "Premier League",
+                          "match": m, "t": pd.Timestamp(t), "market": label, "side": side, "prob": pr,
+                          "price": float("nan"), "source": "goals screener"}
+                         for mk, m, t, side, label, pr in rows])
+
+
+SCREENER = _screener([
+    ("epl:501", "Arsenal vs Fulham", "2026-12-18T15:00Z", "o05", "Over 0.5", 0.95),
+    ("epl:501", "Arsenal vs Fulham", "2026-12-18T15:00Z", "o15", "Over 1.5", 0.86),
+    ("epl:504", "Everton vs Burnley", "2026-12-18T19:45Z", "o15", "Over 1.5", 0.81),
+    ("epl:503", "Chelsea vs Ipswich", "2026-12-20T15:00Z", "u35", "Under 3.5", 0.78),
+    ("epl:502", "Leeds vs Wolves", "2026-12-18T17:30Z", "btts", "Both Teams to Score", 0.72),
+])
+
+
+@pytest.mark.parametrize("text, market, count", [
+    ("Show me 10 football selections over 0.5", "goals_o05", 10),
+    ("Give me 5 over 1.5 goals selections", "goals_o15", 5),
+    ("Show me 8 football selections over 1.5", "goals_o15", 8),
+    ("Give me 6 football legs under 3.5", "goals_u35", 6),
+    ("Give me 4 legs under 3.5 goals", "goals_u35", 4),
+    ("Show me 4 first half over 0.5 selections", "goals_h1o05", 4),
+    ("Give me 4 BTTS selections", "btts", 4),
+    ("Give me 3 both teams to score selections", "btts", 3),
+    ("Give me 5 double chance 1X selections", "dc_1x", 5),
+    ("Give me 3 football selections double chance 12", "dc_12", 3),
+    ("Give me 3 X2 selections", "dc_x2", 3),
+    ("Show me 5 1X2 football selections", "result", 5),
+])
+def test_market_lines_and_terms_are_read_as_markets(text, market, count):
+    c = P.parse(text).constraints
+    assert c.markets == (market,) and c.count == count
+    assert c.min_odds is None and c.max_odds is None and c.min_combined_odds is None and c.max_combined_odds is None
+    assert c.min_prob == 0.7                                           # the default, untouched by the line
+
+
+def test_goals_lines_come_from_the_screeners_own_markets():
+    from nba_edge.leagues import goals as G
+    labels = {**G.MARKETS, **G.EXTRA}
+    for (half, kind, line), side in C.GOAL_LINES.items():
+        assert labels[side].lower() == f"{'first-half ' if half == 'first_half' else ''}{kind} {line:g}"
+    assert C.GOAL_LINES[("match", "under", 3.5)] == "u35" and ("match", "under", 2.5) not in C.GOAL_LINES
+
+
+@pytest.mark.parametrize("text, said", [("Give me 5 under 2.5 selections", "Under 2.5"),
+                                        ("Give me 3 legs over 3.5 goals", "Over 3.5"),
+                                        ("Give me 3 legs over 2 goals", "Over 2")])
+def test_a_goals_line_the_predictions_do_not_have_is_named_not_replaced(db, text, said):
+    r = P.parse(text)
+    assert r.clarification.startswith(f"{said} goals is not a line in the stored predictions")
+    assert "Under 3.5" in r.clarification and "no other line was used instead" in r.clarification
+    res = _run(db, text)
+    assert res.kind == "clarification" and res.proposal is None
+
+
+@pytest.mark.parametrize("text, max_odds, markets", [
+    ("Give me 4 legs under 3.5 goals with maximum odds 1.40", 1.40, ("goals_u35",)),
+    ("Give me 3 football selections with odds under 1.5", 1.5, ()),
+    ("Give me 3 football selections maximum individual odds 1.35 tomorrow", 1.35, ()),
+])
+def test_market_lines_are_never_odds_limits(text, max_odds, markets):
+    c = P.parse(text).constraints
+    assert c.max_odds == pytest.approx(max_odds) and c.markets == markets and c.min_odds is None
+
+
+def test_a_bare_line_that_is_not_a_goals_line_is_asked_about_never_taken_as_odds():
+    r = P.parse("Give me 5 selections under 1.5")
+    assert "Under 1.5 goals is not a line" in r.clarification and "If you meant odds" in r.clarification
+    assert r.constraints is None or r.constraints.max_odds is None
+
+
+@pytest.mark.parametrize("text, count", [("Give me 5 over 2.5 goals selections", 5), ("Give me 3 legs over 1.5", 3),
+                                         ("Give me 6 under 3.5 legs", 6)])
+def test_market_lines_are_never_leg_counts(text, count):
+    c = P.parse(text).constraints
+    assert c.count == count and len(c.markets) == 1
+
+
+@pytest.mark.parametrize("text, prob, markets", [
+    ("Give me 6 selections over 1.5 goals at least 80% probability", 0.80, ("goals_o15",)),
+    ("Give me 5 legs over 75%", 0.75, ()),
+    ("Give me 5 legs probability over 0.75", 0.75, ()),
+])
+def test_probability_thresholds_stay_apart_from_market_lines(text, prob, markets):
+    c = P.parse(text).constraints
+    assert c.min_prob == pytest.approx(prob) and c.markets == markets
+
+
+@pytest.mark.parametrize("text, sides", [("Give me 3 double chance 1X selections", {"dc1x"}),
+                                         ("Give me 3 football selections double chance 12", {"dc12"}),
+                                         ("Show me 5 1X2 football selections", {"home", "draw", "away"})])
+def test_a_requested_market_returns_exactly_that_market(db, text, sides):
+    p = _run(db, text).proposal
+    assert len(p.selected) and set(p.selected["side"]) <= sides
+    assert p.selected["market"].str.len().gt(0).all()                  # the market is shown on every selection
+    other = p.excluded[~p.excluded["key"].str.split(":").str[-1].isin(sides)]
+    assert set(other["reason_code"]) <= {"market_not_requested", "sport_not_requested", "below_min_prob",
+                                         "outside_dates", "unsupported_sport", "kicked_off"}
+
+
+def test_a_screener_only_market_is_never_filled_with_another_market(db):
+    p = _run(db, "Show me 10 football selections over 1.5", pool_fn=_pool_fn(db, SCREENER)).proposal
+    assert p.selected.empty                                            # nothing substituted for Over 1.5
+    codes = dict(zip(p.excluded["key"], p.excluded["reason_code"], strict=True))
+    assert codes["epl:501:o15"] == codes["epl:504:o15"] == "no_record_screener"
+    assert codes["epl:501:dc1x"] == "market_not_requested"
+    assert codes["epl:501:o05"] in ("no_record_screener", "market_not_requested")   # never selected either way
+    assert any("only as goals-screener estimates" in u for u in p.unmet)
+
+
+@pytest.mark.parametrize("text, name", [
+    ("Give me 4 draw no bet selections", "Draw No Bet"), ("Show me 5 corners picks", "Corners"),
+    ("Give me 3 cards selections", "Cards"), ("Give me 4 BTTS no selections", "Both Teams To Score: No"),
+    ("Give me 3 half time full time selections", "Half-time/Full-time"),
+    ("Give me 3 half-time result selections", "Half-time result"),
+    ("Give me 3 home team over 1.5 selections", "Team goals"),
+])
+def test_unsupported_markets_are_never_fabricated(db, text, name):
+    r = P.parse(text)
+    assert r.clarification.startswith(f"{name} is not a market in the stored predictions")
+    res = _run(db, text)
+    assert res.kind == "clarification" and res.proposal is None
+
+
+@pytest.mark.parametrize("text", ["Show me booking code QWERTY", "Show me booking code ZZZZ9999",
+                                  "Walk me through my saved slip with booking code BC12345"])
+def test_a_booking_code_is_not_the_cards_market(text):
+    assert "Cards is not a market" not in (P.parse(text).clarification or "")
+
+
+@pytest.mark.parametrize("text", ["Remove the over 1.5 goals games and give me 5 legs", "Give me 5 legs without BTTS",
+                                  "Give me 3 legs except 1X2"])
+def test_leaving_out_a_market_is_asked_about_not_turned_into_that_market(text):
+    r = P.parse(text)
+    assert r.clarification.startswith("Leaving out a market")
+    assert r.constraints is None or r.constraints.markets == ()
+
+
+@pytest.mark.parametrize("text", ["Show me 6 football selections double chance",
+                                  "Show me 8 football selections 1X2 and double chance",
+                                  "Give me 6 football selections 1X2 and double chance"])
+def test_several_markets_of_one_match_never_give_that_match_twice(db, text):
+    _seed_fixtures(db, FIXTURES)
+    p = _run(db, text).proposal
+    assert len(p.selected) and _no_fixture_twice(p.selected)
+    assert (p.excluded["reason_code"] == "same_match").any()
+
+
+@pytest.mark.parametrize("text", ["Show me 3 NBA predictions today", "Give me 2 NBA selections today",
+                                  "Show me 6 NBA and football selections", "Give me 4 NBA and football selections",
+                                  "Give me 3 football selections maximum odds 1.35 today"])
+def test_requests_without_market_words_are_unchanged(db, monkeypatch, text):
+    before = _run(db, text).proposal
+    monkeypatch.setattr(P, "_football_markets", lambda t, asks: [])   # no market reading at all
+    after = _run(db, text).proposal
+    assert before.constraints == after.constraints
+    assert list(before.selected["key"]) == list(after.selected["key"])
+
+
+def test_odds_and_accumulator_constraints_still_work_beside_a_market():
+    c = P.parse("Give me 6 legs minimum combined odds 10 over 1.5 goals for the next 3 days").constraints
+    assert (c.count, c.min_combined_odds, c.days, c.markets) == (6, 10.0, 3, ("goals_o15",))
+    c = P.parse("Give me 4 football legs under 3.5 goals maximum individual odds 1.40 tomorrow").constraints
+    assert (c.count, c.max_odds, c.scope, c.sports, c.markets) == (4, 1.40, "tomorrow", ("Soccer",), ("goals_u35",))
+
+
+@pytest.mark.parametrize("text", ["Delete my over 1.5 accumulator", "Delete my BTTS accumulator",
+                                  "Cancel my double chance slip", "Delete my under 3.5 goals acca",
+                                  "Change my latest slip to over 2.5 goals",
+                                  "Show me my latest accumulator and swap leg 2 for BTTS"])
+def test_read_only_protection_holds_with_market_words(db, text):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "clarification" and res.clarification.startswith("The operator is read-only")
+    assert res.saved is None and res.walkthrough is None and res.proposal is None
+
+
 def _postpone(db, game_id):
     with sqlite3.connect(db) as con:
         con.execute("UPDATE league_games SET status='postponed' WHERE game_id=?", (game_id,))

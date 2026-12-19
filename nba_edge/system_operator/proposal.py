@@ -223,6 +223,11 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         unmet.append(f"You asked for {c.count} selections; only {len(take)} qualif"
                      f"{'ies' if len(take) == 1 else 'y'} under your filters. No selections were added to make up "
                      "the difference.")
+    screener_only = [C.MARKET_LABEL[m] for m in c.markets if set(C.MARKETS[m]) <= C.SCREENER_ONLY_SIDES]
+    if screener_only:
+        unmet.append(f"{', '.join(screener_only).capitalize()} exist{'s' if len(screener_only) == 1 else ''} only as "
+                     "goals-screener estimates, which have no stored prediction record, so none can be returned. No "
+                     "other market was used instead.")
     unmet += combined.pop("_unmet")
     checks, leg_checks = _checks(selected, pool, c, w, now_ts, db_path, combined, disclosures)
     n_screener = sum(1 for e in excluded if e["reason_code"] == "no_record_screener")

@@ -33,8 +33,32 @@ SPORT_LABEL = {"NBA": "NBA", "Soccer": "Football"}
 INTENTS = ("proposal", "list", "saved", "walkthrough")
 SCOPES = ("window", "today", "tomorrow")
 # market filters by the pool's ``side`` codes
-MARKETS = {"win": ("home", "away"), "draw": ("draw",), "double_chance": ("dc1x", "dc12", "dcx2")}
-MARKET_LABEL = {"win": "match winner", "draw": "draw", "double_chance": "double chance"}
+MARKETS = {"win": ("home", "away"), "draw": ("draw",), "double_chance": ("dc1x", "dc12", "dcx2"),
+           "result": ("home", "draw", "away"), "dc_1x": ("dc1x",), "dc_12": ("dc12",), "dc_x2": ("dcx2",)}
+MARKET_LABEL = {"win": "match winner", "draw": "draw", "double_chance": "double chance",
+                "result": "match result (1X2)", "dc_1x": "double chance 1X", "dc_12": "double chance 12",
+                "dc_x2": "double chance X2"}
+
+
+def _goal_markets() -> dict:
+    """Football goals markets exactly as the goals screener defines them (``leagues.goals.MARKETS`` / ``EXTRA``):
+    {(half, 'over' or 'under', line): side}, half 'match' or 'first_half'. Only these lines exist in the pool."""
+    from nba_edge.leagues import goals as G
+    out = {}
+    for side, label in {**G.MARKETS, **G.EXTRA}.items():
+        m = re.fullmatch(r"(first-half\s+)?(over|under)\s+(\d+(?:\.\d+)?)", label.strip().lower())
+        if m:
+            out[("first_half" if m.group(1) else "match", m.group(2), float(m.group(3)))] = side
+    return out
+
+
+GOAL_LINES = _goal_markets()
+for (_half, _kind, _line), _side in GOAL_LINES.items():
+    MARKETS[f"goals_{_side}"] = (_side,)
+    MARKET_LABEL[f"goals_{_side}"] = f"{'first-half ' if _half == 'first_half' else ''}{_kind} {_line:g} goals"
+MARKETS["btts"], MARKET_LABEL["btts"] = ("btts",), "both teams to score (yes)"
+# markets whose pool rows come only from the goals screener: estimates with no stored prediction record
+SCREENER_ONLY_SIDES = frozenset({*GOAL_LINES.values(), "btts"})
 
 
 SAVED_KINDS = ("accumulator", "mixed slip")

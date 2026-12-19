@@ -191,6 +191,8 @@ _SLIP_MODS = (rf"(?:(?:my|the|this|that|these|those|all|every|both|a|an|of|saved
               rf"old|older|mixed|sportybet|\d+\s*-?\s*(?:legs?|folds?)|\d{{1,2}}:\d{{2}}(?:\s*(?:am|pm))?|utc|gmt|"
               rf"\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}(?:\s+\d{{4}})?|{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?"
               rf"(?:\s+\d{{4}})?|\d{{4}}-\d{{1,2}}-\d{{1,2}}|yesterday'?s?|today'?s?|two|three|four|other|another|"
+              # a market named as the slip's detail: "my over 1.5 accumulator", "my BTTS acca", "my 1X2 slip"
+              rf"(?:over|under)\s+\d+(?:\.\d+)?(?:\s+goals?)?|btts|1x2|1x|x2|double\s+chance|"
               rf"bet|current|existing)\s+)*")
 _DELETE_VERB = (r"(?:delete|remove|erase|wipe(?:\s+out)?|trash|bin|scrap|purge|destroy|discard|clear(?:\s+out)?|"
                 r"throw\s+(?:away|out)|get\s+rid\s+of)")
@@ -304,6 +306,86 @@ def _take_removal_times(t: _Text) -> list[str]:
 def _not_excluded(pattern: str, s: str):
     """The first match of ``pattern`` that does not follow an excluding word ("except the deleted ones")."""
     return next((m for m in re.finditer(pattern, s) if not re.search(_EXCLUDING, s[:m.start()])), None)
+
+
+# football markets that no stored prediction (and no pool row) has: named, never mapped to another market
+_UNSUPPORTED_MARKETS = (
+    (r"\bdraw\s+no\s+bet\b|\bdnb\b", "Draw No Bet"),
+    ((r"\bboth\s+teams\s+(?:not\s+to|to\s+not|won'?t|will\s+not)\s+score\b|\bboth\s+teams\s+to\s+score\s*[-:]?\s*no\b"
+      r"|\bbtts\s*[-:]?\s*no\b|\bno\s+btts\b"), "Both Teams To Score: No"),
+    (r"\b(?:half[-\s]?time\s*/?\s*full[-\s]?time|ht\s*/\s*ft|htft)\b", "Half-time/Full-time"),
+    (r"\b(?:half[-\s]?time|ht|first[-\s]half|1st[-\s]half)\s+(?:result|winner|1x2)\b", "Half-time result"),
+    (r"\bcorners?\b", "Corners"),
+    # "booking code" / "booking id" name a saved slip, not the cards market
+    (r"\bcards?\b|\bbookings?\b(?!\s+(?:codes?|ids?|numbers?|refs?|references?)\b)", "Cards"),
+    (r"\b(?:home|away)\s+team\s+(?:goals|totals?|over|under)\b|\bteam\s+(?:goals|totals?)\b", "Team goals"),
+)
+_PROB_BEFORE = r"(?:probability|chance|confidence|likelihood)\s+(?:of\s+)?$"
+# a market to leave out ("remove the over 1.5 goals games", "without BTTS"): not supported, so it is asked about
+_NOT_WANTED = (r"\b(?:excluding|exclude|except|without|no|not|skip(?:ping)?|remove|drop|avoid|ignor(?:e|ing)|minus|"
+               r"leave\s+out|leaving\s+out)\s+(?:the\s+|any\s+|all\s+)?$")
+
+
+def _goal_lines_text() -> str:
+    return ", ".join(f"{'first-half ' if h == 'first_half' else ''}{k.title()} {x:g}"
+                     for h, k, x in sorted(C.GOAL_LINES, key=lambda g: (g[0] != "match", g[1] != "over", g[2])))
+
+
+def _football_markets(t: _Text, asks: list) -> list:
+    """The football markets a request names, as ``C.MARKETS`` keys. Lines are read as market lines only; a market or
+    line that no stored prediction has is asked about (named, never swapped for another market)."""
+    out = []
+    supported = ("match result (1X2), double chance (1X, 12, X2), both teams to score (yes) and the goals lines "
+                 + _goal_lines_text())
+
+    def add(key: str, m) -> None:
+        if re.search(_NOT_WANTED, t.s[:m.start()]):
+            asks.append(f"Leaving out a market ({C.MARKET_LABEL[key]}) is not supported. Please name the market you "
+                        "want instead, for example 'over 1.5 goals' or 'double chance 1X'.")
+        else:
+            out.append(key)
+    for pattern, name in _UNSUPPORTED_MARKETS:
+        if t.take(pattern):
+            asks.append(f"{name} is not a market in the stored predictions, so no selections can be given for it and "
+                        f"no other market was used instead. Available football markets: {supported}.")
+    for m in t.take(r"\b(?:a\s+)?goals?\s+before\s+half[-\s]?time\b"):
+        add("goals_" + C.GOAL_LINES[("first_half", "over", 0.5)], m)
+    line = r"(?P<x>\d+(?:\.\d+)?)"
+    goal_line = (rf"\b(?P<h>(?:first|1st)[-\s]half\s+|fh\s+)?(?P<k>over|under)\s*{line}(?P<g>\s*goals?\b)?(?!\s*%)"
+                 rf"(?!\s*(?:odds|individual|combined|probability|chance|confidence)\b)"
+                 rf"|\b(?P<k2>[ou]){line.replace('x>', 'x2>')}\b")
+    while (m := next((m for m in re.finditer(goal_line, t.s) if not re.search(_PROB_BEFORE, t.s[:m.start()])),
+                     None)) is not None:
+        kind = {"o": "over", "u": "under"}.get(m.group("k2"), m.group("k2")) or m.group("k")
+        x = m.group("x") or m.group("x2")
+        half = "first_half" if m.group("h") else "match"
+        # only a half-goal line ("over 1.5") or a line written with "goals" is a goals market; "over 2" stays unread
+        if not (m.group("g") or m.group("h") or m.group("k2") or re.fullmatch(r"\d+\.5", x)):
+            break
+        prefix = t.s[:m.start()]
+        t.s = prefix + " " * (m.end() - m.start()) + t.s[m.end():]
+        side = C.GOAL_LINES.get((half, kind, float(x)))
+        said = f"{'first-half ' if half == 'first_half' else ''}{kind.title()} {float(x):g}"
+        if side is None and float(x) > 9.5:      # not a goals line: e.g. an NBA points total, not in the pool
+            asks.append(f"{said} is not a market line in the operator's predictions (NBA totals are not in the "
+                        f"Accumulator Lab pool), so nothing was used instead. Football goals lines: "
+                        f"{_goal_lines_text()}.")
+        elif side is None:
+            asks.append(f"{said} goals is not a line in the stored predictions, so no selections can be given for it "
+                        f"and no other line was used instead. Available goals lines: {_goal_lines_text()}."
+                        + ("" if m.group("g") else f" If you meant odds, say for example 'maximum odds {x}'."))
+        else:
+            add(f"goals_{side}", m)
+    for m in t.take(r"\b(?:btts|both\s+teams\s+(?:to\s+)?score)(?:\s*[-:]?\s*yes)?\b")[:1]:
+        add("btts", m)
+    for code, key in (("1x", "dc_1x"), ("x2", "dc_x2"), ("12", "dc_12")):
+        # "12" alone is a number of selections: it is a market only next to "double chance" or "dc"
+        alone = rf"|\b{code}\b" if code != "12" else ""
+        for m in t.take(rf"\b(?:double\s+chances?|dc)\s*[-:]?\s*{code}\b|\b{code}\s+double\s+chances?\b{alone}")[:1]:
+            add(key, m)
+    for m in t.take(r"\b1x2\b|\b(?:full[-\s]?time|match|ft)\s+results?\b")[:1]:
+        add("result", m)
+    return out
 
 
 _SAVED_HELP = ("Name the saved slip by its date (for example 12 December 2026), time (07:59 UTC), number of legs "
@@ -579,6 +661,10 @@ def parse(text: str | None) -> ParseResult:
         x = m.group(1) or m.group(2)
         asks.append(f"Should odds of {x} be a minimum or a maximum, and per selection or combined?")
 
+    # ---- football markets and their lines ("over 1.5", "under 3.5 goals", "BTTS", "1X"), read before probability
+    # and counts so a line is never taken for odds, a probability or a number of legs
+    market_picks = _football_markets(t, asks)
+
     # ---- probability
     prob = r"(?:probability|chance|confidence|likelihood)"
     found = [(m.group("q"), m.group(2)) for pat in (
@@ -616,7 +702,7 @@ def parse(text: str | None) -> ParseResult:
         asks.append(f"Please say today, tomorrow or the next N days (up to {C.MAX_DAYS}).")
 
     # ---- markets
-    markets = []
+    markets = list(market_picks)
     if t.take(r"\b(?:match winners?|winners?|to win|moneylines?|home wins?|away wins?)\b"):
         markets.append("win")
     if t.take(r"\bdouble chances?\b"):
@@ -624,7 +710,7 @@ def parse(text: str | None) -> ParseResult:
     if t.take(r"\bdraws?\b"):
         markets.append("draw")
     if markets:
-        v["markets"] = tuple(markets)
+        v["markets"] = tuple(dict.fromkeys(markets))
 
     # ---- intent
     accumulator_words = t.take(r"\b(?:accumulators?|accas?|slips?|parlays?|multiples?|combine|combined|build|mixed|"
