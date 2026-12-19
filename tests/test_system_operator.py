@@ -8,6 +8,7 @@ in the pool's own order, and that nothing is ever written.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import math
 import re
@@ -832,6 +833,841 @@ def test_page_walkthrough_of_a_specific_saved_slip(_page_env, monkeypatch):
     assert "Team 0 vs Rival 0" not in "\n".join(m.value for m in at.markdown)
 
 
+# ---------------------------------------------------------------- "the latest slip" and unnamed slips
+MIX_NEWEST = {**MIX_QW, "id": "feed00998877", "booking_code": "NEWEST", "created_at": "2026-12-18T09:00:00+00:00"}
+LATEST_WORDING = ("The latest slip", "Latest slip", "Show the latest slip", "My latest slip", "My newest accumulator",
+                  "My most recent mixed slip")
+
+
+@pytest.mark.parametrize("text", LATEST_WORDING)
+def test_latest_slip_wording_is_a_saved_slip_never_a_new_proposal(db, text):
+    assert P.parse(text).constraints.intent == "walkthrough"
+    res = _run(db, text, saved_loaders=_saved([OLD4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "walkthrough" and res.saved_status == "latest", res.clarification
+    assert res.clarification is None and res.proposal is None and res.walkthrough
+
+
+@pytest.mark.parametrize("text, newest, legs", [
+    # the newest overall is the 20-leg accumulator (17 Dec) unless a newer mixed slip exists
+    ("The latest slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10", 20),
+    ("Latest slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10", 20),
+    ("Show the latest slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10", 20),
+    ("My latest slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10", 20),
+    ("My newest accumulator", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10", 20),
+    ("My most recent mixed slip", "mixed slip, saved 2026-12-16 09:00", 2),      # an older mixed slip, not the acca
+])
+def test_latest_slip_selection_by_type(db, text, newest, legs):
+    res = _run(db, text, saved_loaders=_saved([OLD4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.walkthrough_title.startswith(f"Your latest saved {newest}"), res.walkthrough_title
+    assert len(res.walkthrough) == legs
+
+
+def test_latest_accumulator_skips_a_newer_mixed_slip_but_latest_slip_does_not(db):
+    loaders = _saved([OLD4, NEW20], [MIX_BC, MIX_NEWEST])                  # the mixed slip is newest overall
+    for text in ("My newest accumulator", "My last accumulator", "Walk me through my latest accumulator"):
+        res = _run(db, text, saved_loaders=loaders)
+        assert res.walkthrough_title.startswith("Your latest saved accumulator: 20-leg accumulator"), text
+    for text in ("The latest slip", "My latest slip"):
+        res = _run(db, text, saved_loaders=loaders)
+        assert res.walkthrough_title.startswith("Your latest saved mixed slip, saved 2026-12-18 09:00"), text
+    mixed = _run(db, "My most recent mixed slip", saved_loaders=_saved([OLD4, NEW20], [MIX_BC]))
+    assert mixed.walkthrough_title.startswith("Your latest saved mixed slip, saved 2026-12-11 09:00")
+    none = _run(db, "My newest accumulator", saved_loaders=_saved([], [MIX_NEWEST]))
+    assert none.saved_status == "empty" and none.walkthrough_title == "No saved accumulator was found."
+    assert _run(db, "My most recent mixed slip", saved_loaders=_saved([NEW20], [])).walkthrough_title == \
+        "No saved mixed slip was found."
+
+
+@pytest.mark.parametrize("text, kind, count", [
+    ("Show me NBA predictions from the last 3 days", "list", None),
+    ("Show me predictions for the last 7 days", "list", None),
+    ("Show me the latest predictions", "list", None),
+    ("Show me the most recent NBA predictions", "list", None),
+    ("Find the newest system predictions between 1.10 and 1.35", "list", None),
+    ("Give me 5 selections from the last 3 days", "proposal", 5),
+    ("Give me my last 4 football selections", "proposal", 4),
+    ("Give me the latest 6 NBA selections", "proposal", 6),
+])
+def test_latest_words_in_prediction_requests_are_unchanged(text, kind, count):
+    c = P.parse(text).constraints
+    assert c.intent == kind and c.saved_query is None
+    assert c.count == count
+
+
+@pytest.mark.parametrize("text, word", [
+    ("A nonexistent saved accumulator", "nonexistent"),
+    ("Show me a non-existent accumulator", "non-existent"),
+    ("Show me a saved accumulator that does not exist", "does not exist"),
+    ("Walk me through my other accumulator", "other"),
+    ("Show me my deleted accumulator", "deleted"),
+    ("A nonexistent accumulator", "nonexistent"),
+    ("Show me a non-existent slip", "non-existent"),
+    ("Show me my missing accumulator", "missing"),
+    ("Find my missing slip", "missing"),
+    ("Show me my deleted slips", "deleted"),
+    ("Show me my removed mixed slip", "removed"),
+    ("Show me a saved accumulator that doesn't exist", "doesn't exist"),
+    ("Show me the slip that does not exist", "does not exist"),
+    ("Show me the accumulator I deleted", "deleted"),
+    ("Show me an accumulator that never existed", "never existed"),
+    ("Walk me through an accumulator that was never saved", "never saved"),
+    ("Show me a slip that isn't saved", "isn't saved"),
+    ("Show me a fake saved accumulator", "fake"),
+    ("Show me an imaginary accumulator", "imaginary"),
+    ("Walk me through a specific saved slip", "specific"),
+])
+def test_unnamed_saved_slip_is_asked_about_never_listed(db, text, word):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "clarification" and f"by '{word}'" in res.clarification, res.clarification
+    assert "date, time, number of legs, ID or booking code" in res.clarification
+    assert res.saved is None and res.walkthrough is None and not res.saved_matches
+    assert res.proposal is None and "How many" not in res.clarification       # never a new accumulator
+
+
+@pytest.mark.parametrize("text", [
+    "Remove the missing-odds games and build a 4-leg accumulator",
+    "Give me 4 selections, exclude removed fixtures, as an accumulator",
+    "Give me 6 NBA selections with no missing prices for a slip",
+    "Build a 5-leg accumulator and skip games with missing odds",
+    "Build an accumulator from games not deleted from the schedule",
+    "Build me a 3-leg accumulator, missing nothing",
+    "Give me 5 selections for my latest accumulator",
+    "Build another accumulator",
+    "Give me a different accumulator",
+    "Give me the last 5 NBA predictions as an accumulator",
+    "Build a slip with the latest predictions",
+])
+def test_gone_and_latest_words_about_fixtures_or_prices_stay_proposals(text):
+    r = P.parse(text)
+    assert r.constraints is not None and r.constraints.intent == "proposal", r.clarification
+    assert r.constraints.saved_query is None and "saved slip" not in (r.clarification or "")
+
+
+@pytest.mark.parametrize("text, count", [
+    # merge blocker 1: a latest-slip phrase inside a request for a new accumulator (parsed as on main)
+    ("Give me a 4-leg accumulator like my last slip", 4),
+    ("Build 4 legs for my latest accumulator", 4),
+    ("Give me 5 NBA selections, unlike my last accumulator", 5),
+    ("Build an accumulator; my last accumulator lost", None),
+    ("Build my last slip again with new games", None),
+    ("Build me the latest accumulator for tonight", None),
+    ("Build a last accumulator before the weekend", None),
+    ("Make the newest accumulator from today's games", None),
+    ("Give me 4 selections like my latest slip", 4),
+    # merge blocker 2: a gone word that says what to leave out
+    ("Build an accumulator excluding deleted slips", None),
+    ("Give me 4 selections without removed accumulators", 4),
+])
+def test_new_accumulator_requests_mentioning_saved_slips_stay_proposals(text, count):
+    r = P.parse(text)
+    assert r.constraints is not None and r.constraints.intent == "proposal", r.clarification
+    assert r.constraints.saved_query is None and r.constraints.count == count
+    assert "saved slip" not in (r.clarification or "") and not any("described the slip" in n for n in r.notes)
+
+
+@pytest.mark.parametrize("text", ["Give me the latest accumulator", "Show me the latest acca tips",
+                                  "Give me today's latest slip of NBA picks"])
+def test_ambiguous_latest_wording_asks_for_predictions_as_on_main(text):
+    r = P.parse(text)
+    assert r.constraints is not None and r.constraints.intent == "proposal" and r.constraints.saved_query is None
+    assert "How many selections" in r.clarification                     # main's answer: a new accumulator
+
+
+def test_give_me_my_latest_slip_is_the_users_own_saved_slip(db):
+    res = _run(db, "Give me my latest slip", saved_loaders=_saved([OLD4, NEW20]))
+    assert res.kind == "walkthrough" and res.saved_status == "latest" and "2026-12-17 21:10" in res.walkthrough_title
+
+
+@pytest.mark.parametrize("text, word, removed", [
+    ("Show me an accumulator that was deleted", "deleted", None),
+    ("A non existent accumulator", "non existent", None),
+    ("The accumulator that went missing", "missing", None),
+    ("My slip got removed", "removed", None),
+    ("The slip I removed yesterday", "removed", "yesterday"),
+    ("The slip I deleted last night", "deleted", "last night"),
+    ("My accumulator was deleted on 12 December 2026", "deleted", "12 December 2026"),
+    ("Walk me through the accumulator I removed on 12 December 2026 at 07:59", "removed", "12 December 2026 at 07:59"),
+])
+def test_deleted_or_missing_slip_without_saved_details_is_asked_about(db, text, word, removed):
+    # a slip saved yesterday (NEW20) and one saved on 12 December at 07:59 (OLD4) exist: neither is shown instead
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and f"by '{word}'" in res.clarification, res.clarification
+    assert res.proposal is None and res.saved is None and res.walkthrough is None
+    assert "How many" not in res.clarification                            # never a new accumulator
+    if removed:
+        assert res.clarification.startswith(f"'{removed}' is when the slip was removed, not when it was saved")
+
+
+def test_removal_date_is_never_used_as_the_saved_date(db):
+    loaders = _saved([OLD4, EVENING4, NEW20], [MIX_BC])
+    # the 4-leg slips were saved on 12 December, not "yesterday" (17 December, when only the 20-leg slip was saved)
+    # a leg count alone may describe the deleted slip itself, so it is asked about rather than listed (nothing shown)
+    res = _run(db, "Show me the 4-leg accumulator I deleted yesterday", saved_loaders=loaders)
+    assert res.kind == "clarification" and res.saved is None and not res.saved_matches
+    assert res.clarification.startswith("'yesterday' is when the slip was removed")
+    assert "add the time it was saved" in res.clarification
+    # saved details given as well: the slip is found by them, the removal date is set aside
+    res = _run(db, "Walk me through the accumulator saved on 12 December 2026 at 07:59 that I deleted yesterday",
+               saved_loaders=loaders)
+    assert res.saved_status == "match" and "2026-12-12 07:59" in res.walkthrough_title
+    assert any(n.startswith("'yesterday' is when the slip was removed") for n in res.notes)
+
+
+@pytest.mark.parametrize("text", [
+    # merge blocker: a latest-slip phrase with prediction filters asks for new predictions, exactly as on main
+    "Show me the latest accumulator with odds under 1.40",
+    "Show me the latest acca for tonight",
+    "Show me the latest slip for the next 3 days",
+    "Show me the latest slip today",
+    "Find me the latest accumulator for tomorrow at 20:00",
+    "Show me the latest accumulator excluding deleted fixtures",
+    "Find me the newest slip with minimum combined odds 10",
+    "Show me the last accumulator for NBA",
+    "Show me the latest mixed slip between 1.10 and 1.35",
+])
+def test_latest_slip_phrase_with_prediction_filters_is_parsed_as_on_main(text):
+    r = P.parse(text)
+    assert r.constraints is not None and r.constraints.intent == "proposal" and r.constraints.saved_query is None
+    assert "saved slip" not in (r.clarification or "")
+    assert not any("slip" in n or "removed" in n for n in r.notes)           # only main's own notes, if any
+
+
+@pytest.mark.parametrize("text, newest", [
+    ("Show me the latest saved slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10"),
+    ("Show me my latest slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10"),
+    ("Show me the latest accumulator", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10"),
+    ("Show me the latest slip with 4 legs", "accumulator"),
+])
+def test_bare_latest_saved_slip_requests_still_show_the_saved_slip(db, text, newest):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "walkthrough" and res.saved_status in ("latest", "match"), res.clarification
+    assert newest in res.walkthrough_title
+
+
+@pytest.mark.parametrize("text, removed", [
+    # merge blocker: a removal time is never a save time (OLD4 was saved at 07:59, EVENING4 at 18:20)
+    ("Show me the slip I removed at 07:59", "at 07:59"),
+    ("Show me the accumulator I deleted at 18:20 today", "at 18:20 today"),
+    ("Show me the slip I deleted yesterday at 07:59", "yesterday at 07:59"),
+    ("Show me the slip I removed on 12 December 2026 at 18:20 UTC", "12 December 2026 at 18:20 UTC"),
+    ("Show me the slip I deleted 2 days ago", "2 days ago"),
+    ("Show me the slip I removed yesterday morning", "yesterday morning"),
+])
+def test_removal_time_or_period_never_selects_a_slip(db, text, removed):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and res.saved is None and res.walkthrough is None, res.walkthrough_title
+    assert res.clarification.startswith(f"'{removed}' is when the slip was removed, not when it was saved")
+
+
+@pytest.mark.parametrize("text, slip, removed", [
+    # genuine save details alongside a separate removal date or time: found by the save details only
+    ("Walk me through the accumulator saved on 12 December 2026 at 07:59 that I deleted yesterday at 18:20",
+     OLD4, "yesterday at 18:20"),
+    ("Walk me through the 4-leg accumulator I saved at 18:20 and removed at 07:59", EVENING4, "at 07:59"),
+])
+def test_save_details_with_a_separate_removal_time_find_the_saved_slip(db, text, slip, removed):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.saved_status == "match" and slip["created_at"][:16].replace("T", " ") in res.walkthrough_title
+    assert any(n.startswith(f"'{removed}' is when the slip was removed") for n in res.notes), res.notes
+
+
+@pytest.mark.parametrize("text, word", [
+    ("Show me the slip I accidentally deleted", "deleted"),
+    ("Find the accumulator my friend deleted", "deleted"),
+    ("Show me a slip which no longer exists", "no longer exists"),
+    ("Show me the erased accumulator", "erased"),
+])
+def test_more_deleted_wording_is_asked_about(db, text, word):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and f"by '{word}'" in res.clarification, res.clarification
+    assert res.proposal is None and res.saved is None and res.walkthrough is None
+
+
+@pytest.mark.parametrize("text", ["Undo the deletion of my accumulator", "Restore my deleted accumulator",
+                                  "Recover my removed mixed slip"])
+def test_undo_or_restore_is_refused_as_read_only(db, text):
+    res = _run(db, text, saved_loaders=_saved([OLD4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and res.clarification.startswith("The operator is read-only")
+    assert res.saved is None and res.walkthrough is None and res.proposal is None
+    assert P.parse("Build an accumulator to restore my losses").constraints.intent == "proposal"
+
+
+@pytest.mark.parametrize("text, removed", [
+    # merge blocker: a removal date or time before the deletion clause is never read as the saved date or time
+    ("At 07:59 I deleted the slip", "at 07:59"),
+    ("Yesterday I removed my accumulator", "yesterday"),
+    ("On 12 December 2026 at 18:20 I deleted my accumulator", "12 December 2026 at 18:20"),
+    ("At 18:20 yesterday I removed the mixed slip", "at 18:20 yesterday"),
+    ("Last Friday I deleted my accumulator", "last Friday"),
+    ("Yesterday at 07:59 my friend accidentally deleted my accumulator", "yesterday at 07:59"),
+    ("12 December 2026 at 07:59 I removed the slip", "12 December 2026 at 07:59"),
+    ("On Friday I deleted my accumulator", "Friday"),
+    # ... and after it, with the slip named between the verb and the time
+    ("I deleted the slip at 07:59", "at 07:59"),
+    ("I removed my accumulator on 12 December 2026", "12 December 2026"),
+    ("I deleted the mixed slip yesterday at 09:00", "yesterday at 09:00"),
+    ("Someone deleted my saved accumulator at 18:20", "at 18:20"),
+])
+def test_removal_time_before_or_after_the_verb_never_selects_a_slip(db, text, removed):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "clarification" and res.saved is None and res.walkthrough is None, res.walkthrough_title
+    assert res.proposal is None and not res.saved_matches
+    assert res.clarification.startswith(f"'{removed}' is when the slip was removed, not when it was saved")
+
+
+@pytest.mark.parametrize("text, slip, removed", [
+    # a genuine save time or date still identifies the slip, whatever the removal time
+    ("The 07:59 slip I deleted", OLD4, None),
+    ("Show me the 07:59 slip I deleted", OLD4, None),
+    ("The slip saved at 07:59 that I deleted yesterday", OLD4, "yesterday"),
+    ("The slip saved at 07:59 I deleted yesterday", OLD4, "yesterday"),
+    ("The slip saved on 12 December at 18:20 and deleted yesterday", EVENING4, "yesterday"),
+    ("The slip saved on 12 December at 18:20 I deleted at 07:59", EVENING4, "at 07:59"),
+    ("Show me the 07:59 slip I cleared", OLD4, None),
+])
+def test_save_identifiers_next_to_a_removal_find_only_that_slip(db, text, slip, removed):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "saved" and res.saved_status == "match", res.clarification
+    assert [s["id"] for s in res.saved["accumulators"] + res.saved["mixed"]] == [slip["id"]]
+    assert any("described the slip" in n for n in res.notes), res.notes
+    if removed:
+        assert any(n.startswith(f"'{removed}' is when the slip was removed") for n in res.notes), res.notes
+
+
+@pytest.mark.parametrize("text", [
+    "Delete my latest accumulator", "Remove my saved accumulator",
+    "Delete the 4-leg accumulator saved on 12 December 2026",
+    "Please delete my mixed slip", "Clear my slip", "Get rid of my accumulator", "Trash the slip",
+    "Remove 2 legs from my accumulator", "Take out the NBA legs from my latest accumulator",
+])
+def test_delete_or_remove_commands_are_refused_as_read_only(db, text):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and res.clarification.startswith(
+        "The operator is read-only, so it cannot delete, remove or change saved slips, and nothing was deleted")
+    assert res.saved is None and res.walkthrough is None and res.proposal is None and not res.saved_matches
+
+
+@pytest.mark.parametrize("text, word", [
+    ("Show me the slip I trashed", "trashed"), ("Show me the trashed slip", "trashed"),
+    ("Show me the accumulator I cleared", "cleared"), ("Show me the accumulator I got rid of", "got rid of"),
+    ("At 07:59 I cleared the slip", "cleared"), ("Yesterday I got rid of my accumulator", "got rid of"),
+    ("I trashed my accumulator at 07:59", "trashed"),
+])
+def test_trashed_cleared_and_got_rid_of_are_asked_about(db, text, word):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and f"by '{word}'" in res.clarification, res.clarification
+    assert res.proposal is None and res.saved is None and res.walkthrough is None
+
+
+@pytest.mark.parametrize("text, intent", [
+    ("Give me 4 legs where the favourite cleared the spread", "proposal"),
+    ("Which teams got rid of their coach", "list"),
+    ("Build an accumulator that cleared the line", "proposal"),
+    ("Give me 5 legs and remove the NBA games from the slip", "proposal"),
+])
+def test_cleared_and_removal_wording_in_prediction_requests_stays_a_prediction_request(text, intent):
+    r = P.parse(text)
+    assert r.constraints is not None and r.constraints.intent == intent and r.constraints.saved_query is None
+    assert "read-only" not in (r.clarification or "") and "saved slip" not in (r.clarification or "")
+    assert not any("slip" in n or "removed" in n for n in r.notes)
+
+
+@pytest.mark.parametrize("text, removed", [
+    # review blocker 1: a removal date or time before a passive clause is never a saved-slip filter
+    ("At 07:59 the slip was deleted", "at 07:59"),
+    ("At 07:59 my accumulator was deleted", "at 07:59"),
+    ("Yesterday the accumulator went missing", "yesterday"),
+    ("On 12 December 2026 at 18:20 the accumulator was removed", "12 December 2026 at 18:20"),
+    ("Yesterday my slip got removed", "yesterday"),
+    ("At 07:59 the 4-leg accumulator was deleted", "at 07:59"),
+    # ... nor with a leg count, before or after the verb
+    ("I deleted my 4-leg accumulator yesterday", "yesterday"),
+    ("I deleted the 4-leg accumulator at 18:20", "at 18:20"),
+    ("I deleted my saved 4-leg accumulator on 12 December", "12 December"),
+    ("Show me the slip from 12 December I deleted yesterday", "yesterday"),
+])
+def test_passive_or_leg_count_removal_times_never_select_a_slip(db, text, removed):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "clarification" and res.saved is None and res.walkthrough is None, res.walkthrough_title
+    assert res.proposal is None and not res.saved_matches and "How many" not in res.clarification
+    assert res.clarification.startswith(f"'{removed}' is when the slip was removed, not when it was saved")
+    assert "I cannot tell which saved slip you mean by" in res.clarification
+
+
+@pytest.mark.parametrize("text", [
+    # review blocker 2: a statement that a slip was deleted is asked about, never a new accumulator
+    "Show me the slip from 12 December I deleted yesterday", "I deleted my saved 4-leg accumulator on 12 December",
+    "I deleted my saved 4-leg accumulator", "I deleted my 4-leg accumulator yesterday",
+    "I removed the 4-leg accumulator", "Show me the 4-leg accumulator I deleted",
+])
+def test_deletion_statements_with_a_leg_count_are_asked_about_not_proposed(db, text):
+    r = P.parse(text)
+    assert r.constraints is None and "I cannot tell which saved slip you mean by" in r.clarification, r.clarification
+    assert "How many selections" not in r.clarification
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and res.proposal is None and res.saved is None and not res.saved_matches
+
+
+@pytest.mark.parametrize("text, slip, removed", [
+    # save details still find the slip, next to a removal time and a leg count
+    ("Yesterday I deleted the 4-leg accumulator saved at 18:20", EVENING4, "yesterday"),
+    ("The 07:59 slip I deleted", OLD4, None),
+    ("The slip saved at 07:59 that I deleted yesterday", OLD4, "yesterday"),
+    ("The slip saved on 12 December at 18:20 and deleted yesterday", EVENING4, "yesterday"),
+    ("The slip from 07:59 I deleted yesterday", OLD4, "yesterday"),
+    ("The slip created on 12 December at 18:20 that I removed", EVENING4, None),
+    ("Show me my slip with booking code QWERTY that I deleted", MIX_QW, None),
+])
+def test_save_time_or_reference_finds_a_slip_described_as_deleted(db, text, slip, removed):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "saved" and res.saved_status == "match", res.clarification
+    assert [s["id"] for s in res.saved["accumulators"] + res.saved["mixed"]] == [slip["id"]]
+    assert any("described the slip" in n for n in res.notes), res.notes
+    if removed:
+        assert any(n.startswith(f"'{removed}' is when the slip was removed") for n in res.notes), res.notes
+
+
+@pytest.mark.parametrize("text", [
+    # review blocker 3: changes to saved slips or their legs are refused, nothing is shown
+    "Remove the third leg of my accumulator", "Show me my latest accumulator and delete it",
+    "Walk me through my latest accumulator then delete it", "Delete my 07:59 slip",
+    "Remove leg 3 from the accumulator saved on 12 December", "Delete the 12 December accumulator",
+    "Delete booking code BC12345", "Delete the OLD-Home1 leg from the 07:59 slip",
+    "Cancel my accumulator", "Void my latest slip", "Edit my accumulator", "Change the stake on my mixed slip",
+    "Add a leg to my latest accumulator", "Swap the 3rd leg in my latest accumulator",
+    "Replace leg 2 of my accumulator",
+    "Update my saved accumulator", "Cash out my latest slip",
+])
+def test_modifying_requests_are_refused_as_read_only(db, text):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and res.clarification.startswith(
+        "The operator is read-only, so it cannot delete, remove or change saved slips, and nothing was deleted")
+    assert res.saved is None and res.walkthrough is None and res.proposal is None and not res.saved_matches
+
+
+@pytest.mark.parametrize("text", [
+    # prediction requests with the same verbs are parsed exactly as on main
+    "Remove NBA from the accumulator", "Update the accumulator with tonight's NBA games",
+    "Give me 8 selections and change the minimum odds to 1.20", "Give me an accumulator and add 2 more legs to it",
+    "Cancel that and give me 6 NBA selections", "Give me 5 legs to add to an accumulator",
+    "Take the Lakers out of the accumulator and give me 5 legs", "Clear my filters and give me 5 NBA selections",
+    "Give me 4 selections like the accumulator I deleted",
+    "Find me a 3-leg accumulator from missing-odds games removed",
+    "Give me the latest accumulator from missing-odds games removed",
+])
+def test_modifying_verbs_in_prediction_requests_stay_prediction_requests(text):
+    r = P.parse(text)                                    # as on main: a new accumulator (or main's question about it)
+    assert r.constraints is not None and r.constraints.intent == "proposal" and r.constraints.saved_query is None
+    assert "read-only" not in (r.clarification or "") and "saved slip" not in (r.clarification or "")
+    assert not any("slip" in n or "removed" in n for n in r.notes)
+
+
+@pytest.mark.parametrize("text, kind, status", [
+    # "cleared", "trashed" and "binned" about teams, results or other things never block a saved-slip request
+    ("Show me my saved slips, I cleared my cache", "saved", "latest"),
+    ("Walk me through my latest accumulator, did the Lakers get trashed", "walkthrough", "latest"),
+    ("Show me my saved accumulator from 12 December 2026 where the Lakers got trashed", "saved", "ambiguous"),
+    ("Walk me through the accumulator saved at 07:59, the one where Arsenal got binned", "walkthrough", "match"),
+])
+def test_cleared_or_trashed_about_other_things_is_not_a_deleted_slip(db, text, kind, status):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == kind and res.saved_status == status, res.clarification
+    assert not any("described the slip" in n for n in res.notes), res.notes
+
+
+@pytest.mark.parametrize("text", [
+    # review 3, priority 1: every destructive or modifying request on a saved slip is refused, nothing is shown
+    "Wipe out my accumulators", "Clear out my saved slips", "Throw away my latest slip",
+    "Double the stake on my latest accumulator", "Mark my accumulator as won", "Duplicate my latest accumulator",
+    "Copy my accumulator", "Split my 20-leg accumulator", "Merge my two accumulators",
+    "Show me my latest accumulator and remove leg 2", "Delete everything I saved",
+    "Set the stake on my mixed slip to 10", "Cancel my bet", "Void my bet slip", "Mark the 07:59 slip as lost",
+    "Move the Arsenal leg to my other slip", "Show me my latest accumulator and change the stake",
+    "Walk me through my 07:59 slip and mark it as won", "Show me the slip saved at 07:59 and duplicate it",
+    "Discard my mixed slip", "Settle my latest accumulator", "Rename my latest accumulator to Weekend",
+    "Increase the stake on my accumulator", "Cash out the 07:59 slip", "Swap leg 2 and leg 3 in my accumulator",
+    "Drop leg 4 from the 07:59 accumulator", "Save the 07:59 slip again", "Amend my accumulator",
+])
+def test_every_change_to_a_saved_slip_is_refused(db, text):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "clarification" and res.clarification.startswith(
+        "The operator is read-only, so it cannot delete, remove or change saved slips, and nothing was deleted")
+    assert res.saved is None and res.walkthrough is None and res.proposal is None and not res.saved_matches
+
+
+@pytest.mark.parametrize("text, removed", [
+    # review 3, priority 2: deleted slips, singular or plural, one or several leg counts, active or passive, with the
+    # date or time before or after the verb: always asked about, never a new accumulator
+    ("I deleted both my 4-leg accumulators", None),
+    ("I deleted my 4-leg and 20-leg accumulators", None),
+    ("The 4-leg slip from 12 December was deleted", None),
+    ("I saved my 4-leg accumulator at 18:20 and deleted it yesterday", "yesterday"),
+    ("I saved a slip at 07:59 and deleted it at 18:20", "at 18:20"),
+    ("My 4-leg and 20-leg accumulators were deleted", None),
+    ("Yesterday I deleted both of my 4-leg accumulators", "yesterday"),
+    ("At 07:59 my 4-leg accumulators were removed", "at 07:59"),
+    ("I removed my 4-leg accumulators on 12 December", "12 December"),
+    ("I deleted my 4-leg accumulator", None),
+    ("My 20-leg acca was removed at 21:10", "at 21:10"),
+])
+def test_deleted_slips_with_leg_counts_are_asked_about_never_proposed(db, text, removed):
+    r = P.parse(text)
+    assert r.constraints is None and "I cannot tell which saved slip you mean by" in r.clarification, r.clarification
+    if removed:
+        assert r.clarification.startswith(f"'{removed}' is when the slip was removed")
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and res.proposal is None and res.saved is None and not res.saved_matches
+    assert "How many selections" not in res.clarification
+
+
+def test_a_slip_said_to_be_saved_and_then_deleted_is_explained():
+    r = P.parse("I saved my 4-leg accumulator at 18:20 and deleted it yesterday")
+    assert "You said you saved this slip and then deleted it, so it cannot be shown" in r.clarification
+    # asked to be shown, the same details still find the slip that is saved at that time
+    assert P.parse("Show me the accumulator I saved at 18:20 and deleted yesterday").constraints.saved_query.time \
+        == "18:20"
+
+
+@pytest.mark.parametrize("text", [
+    # review 3, priority 3: ordinary prediction requests with these words keep main's behaviour
+    "Give me 5 legs, I cleared my old slips from my phone",
+    "Give me 6 legs, I deleted my old accumulators", "Give me 5 legs, my bookmaker cleared my old bets",
+    "Give me 6 NBA selections, double chance markets only", "Give me 10 selections split between NBA and football",
+    "Merge NBA and football into one accumulator of 8 legs", "Set the stake to 10 and give me a 5-leg accumulator",
+    "Throw away the NBA games and give me 6 football selections", "Wipe out the football games and give me 5 NBA picks",
+    "Give me 6 legs; cancel any game with missing odds", "Give me 4 football selections; my bet yesterday was voided",
+    "Give me 6 legs; the Lakers game was cancelled", "Give me 3 legs where teams cleared 110 points",
+    "Cancel my previous request and give me 5 NBA picks", "Remove my odds limit and give me 6 legs",
+    "Give me an accumulator I can cash out early", "Increase the minimum odds to 1.30 and give me 6 selections",
+])
+def test_prediction_requests_with_change_words_keep_mains_behaviour(text):
+    r = P.parse(text)
+    assert r.constraints is not None and r.constraints.intent == "proposal" and r.constraints.saved_query is None
+    assert "read-only" not in (r.clarification or "") and "saved slip" not in (r.clarification or "")
+    assert not any("slip" in n or "removed" in n for n in r.notes)
+
+
+def test_cleared_old_slips_in_a_new_accumulator_request_is_parsed_as_on_main():
+    r = P.parse("Give me 5 legs, I cleared my old slips from my phone")
+    assert r.clarification is None and r.notes == [] and r.constraints.count == 5
+
+
+@pytest.mark.parametrize("text", [
+    # PR #27 review: a change asked for after the slip is named, slang deletes, and building a changed copy of a saved
+    # slip are refused; none of them shows the latest slip
+    "My latest slip needs to be cancelled", "My latest accumulator needs cancelling",
+    "I'd like the stake on my latest accumulator doubled", "I want the stake on my latest slip increased",
+    "I'd like my latest accumulator duplicated", "Please get my latest slip settled",
+    "Show me my latest accumulator, it needs to be cancelled", "My most recent accumulator, please void",
+    "My latest acca should be split in two", "My latest accumulator should be deleted",
+    "I want my latest accumulator deleted", "Can my latest accumulator be deleted?",
+    "Please have my 4-leg accumulator removed", "Kill my latest slip", "Nuke my latest slip", "Nuke my accumulators",
+    "Make a copy of my latest accumulator", "Create a duplicate of my 07:59 slip",
+    "Make the stake on my latest accumulator 10", "Make my latest accumulator a 6-leg one",
+    "Generate a new version of my latest slip without leg 2", "Delete my betslip", "Delete my latest ticket",
+    "Cancel my betslip", "Get my latest slip settled",
+])
+def test_changes_worded_after_the_slip_are_refused_and_show_nothing(db, text):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "clarification" and res.clarification.startswith(
+        "The operator is read-only, so it cannot delete, remove or change saved slips, and nothing was deleted")
+    assert res.saved is None and res.walkthrough is None and res.proposal is None and not res.saved_matches
+
+
+@pytest.mark.parametrize("text", [
+    # PR #27 review: contractions, adverbs and statements without a subject are still deletion statements
+    "I've deleted my 4-leg accumulator", "We've removed both 4-leg accas", "I just deleted my 4-leg accumulator",
+    "I already deleted my 20-leg accumulator", "I also removed my 4-leg acca yesterday", "I'd deleted my 20-leg slip",
+    "Deleted my 4-leg accumulator yesterday", "I\u2019ve deleted my 4-leg accumulator",
+    "The 4-leg accas I saved on 12 December were removed",
+])
+def test_deletion_statements_with_contractions_or_no_subject_are_asked_about(db, text):
+    r = P.parse(text)
+    assert r.constraints is None and "I cannot tell which saved slip you mean by" in r.clarification, r.clarification
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.kind == "clarification" and res.proposal is None and res.saved is None and not res.saved_matches
+    assert "How many selections" not in res.clarification
+
+
+@pytest.mark.parametrize("text, _count", [
+    # PR #27 review: an explicit request for a number of legs, outside the deletion statement, is a new accumulator,
+    # as on main, even when the deleted slip's own leg count is mentioned
+    ("Give me 6 NBA legs, my 4-leg acca was deleted", 6), ("Give me 5 legs, I deleted my 4-leg accumulator", 5),
+    ("I need 4 legs tonight, my 20-leg accumulator was deleted", 4),
+    ("Suggest 5 NBA picks since my 4-leg slip was trashed", 5), ("Give me 5 NBA legs, I've deleted my old slips", 5),
+])
+def test_an_explicit_request_for_legs_beside_a_deleted_slip_is_a_new_accumulator(text, _count):
+    r = P.parse(text)
+    # the count is read exactly as main reads it (main takes the last leg count in the sentence)
+    assert r.constraints is not None and r.constraints.intent == "proposal" and r.constraints.count is not None
+    assert r.constraints.saved_query is None and "read-only" not in (r.clarification or "")
+
+
+@pytest.mark.parametrize("text", [
+    # change words that describe predictions or a slip's state, not a requested change, keep the earlier behaviour
+    "Can you show me the latest accumulator with minimum combined odds 10",
+    "Can you show me the latest slip excluding deleted fixtures",
+    "Can you show me the latest acca skipping removed games",
+    "Please show me my latest accumulator, my stake was doubled by a boost",
+    "Can you show me my latest accumulator please",
+    "I want to see my latest accumulator", "I'd like to see my latest slip",
+])
+def test_show_requests_with_change_words_are_not_refused(text):
+    r = P.parse(text)
+    assert "read-only" not in (r.clarification or ""), r.clarification
+
+
+def test_latest_slip_with_a_leg_count_and_a_show_verb_is_still_a_saved_slip(db):
+    res = _run(db, "Show me the latest slip with 4 legs", saved_loaders=_saved([OLD4, EVENING4, NEW20]))
+    assert res.kind == "walkthrough" and "2026-12-12 18:20" in res.walkthrough_title     # the newest 4-leg slip
+
+
+@pytest.mark.parametrize("text", ["Show me my saved slips except the deleted ones",
+                                  "Show me my saved accumulators with missing results"])
+def test_excluded_or_unrelated_gone_words_list_saved_slips_without_a_note(db, text):
+    res = _run(db, text, saved_loaders=_saved([OLD4, NEW20], [MIX_BC]))
+    assert res.kind == "saved" and len(res.saved["accumulators"]) == 2
+    assert not any("described the slip" in n for n in res.notes)
+
+
+@pytest.mark.parametrize("text, status, word", [
+    # merge blocker 3: details between the gone word and the slip; the word is never dropped silently
+    ("Walk me through the missing 4-leg accumulator saved on 12 December 2026 at 07:59", "match", "missing"),
+    ("Walk me through the deleted 4-leg accumulator", "ambiguous", "deleted"),
+    ("Walk me through my accumulator saved on 12 December 2026 at 07:59, the deleted one", "match", "deleted"),
+    ("Walk me through the fake 20-leg accumulator", "match", "fake"),
+    ("Walk me through the removed 7-leg accumulator", "none", "removed"),
+])
+def test_gone_word_with_details_is_always_disclosed(db, text, status, word):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC]))
+    assert res.saved_status == status, res.clarification or res.walkthrough_title
+    assert any(f"described the slip as '{word}'" in n and "cannot be shown" in n for n in res.notes), res.notes
+    if status == "none":
+        assert res.walkthrough == []                                       # nothing shown in its place
+
+
+def test_page_shows_the_gone_note_next_to_a_matching_slip(_page_env, monkeypatch):
+    from nba_edge import accumulator as acc
+    from nba_edge import mixed_slip_store as store
+    monkeypatch.setattr(acc, "load_slips", lambda *a, **k: [OLD4, EVENING4, NEW20])
+    monkeypatch.setattr(store, "load", lambda *a, **k: [])
+    at = _page_run("Walk me through the missing 4-leg accumulator saved on 12 December 2026 at 07:59")
+    assert "described the slip as 'missing'" in _page_text(at)
+    assert any("2026-12-12 07:59" in h.value for h in at.subheader)
+
+
+@pytest.mark.parametrize("text, slip", [
+    ("Walk me through the other 4-leg accumulator saved on 12 December 2026 at 18:20", EVENING4),
+    ("Walk me through my older accumulator from 12 December 2026 at 07:59", OLD4),
+    ("Walk me through the other accumulator with ID 0f1e2d3c4b5a", EVENING4),
+    ("Walk me through a specific 20-leg accumulator", NEW20),
+])
+def test_identified_saved_slip_is_found_despite_vague_words(db, text, slip):
+    res = _run(db, text, saved_loaders=_saved([OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "walkthrough" and res.saved_status == "match", res.clarification or res.walkthrough_title
+    assert slip["created_at"][:16].replace("T", " ") in res.walkthrough_title
+
+
+def test_listing_of_old_saved_slips_lists_them_as_before(db):
+    res = _run(db, "Show me my old saved accumulators", saved_loaders=_saved([OLD4, NEW20], [MIX_BC]))
+    assert res.kind == "saved" and len(res.saved["accumulators"]) == 2 and len(res.saved["mixed"]) == 1
+
+
+def test_gone_slip_with_details_shows_only_matching_slips_and_says_so(db):
+    loaders = _saved([OLD4, EVENING4, NEW20], [MIX_BC])
+    res = _run(db, "Show me my deleted accumulator from 12 December 2026", saved_loaders=loaders)
+    assert any("described the slip as 'deleted'" in n and "cannot be shown" in n for n in res.notes)
+    assert {s["id"] for s in res.saved["accumulators"]} == {OLD4["id"], EVENING4["id"]} and not res.saved["mixed"]
+    none = _run(db, "Walk me through the deleted accumulator saved on 3 December 2026", saved_loaders=loaders)
+    assert none.saved_status == "none" and none.walkthrough == []          # never replaced by another slip
+
+
+@pytest.mark.parametrize("text, newest", [
+    ("my latest saved slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10"),
+    ("the latest saved slip", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10"),
+    ("Show me my latest saved accumulator", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10"),
+    ("My newest saved accumulator", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10"),
+    ("Walk me through my latest saved accumulator", "accumulator: 20-leg accumulator, saved 2026-12-17 21:10"),
+    ("my most recent saved mixed slip", "mixed slip, saved 2026-12-16 09:00"),
+])
+def test_latest_saved_wording_is_the_latest_record_of_the_named_type(db, text, newest):
+    res = _run(db, text, saved_loaders=_saved([OLD4, NEW20], [MIX_BC, MIX_QW]))
+    assert res.kind == "walkthrough" and res.saved_status == "latest", res.clarification
+    assert res.walkthrough_title.startswith(f"Your latest saved {newest}"), res.walkthrough_title
+    # an accumulator word skips a newer mixed slip; "slip" alone takes the newest of either type
+    newer_mixed = _run(db, text, saved_loaders=_saved([OLD4, NEW20], [MIX_NEWEST]))
+    expect = "accumulator: 20-leg" if "accumulator" in text else "mixed slip, saved 2026-12-18 09:00"
+    assert newer_mixed.walkthrough_title.startswith(f"Your latest saved {expect}"), newer_mixed.walkthrough_title
+
+
+# ---------------------------------------------------------------- stale operator modules after an update
+def _modules(**over):
+    mods = {"constraints": C, "retrieval": R, "proposal": PR, "saved": SV, "parser": P, "engine": E}
+    mods.update(over)
+    return mods
+
+
+def test_current_operator_modules_are_not_stale():
+    from nba_edge.system_operator import freshness as F
+    assert F.stale_reasons() == [] and F.stale_reasons(_modules()) == []
+    assert all(getattr(m, "API", None) == F.EXPECTED_API for n, m in _modules().items() if n in F.API_MODULES)
+    assert F.stale_reasons({}) == []                                        # nothing imported yet is current
+
+
+def test_stale_operator_modules_are_detected():
+    import dataclasses
+    from types import SimpleNamespace
+
+    from nba_edge.system_operator import freshness as F
+
+    @dataclasses.dataclass
+    class OldResult:                                                        # the pre-update Result
+        kind: str
+    old_engine = SimpleNamespace(Result=OldResult)                          # no API marker, no saved_filter
+    reasons = F.stale_reasons(_modules(engine=old_engine))
+    assert "engine.Result has no saved_filter field" in reasons and any("engine is version" in r for r in reasons)
+    old_saved = SimpleNamespace(API=F.EXPECTED_API, load=SV.load)           # no select()
+    assert F.stale_reasons(_modules(saved=old_saved)) == ["saved has no select()"]
+    assert F.stale_reasons(_modules(parser=SimpleNamespace(API=2))) == ["parser is version 2, expected 3"]
+
+
+_RELOAD_CHECK = r"""
+import importlib, sys
+from nba_edge.system_operator import engine, freshness, parser, saved
+calls = []
+real = importlib.reload
+importlib.reload = lambda m: (calls.append(m.__name__.rsplit(".", 1)[1]), real(m))[1]
+e, p = freshness.current_modules()
+assert calls == [] and e is engine and p is parser, calls                       # current: nothing is reloaded
+engine.API = 0
+del saved.select
+e, p = freshness.current_modules()
+assert calls == list(freshness.RELOAD_ORDER), calls                             # stale: all, in dependency order
+assert e is sys.modules["nba_edge.system_operator.engine"] and engine.API == freshness.EXPECTED_API
+assert hasattr(saved, "select") and "saved_filter" in e.Result.__dataclass_fields__ and freshness.stale_reasons() == []
+calls.clear()
+freshness.current_modules()
+assert calls == []                                                              # once only
+print("ok")
+"""
+
+
+def test_stale_operator_modules_are_reloaded_once_in_dependency_order():
+    import subprocess
+    import sys
+    # a fresh interpreter, so reloading never swaps the classes this test session uses
+    out = subprocess.run([sys.executable, "-c", _RELOAD_CHECK], cwd=ROOT, capture_output=True, text=True, check=False,
+                         timeout=120)
+    assert out.returncode == 0 and out.stdout.strip() == "ok", out.stderr
+
+
+def test_every_operator_module_records_the_source_it_was_imported_from():
+    from nba_edge.system_operator import freshness as F
+    for name, m in _modules().items():
+        assert m.SOURCE_DIGEST == F.file_digest(m.__file__), name
+
+
+def test_modules_with_an_unchanged_api_marker_but_older_source_are_stale():
+    """The review's case: modules from 6de23d9 carry API = 3 but predate the source check, so the API marker alone
+    let them stay loaded; a module whose file changed after it was imported is stale too."""
+    import types
+
+    from nba_edge.system_operator import freshness as F
+    old_parser = types.ModuleType("nba_edge.system_operator.parser")      # API 3, as at 6de23d9, but no digest
+    old_parser.__file__, old_parser.API = P.__file__, F.EXPECTED_API
+    assert F.stale_reasons(_modules(parser=old_parser)) == ["parser was imported before source checks existed"]
+    edited = types.ModuleType("nba_edge.system_operator.parser")         # imported, then its file changed
+    edited.__file__, edited.API, edited.SOURCE_DIGEST = P.__file__, F.EXPECTED_API, "0" * 64
+    assert F.stale_reasons(_modules(parser=edited)) == ["parser changed on disk after it was imported"]
+    assert F.file_digest(None) is None and F.file_digest("/nonexistent/operator.py") is None
+
+
+_EDIT_CHECK = r"""
+import importlib, os, sys
+from pathlib import Path
+from nba_edge.system_operator import engine, freshness, parser, saved
+assert parser.__file__.startswith(os.environ["PYTHONPATH"]), parser.__file__     # the copy, never the repository
+calls = []
+real = importlib.reload
+importlib.reload = lambda m: (calls.append(m.__name__.rsplit(".", 1)[1]), real(m))[1]
+assert freshness.current_modules() == (engine, parser) and calls == []           # current: nothing is reloaded
+src = Path(parser.__file__)
+src.write_text(src.read_text().replace("I cannot tell which saved slip you mean by", "EDITED: which slip by"))
+assert freshness.stale_reasons() == ["parser changed on disk after it was imported"], freshness.stale_reasons()
+e, p = freshness.current_modules()                                              # API unchanged, source changed
+assert calls == list(freshness.RELOAD_ORDER), calls
+assert "EDITED" in p.parse("Show me the slip I deleted").clarification and freshness.stale_reasons() == []
+calls.clear()
+for _ in range(3):
+    freshness.current_modules()
+assert calls == [], calls                                                       # reloaded once: no loop
+print("ok")
+"""
+
+
+def test_a_source_change_without_an_api_change_reloads_the_modules_once(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import sys
+    # a copy of the package, so the edit never touches the repository; a fresh interpreter keeps this session's classes
+    shutil.copytree(ROOT / "nba_edge", tmp_path / "nba_edge", ignore=shutil.ignore_patterns("__pycache__"))
+    out = subprocess.run([sys.executable, "-c", _EDIT_CHECK], cwd=tmp_path, capture_output=True, text=True,
+                         check=False, timeout=120,
+                         env={**os.environ, "PYTHONPATH": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1"})
+    assert out.returncode == 0 and out.stdout.strip() == "ok", out.stderr
+
+
+def test_unchanged_source_files_are_not_read_again(monkeypatch):
+    from nba_edge.system_operator import freshness as F
+    F.stale_reasons()                                                      # fills the cache
+    reads = []
+    real = F.file_digest
+    monkeypatch.setattr(F, "file_digest", lambda path: (reads.append(path), real(path))[1])
+    for _ in range(5):
+        assert F.stale_reasons() == []
+    assert reads == []                                                     # stat only: no file is re-read
+    monkeypatch.setitem(F._DIGESTS, P.__file__, ((0, 0, 0, 0), "0" * 64))  # a signature that no longer matches
+    assert F.stale_reasons() == [] and reads == [P.__file__]              # re-read once, still current
+
+
+_SAME_SIZE_EDIT = r"""
+import os, sys
+from pathlib import Path
+from nba_edge.system_operator import freshness, parser
+assert parser.__file__.startswith(os.environ["PYTHONPATH"]), parser.__file__
+assert freshness.stale_reasons() == []
+p = Path(parser.__file__); st = os.stat(p); src = p.read_text()
+new = src.replace("I cannot tell which saved slip you mean by", "I cannot tell which saved slip you meen by")
+assert len(new) == len(src)
+p.write_text(new)
+os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))                      # same size, modification time set back
+assert freshness.stale_reasons() == ["parser changed on disk after it was imported"], freshness.stale_reasons()
+freshness.current_modules()
+assert "meen" in parser.parse("Show me the slip I deleted").clarification and freshness.stale_reasons() == []
+print("ok")
+"""
+
+
+def test_a_same_size_edit_with_the_old_modification_time_is_still_detected(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import sys
+    shutil.copytree(ROOT / "nba_edge", tmp_path / "nba_edge", ignore=shutil.ignore_patterns("__pycache__"))
+    out = subprocess.run([sys.executable, "-c", _SAME_SIZE_EDIT], cwd=tmp_path, capture_output=True, text=True,
+                         check=False, timeout=120,
+                         env={**os.environ, "PYTHONPATH": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1"})
+    assert out.returncode == 0 and out.stdout.strip() == "ok", out.stderr
+
+
+def test_freshness_module_notices_its_own_update(monkeypatch):
+    from nba_edge.system_operator import freshness as F
+    assert not F.outdated()
+    monkeypatch.setattr(F, "SOURCE_MTIME", -1.0)
+    assert F.outdated()
+
+
 # ---------------------------------------------------------------- no writes, no invention
 def test_running_the_operator_changes_nothing(db, monkeypatch):
     from nba_edge import mixed_slip_store as S
@@ -848,14 +1684,42 @@ def test_running_the_operator_changes_nothing(db, monkeypatch):
                  "odds 1.35", "Show me the strongest 8 system predictions", "Find system predictions between 1.10 "
                  "and 1.35", "Show me my saved accumulator", "Walk through my accumulator"):
         _run(db, text, saved_loaders={"load_accumulators": lambda: [], "load_mixed": lambda: []})
-    slips = [OLD4, EVENING4, NEW20]
-    slips_before = json.dumps(slips, sort_keys=True)
+    slips, mixed = [OLD4, EVENING4, NEW20], [MIX_BC, MIX_QW]
+    slips_before = json.dumps([slips, mixed], sort_keys=True)
     for text in ("Walk me through the 4-leg accumulator saved on 12 December 2026 at 07:59 UTC.",
                  "Walk me through the 4-leg accumulator saved on 12 December 2026",
                  "Walk me through my accumulator saved on 3 December",
-                 "Show me my saved accumulators from 12 December"):
-        _run(db, text, saved_loaders=_saved(slips))
-    assert json.dumps(slips, sort_keys=True) == slips_before          # saved records are read, never changed
+                 "Show me my saved accumulators from 12 December", *LATEST_WORDING,
+                 "A nonexistent saved accumulator", "Walk me through my other accumulator",
+                 "Show me the accumulator I deleted", "Show me my deleted accumulator from 12 December 2026",
+                 "my latest saved slip", "Show me my old saved accumulators",
+                 "Walk me through the missing 4-leg accumulator saved on 12 December 2026 at 07:59",
+                 "Give me a 4-leg accumulator like my last slip", "The slip I removed yesterday",
+                 "Show me the 4-leg accumulator I deleted yesterday", "Give me the latest accumulator",
+                 "Show me the slip I removed at 07:59", "Undo the deletion of my accumulator",
+                 "Show me the latest accumulator with odds under 1.40", "At 07:59 I deleted the slip",
+                 "Yesterday I removed my accumulator", "On 12 December 2026 at 18:20 I deleted my accumulator",
+                 "At 18:20 yesterday I removed the mixed slip", "Last Friday I deleted my accumulator",
+                 "I deleted the slip at 07:59", "The 07:59 slip I deleted",
+                 "The slip saved at 07:59 that I deleted yesterday",
+                 "The slip saved on 12 December at 18:20 and deleted yesterday", "Delete my latest accumulator",
+                 "Remove my saved accumulator", "Delete the 4-leg accumulator saved on 12 December 2026",
+                 "Show me the slip I trashed", "Show me the accumulator I cleared",
+                 "Show me the accumulator I got rid of", "Remove 2 legs from my accumulator",
+                 "At 07:59 the slip was deleted", "Yesterday the accumulator went missing",
+                 "Yesterday I deleted the 4-leg accumulator saved at 18:20", "I deleted my saved 4-leg accumulator",
+                 "Show me the slip from 12 December I deleted yesterday", "Remove the third leg of my accumulator",
+                 "Show me my latest accumulator and delete it", "Delete my 07:59 slip", "Cancel my accumulator",
+                 "Void my latest slip", "Change the stake on my mixed slip", "Add a leg to my latest accumulator",
+                 "Wipe out my accumulators", "Throw away my latest slip", "Double the stake on my latest accumulator",
+                 "Mark my accumulator as won", "Duplicate my latest accumulator", "Split my 20-leg accumulator",
+                 "Merge my two accumulators", "Show me my latest accumulator and remove leg 2",
+                 "Delete everything I saved", "I deleted both my 4-leg accumulators",
+                 "I saved my 4-leg accumulator at 18:20 and deleted it yesterday",
+                 "My latest slip needs to be cancelled", "I'd like the stake on my latest accumulator doubled",
+                 "Make a copy of my latest accumulator", "Kill my latest slip", "I've deleted my 4-leg accumulator"):
+        _run(db, text, saved_loaders=_saved(slips, mixed))
+    assert json.dumps([slips, mixed], sort_keys=True) == slips_before          # saved records are read, never changed
     assert _snapshot(db) == before
     pd.testing.assert_frame_equal(_pool_fn(db)(5), pool_before)
 
@@ -1011,3 +1875,102 @@ def test_page_walkthrough_with_unavailable_storage_is_not_contradictory(_page_en
     assert not any("No saved accumulator or mixed slip was found" in h for h in heads)
     assert any(h.startswith("No walkthrough available") for h in heads)
     assert any("could not be read" in w.value for w in at.warning)
+
+
+def _stale_engine(monkeypatch):
+    """What Streamlit Cloud held after the PR #26 update: the old Result (no saved_filter) and no saved.select."""
+    import dataclasses
+    fields = [(f.name, f.type, dataclasses.field(default=f.default, default_factory=f.default_factory))
+              for f in dataclasses.fields(E.Result) if f.name not in ("saved_filter", "saved_status", "saved_matches")]
+    monkeypatch.setattr(E, "Result", dataclasses.make_dataclass("Result", fields))
+    monkeypatch.setattr(E, "API", 2)
+    monkeypatch.delattr(SV, "select")
+
+
+@pytest.mark.parametrize("text", ["A nonexistent saved accumulator", "The latest slip"])
+def test_page_renders_after_an_update_left_stale_modules(_page_env, monkeypatch, text):
+    from nba_edge import accumulator as acc
+    from nba_edge import mixed_slip_store as store
+    from nba_edge.system_operator import freshness as F
+    monkeypatch.setattr(acc, "load_slips", lambda *a, **k: [OLD4, NEW20])
+    monkeypatch.setattr(store, "load", lambda *a, **k: [MIX_BC])
+    real_reload = importlib.reload
+    reloaded = []
+    monkeypatch.setattr(F.importlib, "reload", lambda m: (reloaded.append(m.__name__), real_reload(m))[1])
+    _stale_engine(monkeypatch)
+    assert F.stale_reasons()
+    at = _page_run(text)                                                   # raises on any AttributeError
+    assert reloaded and F.stale_reasons() == []
+    body = _page_text(at) + "\n".join(h.value for h in at.subheader)
+    if text.startswith("A nonexistent"):
+        assert "cannot tell which saved slip you mean by 'nonexistent'" in body
+        assert "Team 0 vs Rival 0" not in body and not at.dataframe        # nothing listed
+    else:
+        assert "Your latest saved accumulator: 20-leg accumulator" in body and "How many" not in body
+
+
+def test_page_reloads_modules_with_the_current_api_but_older_source(_page_env, monkeypatch):
+    """Modules as at 6de23d9: API 3 and every interface in place, but older behaviour ("Delete my latest
+    accumulator" showed the slip). Without a source digest they are reloaded, and the page refuses the deletion."""
+    from nba_edge import accumulator as acc
+    from nba_edge import mixed_slip_store as store
+    from nba_edge.system_operator import freshness as F
+    monkeypatch.setattr(acc, "load_slips", lambda *a, **k: [OLD4, NEW20])
+    monkeypatch.setattr(store, "load", lambda *a, **k: [])
+    real_run = E.run
+    monkeypatch.setattr(E, "run", lambda text, **k: real_run("Show me my latest accumulator", **k))   # old answer
+    for m in (E, P, SV):
+        monkeypatch.delattr(m, "SOURCE_DIGEST")
+    assert all(m.API == F.EXPECTED_API for m in (E, P, SV)) and F.stale_reasons()
+    at = _page_run("Delete my latest accumulator")
+    assert F.stale_reasons() == [] and E.run is not real_run
+    body = _page_text(at) + "\n".join(h.value for h in at.subheader)
+    assert "The operator is read-only, so it cannot delete" in body and "Your latest saved accumulator" not in body
+
+
+def test_page_does_not_reload_current_modules(_page_env, monkeypatch):
+    from nba_edge.system_operator import freshness as F
+
+    def boom(m):
+        raise AssertionError(f"{m.__name__} was reloaded although it is current")
+    monkeypatch.setattr(F.importlib, "reload", boom)
+    at = _page_run("Show me NBA predictions")
+    assert at.dataframe
+
+
+def test_page_with_an_old_engine_reproduces_the_live_error_and_the_guard_fixes_it(_page_env, monkeypatch):
+    """The real mismatch: an old engine whose run() returns the old Result, which has no saved_filter at all."""
+    import dataclasses
+
+    from nba_edge import accumulator as acc
+    from nba_edge import mixed_slip_store as store
+    from nba_edge.system_operator import freshness as F
+    monkeypatch.setattr(acc, "load_slips", lambda *a, **k: [OLD4, NEW20])
+    monkeypatch.setattr(store, "load", lambda *a, **k: [])
+    new_fields = ("saved_filter", "saved_status", "saved_matches")
+    old_fields = [f for f in dataclasses.fields(E.Result) if f.name not in new_fields]
+    OldResult = dataclasses.make_dataclass("Result", [(f.name, f.type, dataclasses.field(
+        default=f.default, default_factory=f.default_factory)) for f in old_fields])
+    real_run = E.run
+
+    def old_run(*a, **k):
+        r = real_run(*a, **k)
+        return OldResult(**{f.name: getattr(r, f.name) for f in old_fields})
+    monkeypatch.setattr(E, "Result", OldResult)
+    monkeypatch.setattr(E, "run", old_run)
+    monkeypatch.delattr(E, "API")
+    assert "engine.Result has no saved_filter field" in F.stale_reasons()
+    # without the guard (the page before this fix): exactly the error seen on the live app
+    with monkeypatch.context() as m:
+        m.setattr(F, "current_modules", lambda: (E, P))
+        from streamlit.testing.v1 import AppTest
+        at = AppTest.from_file(PAGE, default_timeout=60)
+        at.run()
+        at.text_area(key="op_text").input("Show me my saved accumulators")    # any saved-slip result
+        at.button[0].click().run()
+        assert at.exception and "has no attribute 'saved_filter'" in at.exception[0].message
+    # with the guard: the operator modules are reloaded from disk and the page renders
+    at = _page_run("Show me my saved accumulators")
+    assert F.stale_reasons() == [] and E.run is not old_run and at.dataframe
+    at = _page_run("A nonexistent saved accumulator")
+    assert "cannot tell which saved slip you mean by 'nonexistent'" in _page_text(at)

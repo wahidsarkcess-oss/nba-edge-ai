@@ -9,9 +9,14 @@ guessed.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from dataclasses import asdict, dataclass, field, fields, replace
+from pathlib import Path
+
+API = 3   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 # the Accumulator Lab's settings (app_pages/accumulator.py): days slider 1-5 (default 5), minimum leg probability
 # slider 0.50-0.99 (default 0.70), at most 20 legs
