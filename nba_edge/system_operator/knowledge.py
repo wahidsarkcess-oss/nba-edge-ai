@@ -530,6 +530,12 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
         names = ", ".join(str(x.get("name") or x.get("booking_code") or x.get("id")) for _k, x in pending[:5])
         lines.append(f"Slips: {len(pending)} saved slip(s) still pending" + (f" ({names}" + (", ..." if len(pending)
                      > 5 else "") + ")" if pending else "") + ".")
+        from nba_edge import slip_reminders as SRM
+        close = SRM.items([x for k, x in items if k == "accumulator"], [x for k, x in items if k == "mixed slip"])
+        for c in close:
+            lines.append(f"Close to winning: {SRM.name(c['kind'], c['slip'])}, {c['won']} of {c['total']} legs won, "
+                         f"{len(c['left'])} left:")
+            lines += [f"  {SRM.leg_line(leg, _now(now))}" for leg in c["left"]]
         lines += notes
     except _Skip:
         pass

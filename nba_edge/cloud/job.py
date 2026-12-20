@@ -319,6 +319,18 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
                     storage.push(("db",))   # keep the sent record so the next run does not repeat it
         except Exception as exc:  # noqa: BLE001 - never break the pipeline over a notification
             print(f"mixed slip results: {type(exc).__name__}: {exc}", flush=True)
+        try:   # saved slips close to winning (no leg lost, one or two legs left) -> one message per stage (held in
+            # quiet hours). Reads the saved slips only; the sent record lives in the database.
+            if not quiet:
+                from nba_edge import slip_reminders
+                from nba_edge.leagues import health
+                sent = [key for title, body, key in slip_reminders.messages()
+                        if notify.send(title, body, tags="hourglass_flowing_sand", page="accumulator")]
+                if sent:
+                    health.mark_sent(sent)
+                    storage.push(("db",))   # keep the sent record so the next run does not repeat it
+        except Exception as exc:  # noqa: BLE001 - never break the pipeline over a notification
+            print(f"slip reminders: {type(exc).__name__}: {exc}", flush=True)
         if "run" in jobs:   # once a day: other leagues' picks for today
             from nba_edge.leagues import LEAGUES, daily, goals, messages
             enabled = daily.enabled_leagues()
