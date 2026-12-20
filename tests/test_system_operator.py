@@ -633,14 +633,16 @@ def test_a_requested_market_returns_exactly_that_market(db, text, sides):
                                          "outside_dates", "unsupported_sport", "kicked_off"}
 
 
-def test_a_screener_only_market_is_never_filled_with_another_market(db):
+def test_a_market_with_only_screener_estimates_is_never_filled_with_another_market(db):
+    # no goals prediction saved for these fixtures yet: only the live screener's estimates, which are never offered
     p = _run(db, "Show me 10 football selections over 1.5", pool_fn=_pool_fn(db, SCREENER)).proposal
     assert p.selected.empty                                            # nothing substituted for Over 1.5
     codes = dict(zip(p.excluded["key"], p.excluded["reason_code"], strict=True))
     assert codes["epl:501:o15"] == codes["epl:504:o15"] == "no_record_screener"
     assert codes["epl:501:dc1x"] == "market_not_requested"
     assert codes["epl:501:o05"] in ("no_record_screener", "market_not_requested")   # never selected either way
-    assert any("only as goals-screener estimates" in u for u in p.unmet)
+    assert any("No saved over 1.5 goals prediction qualifies" in u and "No other market was used instead" in u
+               for u in p.unmet)
 
 
 @pytest.mark.parametrize("text, name", [

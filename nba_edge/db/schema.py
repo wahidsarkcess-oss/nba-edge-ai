@@ -680,6 +680,39 @@ CREATE TABLE IF NOT EXISTS goals_flags (
 CREATE TRIGGER IF NOT EXISTS trg_goals_flags_immutable BEFORE UPDATE ON goals_flags
 BEGIN SELECT RAISE(ABORT, 'goals flags are immutable'); END;
 
+-- soccer goals predictions: the goals screener's estimate for each goals market, saved once per fixture, market and
+-- method version about 36 hours before kick-off (like league_predictions), then settled once from the final score.
+-- Immutable except the outcome columns; never deleted.
+CREATE TABLE IF NOT EXISTS goals_predictions (
+    goals_prediction_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    league         TEXT NOT NULL,
+    game_id        TEXT NOT NULL,
+    market         TEXT NOT NULL,                -- goals screener code: o05 o15 o25 u35 u45 u55 btts h1o05
+    created_at     TEXT NOT NULL,
+    model_version  TEXT NOT NULL,
+    game_date      TEXT,
+    tipoff_utc     TEXT,
+    home_id TEXT, home_name TEXT, away_id TEXT, away_name TEXT,
+    prob           REAL NOT NULL,                -- the screener's estimate at that moment
+    passes         INTEGER,                      -- screens passed (0-6; NULL with too little form)
+    form_games     INTEGER,
+    league_goals   REAL,                         -- competition goals per game behind the estimate
+    total_line     REAL, price REAL, odds_provider TEXT,  -- price at prediction time (Over 2.5 / Under 3.5 at the line)
+    home_score     REAL, away_score REAL, home_ht REAL, away_ht REAL, hit INTEGER, settled_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_goals_predictions ON goals_predictions(league, game_id, market, model_version);
+CREATE TRIGGER IF NOT EXISTS trg_goals_predictions_immutable
+BEFORE UPDATE OF league, game_id, market, created_at, model_version, game_date, tipoff_utc, home_id, home_name,
+                 away_id, away_name, prob, passes, form_games, league_goals, total_line, price, odds_provider
+ON goals_predictions
+BEGIN SELECT RAISE(ABORT, 'goals predictions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_goals_predictions_settle_once
+BEFORE UPDATE OF home_score, away_score, home_ht, away_ht, hit, settled_at ON goals_predictions
+WHEN OLD.settled_at IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'goals prediction already settled'); END;
+CREATE TRIGGER IF NOT EXISTS trg_goals_predictions_no_delete BEFORE DELETE ON goals_predictions
+BEGIN SELECT RAISE(ABORT, 'goals predictions cannot be deleted'); END;
+
 -- football odds history (part 4): ESPN's opening price once, then each change of the current pre-kickoff price.
 -- kind: open (the feed's own opening price, recorded the first time we see the game) | current (as captured)
 CREATE TABLE IF NOT EXISTS football_odds_history (

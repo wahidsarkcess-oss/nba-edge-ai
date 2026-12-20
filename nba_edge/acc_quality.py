@@ -127,7 +127,8 @@ def _split_key(key) -> tuple[str, str, str]:
 
 
 def _source(leg: dict) -> str:
-    """'model' (match-winner models) or 'goals screener' (soccer goals markets)."""
+    """'model' (match-winner models), 'goals record' (soccer goals markets with a saved goals prediction) or
+    'goals screener' (soccer goals markets estimated live)."""
     src = leg.get("source")
     if isinstance(src, str) and src:
         return src
@@ -161,7 +162,7 @@ def calibration_group(sport, side, source) -> tuple[str, str] | None:
     if sport in TWO_WAY_SPORTS:
         return (sport, "winner")
     if sport == "Soccer":
-        if source == "goals screener":
+        if source in ("goals screener", "goals record"):   # the same estimator, saved or not
             return ("Soccer goals", str(side))
         if side in ("home", "draw", "away"):
             return ("Soccer model", "1X2")
@@ -459,6 +460,14 @@ def load_facts(legs: pd.DataFrame, db_path: Path | None = None) -> dict:
                         if (r["league"], str(r["game_id"])) in want}
         except Exception:  # noqa: BLE001
             lg_preds = {}
+    goal_recs = {}
+    if any(_source(leg) == "goals record" for leg in legs.to_dict(orient="records")):
+        try:
+            from nba_edge.leagues.goals import saved_predictions
+            goal_recs = {(r["league"], str(r["game_id"]), r["market"]): r
+                         for r in saved_predictions(db_path).to_dict(orient="records")}
+        except Exception:  # noqa: BLE001
+            goal_recs = {}
     out = {}
     for leg in legs.to_dict(orient="records"):
         lg, gid, _code = _split_key(leg.get("key"))
@@ -476,6 +485,9 @@ def load_facts(legs: pd.DataFrame, db_path: Path | None = None) -> dict:
             src = _source(leg)
             if src == "goals screener":
                 pred_found, pred_at, settled = g is not None, g and g.get("updated_at"), False
+            elif src == "goals record":
+                p = goal_recs.get((lg, gid, _code))
+                pred_found, pred_at, settled = p is not None, p and p.get("created_at"), _present(p, "settled_at")
             else:
                 pred_found, pred_at, settled = p is not None, p and p.get("created_at"), _present(p, "settled_at")
             has_price = _num(leg.get("price")) is not None

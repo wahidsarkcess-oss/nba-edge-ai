@@ -57,8 +57,9 @@ for (_half, _kind, _line), _side in GOAL_LINES.items():
     MARKETS[f"goals_{_side}"] = (_side,)
     MARKET_LABEL[f"goals_{_side}"] = f"{'first-half ' if _half == 'first_half' else ''}{_kind} {_line:g} goals"
 MARKETS["btts"], MARKET_LABEL["btts"] = ("btts",), "both teams to score (yes)"
-# markets whose pool rows come only from the goals screener: estimates with no stored prediction record
-SCREENER_ONLY_SIDES = frozenset({*GOAL_LINES.values(), "btts"})
+# goals markets: traceable only once their estimate is saved (goals_predictions, ~36 h before kick-off); further
+# ahead the pool has only the goals screener's live estimates, which are never offered
+GOALS_SIDES = frozenset({*GOAL_LINES.values(), "btts"})
 
 
 SAVED_KINDS = ("accumulator", "mixed slip")

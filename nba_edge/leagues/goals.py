@@ -241,13 +241,15 @@ def value_label(r: dict) -> str | None:
     return f"{str(r['value_side']).title()} {r['total_line']:g}"
 
 
-def record_flags(league: str, db_path: Path | None = None, now=None, hours: float = 36) -> int:
-    """Store the first value flag of each fixture tipping off within ``hours`` (price at that moment)."""
+def record_flags(league: str, db_path: Path | None = None, now=None, hours: float = 36,
+                 df: pd.DataFrame | None = None) -> int:
+    """Store the first value flag of each fixture tipping off within ``hours`` (price at that moment). ``df`` may be
+    a ``screen_league`` result already computed in this cycle."""
     from datetime import UTC, datetime, timedelta
 
     from nba_edge.db import get_connection
     now = now or datetime.now(UTC)
-    df = screen_league(league, db_path)
+    df = screen_league(league, db_path) if df is None else df
     if df.empty:
         return 0
     v = df[df["value"] & (df["status"] == "scheduled") & (df["t"] > now) & (df["t"] <= now + timedelta(hours=hours))]
@@ -260,6 +262,108 @@ def record_flags(league: str, db_path: Path | None = None, now=None, hours: floa
     with get_connection(db_path) as conn:
         cur = conn.executemany("INSERT OR IGNORE INTO goals_flags VALUES (?,?,?,?,?,?,?,?)", rows)
         return cur.rowcount
+
+
+# Saved goals predictions (table goals_predictions): the estimate of every goals market, frozen once per fixture,
+# market and method version shortly before kick-off, so that a goals leg can be traced to a stored record and graded
+# afterwards. Double chance is not saved here: it comes from the soccer model's own saved prediction.
+GOALS_VERSION = "goals-screener-v1"
+SAVED_MARKETS = tuple(m for m in [*MARKETS, *EXTRA] if not m.startswith("dc"))
+_PRED_COLS = ("league", "game_id", "market", "created_at", "model_version", "game_date", "tipoff_utc", "home_id",
+              "home_name", "away_id", "away_name", "prob", "passes", "form_games", "league_goals", "total_line",
+              "price", "odds_provider")
+
+
+def leg_price(market: str, r: dict):
+    """The bookmaker price of a goals market, where one exists: Over 2.5 / Under 3.5 at the posted total line."""
+    if market == "o25" and r.get("total_line") == 2.5:
+        return r.get("total_over")
+    if market == "u35" and r.get("total_line") == 3.5:
+        return r.get("total_under")
+    return np.nan
+
+
+def _plain(v):
+    if v is None:
+        return None
+    if hasattr(v, "item"):
+        v = v.item()
+    return None if isinstance(v, float) and np.isnan(v) else v
+
+
+def record_predictions(league: str, db_path: Path | None = None, now=None, hours: float = 36,
+                       df: pd.DataFrame | None = None) -> int:
+    """Save the estimate of every goals market for fixtures kicking off within ``hours`` that have no saved goals
+    prediction from this method version yet. Existing records are never changed. Returns the number saved."""
+    from datetime import UTC, datetime, timedelta
+
+    from nba_edge.db import get_connection
+    now = now or datetime.now(UTC)
+    df = screen_league(league, db_path) if df is None else df
+    if df.empty:
+        return 0
+    up = df[(df["status"] == "scheduled") & (df["t"] > now) & (df["t"] <= now + timedelta(hours=hours))]
+    stamp = now.isoformat(timespec="seconds")
+    rows = []
+    for r in up.to_dict(orient="records"):
+        for m in SAVED_MARKETS:
+            p = _plain(r.get(f"p_{m}"))
+            if p is None:
+                continue
+            price = _plain(leg_price(m, r))
+            rec = {"league": league, "game_id": str(r["game_id"]), "market": m, "created_at": stamp,
+                   "model_version": GOALS_VERSION, "game_date": _plain(r.get("game_date")),
+                   "tipoff_utc": _plain(r.get("tipoff_utc")), "home_id": _plain(r.get("home_id")),
+                   "home_name": _plain(r.get("home_name")), "away_id": _plain(r.get("away_id")),
+                   "away_name": _plain(r.get("away_name")), "prob": float(p), "passes": _plain(r.get("passes")),
+                   "form_games": _plain(r.get("form_games")), "league_goals": _plain(r.get("league_goals")),
+                   "total_line": _plain(r.get("total_line")) if price is not None else None, "price": price,
+                   "odds_provider": _plain(r.get("odds_provider")) if price is not None else None}
+            rows.append(tuple(rec[c] for c in _PRED_COLS))
+    if not rows:
+        return 0
+    with get_connection(db_path) as conn:
+        cur = conn.executemany(f"INSERT OR IGNORE INTO goals_predictions({','.join(_PRED_COLS)}) "
+                               f"VALUES ({','.join('?' * len(_PRED_COLS))})", rows)
+        return cur.rowcount
+
+
+def settle_predictions(league: str, db_path: Path | None = None, now=None) -> int:
+    """Settle saved goals predictions whose match is final (90 minutes: games decided after extra time are stored as
+    'final_et' and never settled, as for the result predictions). First-half markets wait for the half-time score.
+    Each record is settled once. Returns the number settled."""
+    from datetime import UTC, datetime
+
+    from nba_edge.db import get_connection
+    stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
+    p = read_sql("""SELECT p.goals_prediction_id, p.market, g.home_score, g.away_score, h.home_ht, h.away_ht
+                    FROM goals_predictions p
+                    JOIN league_games g ON g.league = p.league AND g.game_id = p.game_id
+                    LEFT JOIN league_halftime h ON h.league = p.league AND h.game_id = p.game_id
+                    WHERE p.league = ? AND p.settled_at IS NULL AND g.status = 'final'
+                      AND g.home_score IS NOT NULL AND g.away_score IS NOT NULL""", (league,), path=db_path)
+    rows = []
+    for r in p.to_dict(orient="records"):
+        hs, as_, hh, ah = r["home_score"], r["away_score"], _plain(r["home_ht"]), _plain(r["away_ht"])
+        h1 = hh + ah if hh is not None and ah is not None else None
+        if r["market"] == "h1o05" and h1 is None:
+            continue
+        hit = (_hits(hs, as_, h1) | _extra_hits(hs, as_)).get(r["market"])
+        if hit is None:
+            continue
+        rows.append((hs, as_, hh, ah, int(bool(hit)), stamp, int(r["goals_prediction_id"])))
+    if not rows:
+        return 0
+    with get_connection(db_path) as conn:
+        cur = conn.executemany("UPDATE goals_predictions SET home_score=?, away_score=?, home_ht=?, away_ht=?, hit=?, "
+                               "settled_at=? WHERE goals_prediction_id=? AND settled_at IS NULL", rows)
+        return cur.rowcount
+
+
+def saved_predictions(db_path: Path | None = None) -> pd.DataFrame:
+    """The latest saved goals prediction per league, fixture and market (the record a goals leg is traced to)."""
+    p = read_sql("SELECT * FROM goals_predictions ORDER BY goals_prediction_id", path=db_path)
+    return p.drop_duplicates(["league", "game_id", "market"], keep="last") if not p.empty else p
 
 
 def value_record(db_path: Path | None = None) -> pd.DataFrame:
