@@ -2,8 +2,9 @@
 
 The operator reads the request with a rules-based parser (no AI service, no network), retrieves the Accumulator
 Builder's own pool in its own order, traces every selection to its stored prediction record, applies the filters and
-checks the result with the existing combination maths, leg checks and mixed-slip rules. It never creates or changes a
-prediction, never saves a slip and never places a bet. All logic lives in ``nba_edge.system_operator``.
+checks the result with the existing combination maths, leg checks and mixed-slip rules. Questions about the app
+(results, accuracy, data freshness, models, pages) are answered from stored records (``knowledge``). It never creates
+or changes a prediction, never saves a slip and never places a bet. All logic lives in ``nba_edge.system_operator``.
 """
 
 import importlib
@@ -22,8 +23,9 @@ E, P = freshness.current_modules()
 
 access.require("internal_pages")
 
-st.caption("Ask for predictions the system has already made: how many, which sports, which days, odds limits and a "
-           "combined odds target. The operator retrieves and filters them; it is not another prediction engine. "
+st.caption("Ask for predictions the system has already made (how many, which sports, which days, odds limits, a "
+           "combined odds target), or ask about the app: your results, accuracy, data freshness, models and pages. "
+           "The operator retrieves, filters and answers from stored records; it is not another prediction engine. "
            "**Informational only - not betting advice.**")
 st.info(E.READ_ONLY, icon=":material/lock:")
 
@@ -37,6 +39,7 @@ with st.form("op_form", border=True):
     text = st.text_area("Your request", key="op_text", height=90,
                         placeholder=P.EXAMPLES[0])
     st.caption("Examples: " + " · ".join(f"*{e}*" for e in P.EXAMPLES))
+    st.caption("Questions: " + " · ".join(f"*{e}*" for e in E.K.EXAMPLES) + " · *help*")
     submitted = st.form_submit_button("Run request", type="primary", icon=":material/play_arrow:")
 
 if submitted:
@@ -46,6 +49,20 @@ if not request:
     st.stop()
 
 res = E.run(request, pool_fn=_pool)
+
+if res.kind == "answer":
+    a = res.answer
+    with st.container(border=True):
+        st.markdown(f"**{a.title}**")
+        if a.lines:
+            st.markdown("\n".join(f"- {x}" for x in a.lines))
+    if a.table is not None and len(a.table):
+        st.dataframe(a.table, hide_index=True, width="stretch", column_config={
+            "Won": st.column_config.NumberColumn(format="percent"),
+            "Average stated chance": st.column_config.NumberColumn(format="percent")})
+    if a.source:
+        st.caption(f"Source: {a.source} Read-only; nothing was changed.")
+    st.stop()
 
 if res.interpretation:
     with st.container(border=True):
