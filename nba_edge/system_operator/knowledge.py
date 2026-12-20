@@ -466,13 +466,23 @@ def _slip_loss_answer(text: str, db_path=None, saved_loaders=None) -> Answer:
 
 
 # ---------------------------------------------------------------- entry point
+class _Skip(Exception):
+    """A briefing part that was not asked for."""
+
+
 def _today_window(now=None):
     from nba_edge.system_operator import constraints as C
     from nba_edge.system_operator import retrieval as R
     return R.window(C.Constraints(scope="today"), _now(now))
 
 
-def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None) -> Answer:
+def briefing(db_path=None, now=None, saved_loaders=None, pool_fn=None, include_slips: bool = True) -> Answer:
+    """The daily briefing, also shown on the home page ("Today at a glance"). ``include_slips=False`` leaves out the
+    saved-slips line (for a place without a data store, where there are no saved slips to read)."""
+    return _briefing_answer(db_path, now, saved_loaders, pool_fn, include_slips)
+
+
+def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, include_slips: bool = True) -> Answer:
     """Today's strongest existing selections, yesterday's settled results, slips still pending and stale data. Each
     part is read on its own: one that cannot be read is said plainly and the others are still shown."""
     lines, table = [], None
@@ -513,12 +523,16 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None) -
         lines.append(f"Yesterday's results could not be read ({type(e).__name__}: {e}).")
     # 3. saved slips still pending
     try:
+        if not include_slips:
+            raise _Skip
         items, notes = _slips("", db_path, saved_loaders)
         pending = [(k, x) for k, x in items if x.get("status", "pending") == "pending"]
         names = ", ".join(str(x.get("name") or x.get("booking_code") or x.get("id")) for _k, x in pending[:5])
         lines.append(f"Slips: {len(pending)} saved slip(s) still pending" + (f" ({names}" + (", ..." if len(pending)
                      > 5 else "") + ")" if pending else "") + ".")
         lines += notes
+    except _Skip:
+        pass
     except Exception as e:  # noqa: BLE001
         lines.append(f"Saved slips could not be read ({type(e).__name__}: {e}).")
     # 4. data freshness
