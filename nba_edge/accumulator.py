@@ -1,8 +1,9 @@
 """Accumulator (combined selection) builder: legs from every sport over the next days, combined probability and price.
 
 Pool of legs (upcoming only):
-* soccer goals markets - every Goals Screener market for fixtures in the window (estimates as on the screener);
-  Over 2.5 / Under 3.5 carry the bookmaker price when that is the posted total line;
+* soccer goals markets - every Goals Screener market for fixtures in the window. A market whose estimate was saved
+  (``goals_predictions``, ~36 h ahead) shows the saved estimate and price; later fixtures show the screener's current
+  estimate. Over 2.5 / Under 3.5 carry the bookmaker price when that is the posted total line;
 * soccer match result - home / draw / away and double chance from the soccer model (predicted ~36 h ahead), with
   DraftKings prices for home / draw / away;
 * NBA, NFL, NHL and college basketball - the model's pick with the price saved at prediction (~24-36 h ahead).
@@ -35,27 +36,46 @@ COLS = ["key", "match_key", "sport", "competition", "match", "t", "market", "sid
 NBA_EXTRA = ["value", "beats_market"]
 
 
+def _saved_goals(db_path) -> dict:
+    """{(league, game_id, market): the latest saved, unsettled goals prediction} (``goals_predictions``)."""
+    from nba_edge.leagues.goals import saved_predictions
+    try:
+        p = saved_predictions(db_path)
+    except Exception:  # noqa: BLE001 - a database without the table (or unreadable) has no saved goals predictions
+        return {}
+    if p.empty:
+        return {}
+    p = p[p["settled_at"].isna()]
+    return {(r["league"], str(r["game_id"]), r["market"]): r for r in p.to_dict(orient="records")}
+
+
 def _soccer_goals(now, end, db_path) -> pd.DataFrame:
-    from nba_edge.leagues.goals import EXTRA, MARKETS, screen
+    """Goals legs. A market with a saved goals prediction (made ~36 h before kick-off) shows that record's
+    probability, price and kick-off (source "goals record", traceable like the model's result legs); every other
+    market shows the screener's current estimate (source "goals screener", not traceable)."""
+    from nba_edge.leagues.goals import EXTRA, MARKETS, leg_price, screen
     df = screen(db_path=db_path)
     if df.empty:
         return pd.DataFrame(columns=COLS)
     up = df[(df["status"] == "scheduled") & (df["t"] > now) & (df["t"] <= end)]
+    saved = _saved_goals(db_path) if len(up) else {}
     rows = []
     for r in up.to_dict(orient="records"):
         for m, label in {**MARKETS, **EXTRA}.items():
             p = r.get(f"p_{m}")
             if p is None or pd.isna(p) or m.startswith("dc"):   # double chance comes from the model pool below
                 continue
-            price = np.nan
-            if m == "o25" and r.get("total_line") == 2.5:
-                price = r.get("total_over")
-            elif m == "u35" and r.get("total_line") == 3.5:
-                price = r.get("total_under")
-            rows.append({"key": f"{r['league']}:{r['game_id']}:{m}", "match_key": f"{r['league']}:{r['game_id']}",
-                         "sport": "Soccer", "competition": LEAGUES[r["league"]]["label"],
-                         "match": f"{r['home_name']} vs {r['away_name']}", "t": r["t"], "market": label, "side": m,
-                         "prob": float(p), "price": price, "source": "goals screener"})
+            base = {"key": f"{r['league']}:{r['game_id']}:{m}", "match_key": f"{r['league']}:{r['game_id']}",
+                    "sport": "Soccer", "competition": LEAGUES[r["league"]]["label"],
+                    "match": f"{r['home_name']} vs {r['away_name']}", "market": label, "side": m}
+            rec = saved.get((r["league"], str(r["game_id"]), m))
+            t_rec = pd.to_datetime(rec.get("tipoff_utc"), utc=True, errors="coerce") if rec else None
+            if rec is not None and pd.notna(t_rec):
+                rows.append({**base, "t": t_rec, "prob": float(rec["prob"]), "price": rec.get("price"),
+                             "source": "goals record"})
+            else:
+                rows.append({**base, "t": r["t"], "prob": float(p), "price": leg_price(m, r),
+                             "source": "goals screener"})
     return pd.DataFrame(rows, columns=COLS)
 
 

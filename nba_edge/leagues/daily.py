@@ -6,6 +6,8 @@ Every pipeline run calls ``cycle(league)``; each step is idempotent:
     predict   every scheduled game tipping off within ``NBA_EDGE_LEAGUE_HORIZON_HOURS`` (default 36) that has no
               prediction from the current model version yet; the odds stored at that moment are saved with it
     settle    fill the final score and whether the pick was right
+    goals     (soccer) save the goals screener's estimate of every goals market for games within the same horizon
+              (table ``goals_predictions``, once per game and market) and settle saved ones from the final score
 On the first run for a league (fewer than ``MIN_HISTORY`` final games stored) the previous and current season
 are backfilled first, because the rating model needs them.
 """
@@ -311,7 +313,13 @@ def cycle(league: str, db_path: Path | None = None, now: datetime | None = None,
     out["halftime"] = fetch_halftime(league, db_path)
     if LEAGUES[league].get("three_way"):
         from nba_edge.leagues import goals
-        out["value_flags"] = goals.record_flags(league, db_path, now)
+        df = goals.screen_league(league, db_path)
+        out["value_flags"] = goals.record_flags(league, db_path, now, df=df)
+        try:   # saved goals predictions: a failure here never stops the rest of the cycle
+            out["goals_settled"] = goals.settle_predictions(league, db_path, now)
+            out["goals_predicted"] = goals.record_predictions(league, db_path, now, horizon_hours(), df=df)
+        except Exception as exc:  # noqa: BLE001 - reported in the cycle's counts
+            out["goals_error"] = f"{type(exc).__name__}: {exc}"
     return out
 
 

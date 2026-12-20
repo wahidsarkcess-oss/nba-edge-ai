@@ -36,7 +36,8 @@ SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this
 REASONS = {
     "sport_not_requested": "Sport not requested.",
     "unsupported_sport": "{sport} is not supported by the operator (NBA and football with a draw estimate only).",
-    "no_record_screener": "Goals-screener estimate with no stored prediction record, so it cannot be traced.",
+    "no_record_screener": "Goals-screener estimate with no saved goals prediction yet (goals predictions are saved "
+                          "about 36 hours before kick-off), so it cannot be traced.",
     "outside_dates": "Kicks off outside the requested dates.",
     "kicked_off": "Kick-off has passed or its time is unreadable.",
     "invalid_prob": "The system probability is missing or invalid.",
@@ -60,7 +61,7 @@ REASON_ORDER = list(REASONS)
 REASON_LABELS = {
     "sport_not_requested": "Sport not requested",
     "unsupported_sport": "Sport not supported by the operator",
-    "no_record_screener": "Goals-screener estimate with no stored prediction record",
+    "no_record_screener": "Goals-screener estimate with no saved goals prediction yet",
     "outside_dates": "Kicks off outside the requested dates",
     "kicked_off": "Kick-off has passed or its time is unreadable",
     "invalid_prob": "System probability missing or invalid",
@@ -151,7 +152,7 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         if sport not in c.sports:
             drop(r, "sport_not_requested")
             continue
-        if r.get("source") != "model":
+        if r.get("source") not in R.TRACEABLE_SOURCES:
             drop(r, "no_record_screener")
             continue
         t = R._ts(r.get("t"))
@@ -223,17 +224,19 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         unmet.append(f"You asked for {c.count} selections; only {len(take)} qualif"
                      f"{'ies' if len(take) == 1 else 'y'} under your filters. No selections were added to make up "
                      "the difference.")
-    screener_only = [C.MARKET_LABEL[m] for m in c.markets if set(C.MARKETS[m]) <= C.SCREENER_ONLY_SIDES]
-    if screener_only:
-        unmet.append(f"{', '.join(screener_only).capitalize()} exist{'s' if len(screener_only) == 1 else ''} only as "
-                     "goals-screener estimates, which have no stored prediction record, so none can be returned. No "
-                     "other market was used instead.")
+    taken_sides = {r.get("side") for r in take}
+    goals_none = [C.MARKET_LABEL[m] for m in c.markets
+                  if set(C.MARKETS[m]) <= C.GOALS_SIDES and not set(C.MARKETS[m]) & taken_sides]
+    if goals_none:
+        unmet.append(f"No saved {', '.join(goals_none)} prediction qualifies. Goals predictions are saved about 36 "
+                     "hours before kick-off; fixtures further ahead have only goals-screener estimates, which cannot "
+                     "be traced. No other market was used instead.")
     unmet += combined.pop("_unmet")
     checks, leg_checks = _checks(selected, pool, c, w, now_ts, db_path, combined, disclosures)
     n_screener = sum(1 for e in excluded if e["reason_code"] == "no_record_screener")
     if n_screener:
-        disclosures.append(f"{n_screener} goals-screener estimate(s) were left out: they have no stored prediction "
-                           "record to trace.")
+        disclosures.append(f"{n_screener} goals-screener estimate(s) were left out: no goals prediction has been "
+                           "saved for them yet (saved about 36 hours before kick-off), so there is no record to trace.")
     if len(selected):
         disclosures.append(PRICE_NOTE)
     if (selected["sport"] == "NBA").any() if len(selected) else False:
@@ -247,6 +250,10 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         disclosures.append("Football confidence is the Prediction Terminal's label for the match pick (strong 65%+, "
                            "moderate 55-65%, lean 45-55%, toss-up below 45%), not a rating of the selection itself. "
                            "NBA confidence is the label stored with the NBA prediction.")
+    if (selected["source_table"] == "goals_predictions").any() if len(selected) else False:
+        disclosures.append("Goals selections are the goals screener's estimates as saved about 36 hours before "
+                           "kick-off (the league's recent rate adjusted for the screens passed); they have no "
+                           "confidence label.")
     n_failed = sum(1 for e in excluded if e["reason_code"] in ("failed_check", "checks_unavailable"))
     if n_failed:
         disclosures.append(f"{n_failed} selection(s) failed a mandatory check and were left out (see Excluded); the "

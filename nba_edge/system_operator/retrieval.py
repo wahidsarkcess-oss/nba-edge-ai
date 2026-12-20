@@ -17,8 +17,12 @@ the latest record per game as the pool does, and checks that the leg still match
 
 A price that cannot be traced makes the leg a record mismatch: it is excluded, never shown with an unexplained price.
 
-Goals-screener legs have no stored prediction record (they are estimates computed from match data when the screener
-runs), so they are never traced and the operator excludes them. Read-only: SELECT statements only.
+  * football goals markets (source "goals record"): the leg's probability, price and kick-off must be the saved goals
+    prediction's (``goals_predictions``, the latest per fixture and market, as the pool reads it).
+
+Goals-screener legs without a saved goals prediction (source "goals screener": fixtures beyond the ~36-hour saving
+horizon) are estimates computed from match data when the screener runs, so they are never traced and the operator
+excludes them. Read-only: SELECT statements only.
 """
 
 from __future__ import annotations
@@ -40,6 +44,8 @@ from nba_edge.system_operator import constraints as C
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 TOL = 1e-9
+# pool sources whose legs are traced to a stored record; anything else (the live goals screener) is never offered
+TRACEABLE_SOURCES = frozenset({"model", "goals record"})
 
 
 def _utc(now) -> datetime:
@@ -133,7 +139,9 @@ def trace(legs: pd.DataFrame, db_path: Path | None = None) -> list[dict]:
     keys = [(r["key"], *split_key(r["key"])) for r in legs.to_dict("records")]
     nba_ids = sorted({g for _, lg, g, _ in keys if lg == "nba" and g})
     lg_ids = sorted({g for _, lg, g, _ in keys if lg and lg != "nba" and g})
-    nba, lgp, quotes = {}, {}, None
+    nba, lgp, quotes, gp = {}, {}, None, {}
+    goal_ids = sorted({g for (_, lg, g, _), r in zip(keys, legs.to_dict("records"), strict=True)
+                       if r.get("source") == "goals record" and g})
     if nba_ids:
         q = ",".join("?" * len(nba_ids))
         p = read_sql(f"SELECT * FROM predictions WHERE game_id IN ({q}) ORDER BY prediction_id", tuple(nba_ids),
@@ -146,8 +154,17 @@ def trace(legs: pd.DataFrame, db_path: Path | None = None) -> list[dict]:
                      tuple(lg_ids), path=db_path)
         lgp = {(r["league"], str(r["game_id"])): r
                for r in p.drop_duplicates(["league", "game_id"], keep="last").to_dict("records")}
+    if goal_ids:
+        q = ",".join("?" * len(goal_ids))
+        p = read_sql(f"SELECT * FROM goals_predictions WHERE game_id IN ({q}) ORDER BY goals_prediction_id",
+                     tuple(goal_ids), path=db_path)
+        gp = {(r["league"], str(r["game_id"]), r["market"]): r
+              for r in p.drop_duplicates(["league", "game_id", "market"], keep="last").to_dict("records")}
     for leg in legs.to_dict("records"):
         lg, gid, code = split_key(leg["key"])
+        if leg.get("source") == "goals record":
+            out.append(_trace_goals(leg, gp.get((lg, gid, code))))
+            continue
         if leg.get("source") != "model":
             out.append({"ok": False, "reason": "no_record_screener"})
             continue
@@ -156,16 +173,47 @@ def trace(legs: pd.DataFrame, db_path: Path | None = None) -> list[dict]:
     return out
 
 
-def _common(leg: dict, rec: dict | None, table: str) -> dict | None:
+def _common(leg: dict, rec: dict | None, table: str, id_col: str = "prediction_id") -> dict | None:
     if rec is None:
         return {"ok": False, "reason": "no_record"}
     if pd.notna(rec.get("settled_at")) and rec.get("settled_at") not in (None, ""):
-        return {"ok": False, "reason": "record_settled", "prediction_id": int(rec["prediction_id"])}
+        return {"ok": False, "reason": "record_settled", "prediction_id": int(rec[id_col])}
     t_rec, t_leg = _ts(rec.get("tipoff_utc")), _ts(leg.get("t"))
     if t_rec is None or t_leg is None or t_rec != t_leg:
-        return {"ok": False, "reason": "record_mismatch", "prediction_id": int(rec["prediction_id"]),
+        return {"ok": False, "reason": "record_mismatch", "prediction_id": int(rec[id_col]),
                 "detail": "kick-off time differs from the stored record"}
     return None
+
+
+def _trace_goals(leg: dict, rec: dict | None) -> dict:
+    """A goals leg against its saved goals prediction: the probability must be the saved estimate and a price the
+    price saved with it. Goals markets have no confidence label (the Terminal labels match results only)."""
+    bad = _common(leg, rec, "goals_predictions", "goals_prediction_id")
+    if bad:
+        return bad
+    pid = int(rec["goals_prediction_id"])
+    passes = _num(rec.get("passes"))
+    basis = (f"goals screener estimate saved {str(rec.get('created_at'))[:16]} UTC; "
+             + (f"{int(passes)}/6 screens passed" if passes is not None else "too little recent form for the screens"))
+    base = {"prediction_id": pid, "table": "goals_predictions", "model_version": rec.get("model_version"),
+            "created_at": rec.get("created_at"), "stored_prob": _num(rec.get("prob")), "raw_prob": None,
+            "adjusted_prob": None, "confidence": None, "confidence_basis": basis,
+            "price_source": "no price stored with the goals prediction", "price_ref": None}
+    expect = base["stored_prob"]
+    if expect is None or _num(leg.get("prob")) is None or abs(float(leg["prob"]) - expect) > TOL:
+        return {**base, "ok": False, "reason": "record_mismatch", "detail": "probability differs from the record"}
+    leg_price, rec_price = _num(leg.get("price")), _num(rec.get("price"))
+    if leg_price is not None:
+        if rec_price is None or abs(rec_price - leg_price) > TOL:
+            return {**base, "ok": False, "reason": "record_mismatch", "detail": "price differs from the record"}
+        prov = rec.get("odds_provider") or "provider not stored"
+        base["price_ref"] = {"bookmaker": rec.get("odds_provider"), "captured_at": rec.get("created_at"),
+                             "column": "goals_predictions.price", "prediction_id": pid}
+        base["price_source"] = (f"{prov} total-goals price stored with goals prediction #{pid} at "
+                                f"{str(rec.get('created_at'))[:16]} UTC")
+    elif rec_price is not None:
+        return {**base, "ok": False, "reason": "record_mismatch", "detail": "price differs from the record"}
+    return {**base, "ok": True}
 
 
 def nba_quotes(game_ids: list[str], db_path) -> pd.DataFrame | None:
