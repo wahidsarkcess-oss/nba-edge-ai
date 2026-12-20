@@ -15,7 +15,7 @@ import re
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 
-API = 4   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+API = 5   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 # the Accumulator Lab's settings (app_pages/accumulator.py): days slider 1-5 (default 5), minimum leg probability
@@ -60,6 +60,52 @@ MARKETS["btts"], MARKET_LABEL["btts"] = ("btts",), "both teams to score (yes)"
 # goals markets: traceable only once their estimate is saved (goals_predictions, ~36 h before kick-off); further
 # ahead the pool has only the goals screener's live estimates, which are never offered
 GOALS_SIDES = frozenset({*GOAL_LINES.values(), "btts"})
+# NBA rows in the pool carry only the match-winner sides
+NBA_SIDES = frozenset({"home", "away"})
+
+
+def market_group(sport: str | None, side: str | None) -> str:
+    """The market a pool row belongs to, for "different markets" / "at most N per market": NBA match winner,
+    football match winner, draw, double chance (1X, 12 and X2 together), each goals line, both teams to score."""
+    if sport == "NBA":
+        return "NBA match winner"
+    if side in ("home", "away"):
+        return "football match winner"
+    if side == "draw":
+        return "draw"
+    if str(side).startswith("dc"):
+        return "double chance"
+    if side == "btts":
+        return MARKET_LABEL["btts"]
+    return MARKET_LABEL.get(f"goals_{side}", str(side))
+
+
+def group_sides(key: str) -> tuple[str | None, frozenset]:
+    """A per-group count's key ("NBA", "Soccer" or a market key) as (sport or None, sides or empty for every side)."""
+    if key in SPORTS:
+        return key, frozenset()
+    return None, frozenset(MARKETS[key])
+
+
+def in_group(key: str, sport: str | None, side: str | None) -> bool:
+    g_sport, sides = group_sides(key)
+    return (g_sport is None or sport == g_sport) and (not sides or side in sides)
+
+
+def groups_overlap(a: str, b: str) -> bool:
+    """Whether one pool row could count towards both groups (they must not, so every row has one group)."""
+    sa, xa = group_sides(a)
+    sb, xb = group_sides(b)
+    if sa and sb:
+        return sa == sb
+    if sa or sb:                       # a sport and a market: overlap when that sport has one of the market's sides
+        sport, sides = (sa, xb) if sa else (sb, xa)
+        return bool(sides & NBA_SIDES) if sport == "NBA" else True
+    return bool(xa & xb)
+
+
+def group_label(key: str) -> str:
+    return SPORT_LABEL[key] if key in SPORTS else MARKET_LABEL[key]
 
 
 SAVED_KINDS = ("accumulator", "mixed slip")
@@ -166,6 +212,11 @@ class Constraints:
     min_combined_odds: float | None = None
     max_combined_odds: float | None = None
     markets: tuple[str, ...] = ()            # empty: every market
+    # (sport or market key, number of selections) for "2 over 1.5 and 2 BTTS" / "3 NBA and 3 football": the
+    # selections are taken in the system's order, each group up to its own number; a short group is never filled
+    market_counts: tuple[tuple[str, int], ...] = ()
+    max_per_market: int | None = None        # "from different markets" (1) / "at most 2 per market" (see market_group)
+    open_sports: tuple[str, ...] = ()        # named sports with no market of their own: every market of that sport
     timezone: str = TIMEZONE
     defaults_used: tuple[str, ...] = field(default=())
     saved_query: SavedQuery | None = None    # saved-slip requests only: which saved slip is meant
@@ -179,6 +230,7 @@ class Constraints:
     def to_dict(self) -> dict:
         d = asdict(self)
         d["sports"], d["markets"], d["defaults_used"] = list(self.sports), list(self.markets), list(self.defaults_used)
+        d["market_counts"], d["open_sports"] = [list(g) for g in self.market_counts], list(self.open_sports)
         return d
 
 
@@ -213,6 +265,7 @@ def validate(c: Constraints) -> Constraints:
         p.append("the minimum combined odds are above the maximum")
     if any(m not in MARKETS for m in c.markets):
         p.append("unknown market filter")
+    p += _group_problems(c)
     if c.timezone != TIMEZONE:
         p.append(f"the operator works in {TIMEZONE} time")
     if c.intent == "proposal" and c.count is None:
@@ -229,6 +282,40 @@ def validate(c: Constraints) -> Constraints:
     return c
 
 
+def _group_problems(c: Constraints) -> list[str]:
+    p: list[str] = []
+    if not isinstance(c.market_counts, tuple) or not all(
+            isinstance(g, tuple) and len(g) == 2 and isinstance(g[0], str) and isinstance(g[1], int)
+            and not isinstance(g[1], bool) for g in c.market_counts):
+        return ["the numbers per market must be pairs of a sport or market and a whole number"]
+    keys = [k for k, _n in c.market_counts]
+    if c.market_counts:
+        if any(k not in SPORTS and k not in MARKETS for k, _n in c.market_counts):
+            p.append("unknown sport or market in the numbers per market")
+        elif len(set(keys)) != len(keys):
+            p.append("a sport or market was given two numbers")
+        elif any(groups_overlap(a, b) for i, a in enumerate(keys) for b in keys[i + 1:]):
+            p.append("the numbers per market overlap (one selection could count for two of them)")
+        elif any(k in SPORTS and k not in c.sports for k in keys) or \
+                any(k in MARKETS and k not in c.markets for k in keys):
+            p.append("every sport or market with a number must also be requested")
+        if any(not 1 <= n <= MAX_LEGS for _k, n in c.market_counts):
+            p.append(f"each number per market must be 1 to {MAX_LEGS}")
+        total = sum(n for _k, n in c.market_counts)
+        if c.count is not None and c.count != total:
+            p.append(f"the numbers per market add up to {total}, not {c.count}")
+        if c.max_per_market is not None:
+            p.append("give either numbers per market or a limit per market, not both")
+    if c.max_per_market is not None and (not isinstance(c.max_per_market, int) or isinstance(c.max_per_market, bool)
+                                         or not 1 <= c.max_per_market <= MAX_LEGS):
+        p.append(f"the limit per market must be 1 to {MAX_LEGS}")
+    if not isinstance(c.open_sports, tuple) or any(s not in c.sports for s in c.open_sports):
+        p.append("a sport open to every market must be one of the requested sports")
+    if (c.market_counts or c.max_per_market is not None) and c.intent not in ("proposal", "list"):
+        p.append("numbers or limits per market belong to a request for selections")
+    return p
+
+
 def from_dict(d: dict) -> Constraints:
     """Strict construction from plain data: unknown fields or wrong types are refused, then ``validate`` runs."""
     if not isinstance(d, dict):
@@ -238,7 +325,12 @@ def from_dict(d: dict) -> Constraints:
     if unknown:
         raise ConstraintError([f"unknown field(s): {', '.join(unknown)}"])
     kw = dict(d)
-    for k in ("sports", "markets", "defaults_used"):
+    if "market_counts" in kw:
+        mc = kw["market_counts"]
+        if not isinstance(mc, (list, tuple)) or not all(isinstance(g, (list, tuple)) and len(g) == 2 for g in mc):
+            raise ConstraintError(["market_counts must be a list of [sport or market, number] pairs"])
+        kw["market_counts"] = tuple(tuple(g) for g in mc)
+    for k in ("sports", "markets", "defaults_used", "open_sports"):
         if k in kw:
             if not isinstance(kw[k], (list, tuple)) or not all(isinstance(x, str) for x in kw[k]):
                 raise ConstraintError([f"{k} must be a list of names"])
@@ -282,6 +374,17 @@ def describe(c: Constraints) -> list[str]:
                      + _range(c.min_combined_odds, c.max_combined_odds))
     if c.markets:
         lines.append("Markets: " + ", ".join(MARKET_LABEL[m] for m in c.markets))
+    for s in c.open_sports:
+        lines.append(f"{SPORT_LABEL[s]}: any market (no {SPORT_LABEL[s]} market was named; the market filter applies "
+                     f"to {' and '.join(SPORT_LABEL[x] for x in c.sports if x != s) or 'the other sport'} only)")
+    if c.market_counts:
+        lines.append("Selections per group: " + ", ".join(f"{n} {group_label(k)}" for k, n in c.market_counts)
+                     + " (each group in the system's own order; a group that falls short is never filled from "
+                       "another)")
+    if c.max_per_market is not None:
+        lines.append(f"At most {c.max_per_market} selection{'s' if c.max_per_market != 1 else ''} per market (NBA "
+                     "match winner, football match winner, draw, double chance, each goals line and both teams to "
+                     "score each count as one market)")
     if c.intent == "proposal" or c.count is not None:
         lines.append("One selection per match (the highest-ranked one that passes every check)")
     else:

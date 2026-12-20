@@ -7,7 +7,11 @@ slip's blocking leg rules). A row that fails a mandatory check is excluded with 
 qualifying row takes its place. For an accumulator ("proposal"), and for any request for a number of selections, only
 the first qualifying row of each fixture is kept (``fixture_ids``); a prediction search without a number ("list")
 keeps every qualifying row, several markets of one match included. The result is the first N qualifying rows after
-that (all of them when no N is given). There is no scoring, no re-ordering and no search over
+that (all of them when no N is given). With numbers per group ("2 over 1.5 and 2 BTTS", "3 NBA and 3 football") a
+qualifying row is kept only while its group is short of its number, and with a limit per market ("from different
+markets") only while its market is under the limit; the walk is the same, so each group holds its own first qualifying
+rows and a group that falls short is reported, never filled from another. There is no scoring, no re-ordering and no
+search over
 combinations. Combined odds (accumulators only) are a target that is reported as met or not met; the selections are
 never changed to reach it, and a shortfall in the number of selections is reported, never filled.
 
@@ -55,6 +59,8 @@ REASONS = {
                           "cannot be offered.",
     "same_match": "A higher-ranked selection from the same match was kept (one selection per match).",
     "beyond_count": "Qualifies, but the first {lim} qualifying selections were already taken.",
+    "group_full": "Qualifies, but the {lim} {group} selection(s) you asked for were already taken.",
+    "market_limit": "Qualifies, but {lim} selection(s) from {group} were already taken (your limit per market).",
 }
 REASON_ORDER = list(REASONS)
 # Short, complete group labels for the exclusion summary (REASONS holds the per-selection text, some of it templated).
@@ -78,6 +84,8 @@ REASON_LABELS = {
     "checks_unavailable": "Mandatory checks could not run",
     "same_match": "A higher-ranked selection from the same match was kept",
     "beyond_count": "Qualifies, but the requested number of selections was already reached",
+    "group_full": "Qualifies, but the number asked for its sport or market was already reached",
+    "market_limit": "Qualifies, but the limit per market was already reached",
 }
 CHECK_FAILS = ("fixture", "start_time", "settlement")      # acc_quality checks that make a leg unusable
 PRICE_NOTE = ("Odds are stored reference prices from the app's free feeds (NBA: best stored pre-tip-off moneyline "
@@ -169,7 +177,7 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         if p < c.min_prob:
             drop(r, "below_min_prob", prob=p, lim=c.min_prob)
             continue
-        if allowed_sides and r.get("side") not in allowed_sides:
+        if allowed_sides and r.get("side") not in allowed_sides and sport not in c.open_sports:
             drop(r, "market_not_requested")
             continue
         if not _price(r.get("price"))[1]:
@@ -202,6 +210,8 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
     accumulator = c.intent == "proposal"
     one_per_match = one_selection_per_match(c)
     qualifying, used = [], set()
+    quota = dict(c.market_counts)
+    per_group: dict[str, int] = {}
     for r in candidates:
         fail = failures.get(r["key"])
         if fail is not None:
@@ -211,6 +221,21 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         if one_per_match and used & ids:      # a higher-ranked selection of this fixture was already kept
             drop(r, "same_match")
             continue
+        if quota:
+            group = next((k for k in quota if C.in_group(k, r.get("sport"), r.get("side"))), None)
+            if group is None:                 # every requested market is a group; another market is never used
+                drop(r, "market_not_requested")
+                continue
+            if per_group.get(group, 0) >= quota[group]:
+                drop(r, "group_full", lim=quota[group], group=C.group_label(group))
+                continue
+            per_group[group] = per_group.get(group, 0) + 1
+        elif c.max_per_market is not None:
+            group = C.market_group(r.get("sport"), r.get("side"))
+            if per_group.get(group, 0) >= c.max_per_market:
+                drop(r, "market_limit", lim=c.max_per_market, group=group)
+                continue
+            per_group[group] = per_group.get(group, 0) + 1
         used |= ids
         qualifying.append(r)
 
@@ -224,6 +249,15 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         unmet.append(f"You asked for {c.count} selections; only {len(take)} qualif"
                      f"{'ies' if len(take) == 1 else 'y'} under your filters. No selections were added to make up "
                      "the difference.")
+    short = [(k, n, per_group.get(k, 0)) for k, n in c.market_counts if per_group.get(k, 0) < n]
+    if short:
+        unmet.append("Short of the number you asked for: " + "; ".join(
+            f"{C.group_label(k)} {got} of {n}" for k, n, got in short) + ". No selection from another sport or market "
+            "was used instead.")
+    if c.max_per_market is not None and c.count is not None and len(take) < c.count:
+        unmet.append(f"Only {len(per_group)} market(s) have a qualifying selection under a limit of "
+                     f"{c.max_per_market} per market. A higher limit (for example 'at most 2 per market') or a lower "
+                     "minimum probability can give more.")
     taken_sides = {r.get("side") for r in take}
     goals_none = [C.MARKET_LABEL[m] for m in c.markets
                   if set(C.MARKETS[m]) <= C.GOALS_SIDES and not set(C.MARKETS[m]) & taken_sides]

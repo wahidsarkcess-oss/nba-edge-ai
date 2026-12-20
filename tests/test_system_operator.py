@@ -1781,13 +1781,18 @@ def test_the_requested_number_of_selections_wins_over_an_existing_slips_leg_coun
 
 @pytest.mark.parametrize("text, said", [
     # two different requested numbers are asked about, never silently resolved to one of them
-    ("Give me 5 legs or 6 legs", "5 and 6"), ("Give me 3 NBA legs and 2 football legs", "3 and 2"),
-    ("Build a 4-leg acca with 6 selections", "4 and 6"),
+    ("Give me 5 legs or 6 legs", "5 and 6"), ("Build a 4-leg acca with 6 selections", "4 and 6"),
 ])
 def test_two_different_requested_numbers_of_selections_are_asked_about(text, said):
     r = P.parse(text)
     assert not r.ok and r.clarification and f"Please give one number of selections (you mentioned {said})" \
         in r.clarification
+
+
+def test_numbers_for_different_sports_are_numbers_per_sport():
+    # "3 NBA legs and 2 football legs" names one number per sport (tests/test_operator_market_mix.py), not two totals
+    c = P.parse("Give me 3 NBA legs and 2 football legs").constraints
+    assert c.count == 5 and c.market_counts == (("NBA", 3), ("Soccer", 2))
 
 
 def test_a_lone_slip_leg_count_is_still_read_as_before():

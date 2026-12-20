@@ -14,7 +14,7 @@ from nba_edge.system_operator import parser as P
 from nba_edge.system_operator import proposal as PR
 from nba_edge.system_operator import saved as SV
 
-API = 4   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+API = 5   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 READ_ONLY = ("Read-only: the operator retrieves and filters predictions the NBA Edge engines already made. It does not "

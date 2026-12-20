@@ -15,7 +15,7 @@ from pathlib import Path
 
 from nba_edge.system_operator import constraints as C
 
-API = 4   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+API = 5   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 N = r"(\d+(?:\.\d+)?)"
@@ -391,6 +391,65 @@ def _football_markets(t: _Text, asks: list) -> list:
     return out
 
 
+# "2 over 1.5 and 2 BTTS", "3 NBA and 3 football": a number written right before a sport or market. Read as numbers
+# per group only when two or more groups have one; a single number stays the request's number of selections
+# the number is followed by a space (or "x "), so "1X2" is never read as 1 x X2
+_GROUP_NUMBER = (r"\b(?P<n>\d{1,2})(?:\s*x)?\s+(?:(?:legs?|selections?|picks?|tips?)\s+"
+                 r"(?:of\s+|from\s+|with\s+|on\s+|in\s+)?)?(?:the\s+)?")
+_GROUP_PHRASES = (
+    (r"(?:nba|basketball)", "NBA"),
+    (r"(?:football|soccer)", "Soccer"),
+    ((r"(?:(?P<h>(?:first|1st)[-\s]half\s+)?(?P<k>over|under)\s*(?P<x>\d+\.5)(?:\s*goals?)?|(?P<k2>[ou])(?P<x2>\d+\.5))"
+      r"(?!\s*(?:%|odds|individual|combined|probability|chance))"), "goals"),
+    (r"(?:a\s+)?goals?\s+before\s+half[-\s]?time", "goals_first_half"),
+    (r"(?:btts|both\s+teams\s+(?:to\s+)?score)(?:\s*[-:]?\s*yes)?", "btts"),
+    (r"(?:double\s+chances?|dc)\s*[-:]?\s*(?P<dc>1x|x2|12)|(?P<dc2>1x|x2)", "dc"),
+    (r"(?:double\s+chances?)", "double_chance"),
+    (r"(?:1x2|match\s+results?|full[-\s]?time\s+results?)", "result"),
+    (r"(?:match\s+winners?|moneylines?|(?:home\s+|away\s+)?wins?|winners?)", "win"),
+    (r"(?:draws?)", "draw"),
+)
+_PER_MARKET = (r"\b(?:at\s+most|max(?:imum)?|no\s+more\s+than|up\s+to|only)?\s*(?P<n>\d{1,2})\s+"
+               r"(?:selections?\s+|legs?\s+|picks?\s+)?(?:per|from\s+each|of\s+each|in\s+each|each)\s+market\b")
+_DIFFERENT_MARKETS = (r"\b(?:(?:all|each|every)\s+)?(?:(?:from|in|across|on|with|using|of)\s+)?(?:\w+\s+)?"
+                      r"(?:different|separate|distinct|various|varied)\s+markets?\b|\b(?:each|every)\s+(?:one\s+|leg\s+|"
+                      r"selection\s+)?(?:from|in|on)\s+a\s+different\s+market\b|\bno\s+(?:repeated|duplicate|same)\s+"
+                      r"markets?\b|\bnot\s+(?:all\s+)?(?:from\s+)?the\s+same\s+market\b")
+
+
+def _group_numbers(t: _Text, asks: list) -> list[tuple[str, int]]:
+    """Numbers per sport or market ("2 over 1.5 and 2 BTTS"), in the order written; the numbers are blanked so they
+    are not read again as a number of selections (the sport and market words stay for the usual reading)."""
+    found = []
+    for pattern, kind in _GROUP_PHRASES:
+        for m in re.finditer(_GROUP_NUMBER + f"(?:{pattern})" + r"(?![\w.])", t.s):
+            if kind == "goals":
+                half = "first_half" if m.group("h") else "match"
+                k = {"o": "over", "u": "under"}.get(m.group("k2"), m.group("k2")) or m.group("k")
+                side = C.GOAL_LINES.get((half, k, float(m.group("x") or m.group("x2"))))
+                if side is None:
+                    continue                  # not a stored line: the market reading asks about it
+                key = f"goals_{side}"
+            elif kind == "goals_first_half":
+                key = "goals_" + C.GOAL_LINES[("first_half", "over", 0.5)]
+            elif kind == "dc":
+                key = {"1x": "dc_1x", "x2": "dc_x2", "12": "dc_12"}[m.group("dc") or m.group("dc2")]
+            else:
+                key = kind
+            if not any(m.start("n") == f[2] for f in found):
+                found.append((key, int(m.group("n")), m.start("n"), m.end("n")))
+    if len({f[0] for f in found}) < 2:
+        return []
+    found.sort(key=lambda f: f[2])
+    out: dict[str, int] = {}
+    for key, n, a, b in found:
+        if key in out and out[key] != n:
+            asks.append(f"You gave two numbers for {C.group_label(key)}. Please give one.")
+        out[key] = n
+        t.s = t.s[:a] + " " * (b - a) + t.s[b:]
+    return list(out.items())
+
+
 _SAVED_HELP = ("Name the saved slip by its date (for example 12 December 2026), time (07:59 UTC), number of legs "
                "(4-leg) or ID, as shown in 'Show me my saved accumulators'.")
 
@@ -612,6 +671,20 @@ def parse(text: str | None) -> ParseResult:
             return ParseResult(None, " ".join(f"{x[0].upper()}{x[1:]}." for x in exc.problems), notes, raw)
         return ParseResult(c, None, notes, raw)
 
+    # ---- numbers per sport or market, and a limit per market (read before sports, markets and counts take the words)
+    # "6 NBA selections" says the selections are NBA, and "double chance markets only" limits the market: neither
+    # adds football (below), read before the numbers and words are taken
+    nba_selections = t.has(r"\b\d+\s*-?\s*(?:nba|basketball)\s+(?:legs?|selections?|picks?|predictions?|games?|tips?|"
+                           r"bets?)\b") or \
+        t.has(r"\b(?:only|just)\s+(?:nba|basketball)\b|\b(?:nba|basketball)\s+only\b")
+    market_only = t.has(r"\bmarkets?\s+only\b|\bonly\s+(?:the\s+)?(?:double|over|under|btts|both|draws?|1x|x2|"
+                        r"first|goals?)\b|\b(?:over|under)\s*\d+(?:\.\d+)?(?:\s*goals?)?\s+only\b")
+    groups = _group_numbers(t, asks)
+    for m in t.take(_PER_MARKET):
+        v["max_per_market"] = int(m.group("n"))
+    if t.take(_DIFFERENT_MARKETS):
+        v.setdefault("max_per_market", 1)
+
     # ---- sports
     unsupported = sorted({name for w, name in UNSUPPORTED.items() if t.take(rf"\b{w}\b")})
     sports = []
@@ -727,6 +800,27 @@ def parse(text: str | None) -> ParseResult:
         markets.append("draw")
     if markets:
         v["markets"] = tuple(dict.fromkeys(markets))
+    # "NBA and over 1.5 goals": a football market next to NBA alone means NBA selections and football selections of
+    # that market. NBA keeps every NBA market unless an NBA market (match winner) is named too
+    football_only = [m for m in markets if not set(C.MARKETS[m]) & C.NBA_SIDES]
+    counted_football = any(k in football_only for k, _n in groups)      # "2 NBA legs and 2 double chance"
+    if v.get("sports") == ("NBA",) and football_only and not market_only and (counted_football or not nba_selections):
+        v["sports"] = ("NBA", "Soccer")
+        if not any(set(C.MARKETS[m]) & C.NBA_SIDES for m in markets):
+            v["open_sports"] = ("NBA",)
+        notes.append(f"Football was added because {C.MARKET_LABEL[football_only[0]]} is a football market; NBA "
+                     "selections are included as well.")
+    if groups:
+        v["market_counts"] = tuple(groups)
+        total = sum(n for _k, n in groups)
+        if "count" not in v:
+            v["count"] = total
+        elif v["count"] != total:
+            asks.append(f"The numbers per sport or market add up to {total}, but you asked for {v['count']} "
+                        "selections. Which total do you want?")
+        sports_named = {k for k, _n in groups if k in C.SPORTS}
+        if sports_named and "sports" in v:
+            v["sports"] = tuple(x for x in C.SPORTS if x in set(v["sports"]) | sports_named)
 
     # ---- intent
     accumulator_words = t.take(r"\b(?:accumulators?|accas?|slips?|parlays?|multiples?|combine|combined|build|mixed|"
