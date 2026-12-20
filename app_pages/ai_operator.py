@@ -5,6 +5,9 @@ Builder's own pool in its own order, traces every selection to its stored predic
 checks the result with the existing combination maths, leg checks and mixed-slip rules. Questions about the app
 (results, accuracy, data freshness, models, pages) are answered from stored records (``knowledge``). It never creates
 or changes a prediction, never saves a slip and never places a bet. All logic lives in ``nba_edge.system_operator``.
+
+Saved requests (``nba_edge.saved_requests``) are the user's favourite request texts kept as one-tap buttons; a tap
+runs the request again on the current predictions. Only the text is kept, never a result.
 """
 
 import importlib
@@ -12,14 +15,16 @@ import importlib
 import pandas as pd
 import streamlit as st
 
-from nba_edge import access
+from nba_edge import access, saved_requests
 from nba_edge import accumulator as A
 from nba_edge.system_operator import freshness
+from nba_edge.ui import fresh
 
 # after an update Streamlit may still hold the previous operator modules: reload them once if they are stale
 if freshness.outdated():
     freshness = importlib.reload(freshness)
 E, P = freshness.current_modules()
+SR = fresh.reloaded(saved_requests)       # Streamlit Cloud keeps old modules after an update
 
 access.require("internal_pages")
 
@@ -35,6 +40,32 @@ def _pool(days: int) -> pd.DataFrame:
     return A.pool(days)       # the Accumulator Builder's own pool and cache window
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def _load_saved() -> list[dict]:
+    return SR.load()
+
+
+def _use(text: str) -> None:              # a saved request's button: fill the box and run it
+    st.session_state["op_text"] = text
+    st.session_state["op_last"] = text
+
+
+try:
+    saved_list, saved_error = _load_saved(), None
+except Exception as exc:  # noqa: BLE001 - the operator works without its saved requests
+    saved_list, saved_error = [], f"{type(exc).__name__}: {exc}"
+if saved_list:
+    st.markdown("**Saved requests**")
+    with st.container(horizontal=True, key="op_saved_requests"):
+        for item in saved_list:
+            label = item["text"] if len(item["text"]) <= 60 else item["text"][:57] + "..."
+            st.button(label, key=f"op_sr_{item['id']}", on_click=_use, args=(item["text"],), help=item["text"],
+                      icon=":material/bolt:")
+elif SR.can_save() and saved_error is None:
+    st.caption("Run a request and tap **Save request** to keep it here as a one-tap button.")
+if saved_error:
+    st.warning(f"Saved requests could not be read ({saved_error}). The operator works as usual.")
+
 with st.form("op_form", border=True):
     text = st.text_area("Your request", key="op_text", height=90,
                         placeholder=P.EXAMPLES[0])
@@ -49,6 +80,28 @@ if not request:
     st.stop()
 
 res = E.run(request, pool_fn=_pool)
+
+if SR.can_save() and saved_error is None:
+    kept = next((x for x in saved_list if " ".join(x["text"].split()).casefold()
+                 == " ".join(request.split()).casefold()), None)
+    with st.container(horizontal=True, key="op_saved_actions"):
+        if kept is None:
+            if st.button("Save request", key="op_save_request", icon=":material/bookmark_add:",
+                         help="Keep this request as a one-tap button above (only the text is kept)."):
+                try:
+                    SR.save(request)
+                    _load_saved.clear()
+                    st.rerun()
+                except Exception as exc:  # noqa: BLE001 - ValueError explains a refusal; storage errors are shown
+                    st.warning(str(exc) if isinstance(exc, ValueError) else
+                               f"The request could not be saved ({type(exc).__name__}: {exc}).")
+        elif st.button("Remove from saved requests", key="op_remove_request", icon=":material/bookmark_remove:"):
+            try:
+                SR.remove(kept["id"])
+                _load_saved.clear()
+                st.rerun()
+            except Exception as exc:  # noqa: BLE001
+                st.warning(f"The request could not be removed ({type(exc).__name__}: {exc}).")
 
 if res.kind == "answer":
     a = res.answer

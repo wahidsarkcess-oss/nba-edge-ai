@@ -2133,6 +2133,13 @@ def test_operator_source_has_no_write_paths():
                     r"\bINSERT\b", r"\bUPDATE\b", r"\bDELETE\b", r"\.to_sql\(", r"\bexecute\(", r"requests\.",
                     r"urllib", r"anthropic", r"openai", r"place_bet"):
             assert not re.search(pat, text), pat
+    # the page's only writes are the saved requests' own (request text as one-tap buttons), through their module;
+    # the operator package never imports it
+    assert sorted(set(re.findall(r"\bSR\.(\w+)\(", page))) == ["can_save", "load", "remove", "save"]
+    assert "saved_requests" not in src
+    store = (ROOT / "nba_edge/saved_requests.py").read_text()
+    assert re.findall(r"write_json\((\w+)", store) == ["ASSET", "ASSET"] and 'ASSET = "operator_requests.json"' in store
+    assert not re.search(r"\bINSERT\b|\bUPDATE\b|\bDELETE\b|execute\(|save_slip|delete_slip|accumulators\.json", store)
 
 
 def test_no_selection_without_a_pool_row(db):

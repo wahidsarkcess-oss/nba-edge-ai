@@ -1,5 +1,8 @@
-"""Prediction Terminal - Overview: today's NBA and football fixtures, how many have a stored prediction, games
-carrying uncertainty warnings, how fresh each data source is and the health of the models. Stored records only."""
+"""Prediction Terminal - Overview: today at a glance (the AI System Operator's daily briefing), today's NBA and
+football fixtures, how many have a stored prediction, games carrying uncertainty warnings, how fresh each data source
+is and the health of the models. Stored records only."""
+
+import importlib
 
 import pandas as pd
 import streamlit as st
@@ -9,6 +12,36 @@ from nba_edge.active_models import short_version
 from nba_edge.ui import terminal_view as V
 
 db = V.key()
+
+
+@st.cache_data(ttl=600, show_spinner="Summing up today...")
+def _glance(db_key: str, hour: str):
+    """The daily briefing, cached for ten minutes (and per hour, so a new day starts a new summary)."""
+    from nba_edge import accumulator as A
+    from nba_edge.cloud import storage
+    from nba_edge.system_operator import freshness as op_fresh
+    if op_fresh.outdated():               # Streamlit Cloud keeps old modules after an update: reload them once
+        op_fresh = importlib.reload(op_fresh)
+    E, _P = op_fresh.current_modules()
+    return E.K.briefing(pool_fn=lambda days: A.pool(days), include_slips=storage.configured())
+
+
+# ---- today at a glance: the same read-only briefing as "What's today looking like?" in the AI System Operator
+with st.container(border=True, key="term_ov_glance"):
+    try:
+        g = _glance(db, pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d %H"))
+        st.markdown(f"**Today at a glance** · {g.title.removeprefix('Daily briefing: ')}")
+        st.markdown("\n".join(f"    - {x.strip()}" if x.startswith("  ") else f"- {x}" for x in g.lines))
+        if g.table is not None and len(g.table):
+            with st.expander("Today's strongest selections", icon=":material/format_list_numbered:"):
+                st.dataframe(g.table, hide_index=True, width="stretch", column_config={
+                    "Stated chance": st.column_config.NumberColumn(format="percent"),
+                    "Price": st.column_config.NumberColumn(format="%.2f")})
+        st.caption("The system's existing predictions and stored records; nothing is predicted or saved here.")
+        st.page_link("app_pages/ai_operator.py", label="Ask the AI System Operator", icon=":material/smart_toy:")
+    except Exception as exc:  # noqa: BLE001 - the home page must always open
+        st.caption(f"Today at a glance could not be shown ({type(exc).__name__}: {exc}). The rest of the page is "
+                   "unaffected.")
 today = T.et_day()
 day = V.day_picker("term_ov_day", today)
 st.caption(f"Games on {day:%A %B %d} (US Eastern day, as every page in the app uses). Read-only: nothing here "
