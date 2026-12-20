@@ -68,17 +68,18 @@ def _ts(x):
     return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
 
 
-def _sides(rows: pd.DataFrame | None) -> dict | None:
-    """Moneyline sides of one bookmaker snapshot (assessment rows for home/away)."""
-    if rows is None or rows.empty:
+def _sides(rows: pd.DataFrame | list[dict] | None) -> dict | None:
+    """Moneyline sides of one bookmaker snapshot (assessment rows for home/away, as a frame or its records)."""
+    if rows is None or len(rows) == 0:
         return None
-    by = {r["selection"]: r for r in rows.to_dict(orient="records")}
+    records = rows.to_dict(orient="records") if isinstance(rows, pd.DataFrame) else rows
+    by = {r["selection"]: r for r in records}
     h, a = by.get("home"), by.get("away")
     nv_h = h.get("no_vig_probability") if h else None
     nv_a = a.get("no_vig_probability") if a else None
     complete = bool(h and a and h.get("market_status") == "complete" and nv_h is not None and pd.notna(nv_h)
                     and nv_a is not None and pd.notna(nv_a))
-    return {"snapshot_id": int(rows["snapshot_id"].iloc[0]), "complete": complete,
+    return {"snapshot_id": int(records[0]["snapshot_id"]), "complete": complete,
             "home_odds": h["decimal_odds"] if h else None, "away_odds": a["decimal_odds"] if a else None,
             "home_implied": h["implied_probability"] if h else None,
             "away_implied": a["implied_probability"] if a else None,
@@ -103,7 +104,15 @@ def build_evidence(db_path: Path | None = None, now=None, alignment: dict | None
     fx = read_sql("SELECT game_id, season, status, home_score, away_score FROM fixtures", path=db_path)
     fx = {r["game_id"]: r for r in fx.to_dict(orient="records")}
     reasons = _settlement_reasons(db_path) if len(preds) else {}
-    groups = ({k: g for k, g in a.groupby(["prediction_id", "bookmaker", "comparison_type"])} if len(a) else {})
+    # assessment records per (prediction, bookmaker, type), rows in stored order: the records of a groupby,
+    # built in one pass (a frame per group made _sides the slowest part of this function)
+    groups: dict[tuple, list[dict]] = {}
+    for r in (a.to_dict(orient="records") if len(a) else []):
+        k = (r["prediction_id"], r["bookmaker"], r["comparison_type"])
+        if not any(pd.isna(x) for x in k):
+            groups.setdefault(k, []).append(r)
+    books_by = ({pid: sorted(g["bookmaker"].unique()) for pid, g in av[av["bookmaker"].notna()].groupby(
+        "prediction_id")} if len(av) else {})
     av_idx = ({k: g.iloc[0] for k, g in av.dropna(subset=["bookmaker"]).groupby(
         ["prediction_id", "bookmaker", "comparison_type"])} if len(av) else {})
 
@@ -114,8 +123,7 @@ def build_evidence(db_path: Path | None = None, now=None, alignment: dict | None
         f = fx.get(gid)
         tip = _ts(p["tipoff_utc"])
         started = tip is not None and tip <= now
-        books = sorted(av.loc[(av["prediction_id"] == pid) & av["bookmaker"].notna(), "bookmaker"].unique()) \
-            if len(av) else []
+        books = books_by.get(pid, [])
         settled = bool(pd.notna(p["settled_at"]) and pd.notna(p["actual_home_pts"]) and pd.notna(p["actual_away_pts"]))
         fstatus = (f or {}).get("status") or p.get("fixture_status")
         sreason = reasons.get(pid, "")

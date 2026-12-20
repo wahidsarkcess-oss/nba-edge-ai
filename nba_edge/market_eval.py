@@ -153,9 +153,10 @@ def evaluate(rows: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
-def run(db_path: Path | None = None, now=None) -> pd.DataFrame:
+def run(db_path: Path | None = None, now=None, history: dict | None = None) -> pd.DataFrame:
+    """``history``: an ``engine.settled_history`` result to reuse (the Market Intelligence page shares one)."""
     from nba_edge.market_intel.engine import settled_history
-    return evaluate(evaluation_rows(settled_history(db_path, now=now)))
+    return evaluate(evaluation_rows(history or settled_history(db_path, now=now)))
 
 
 def fmt(x, pattern="{:.3f}") -> str:

@@ -17,13 +17,12 @@ db = V.key()
 @st.cache_data(ttl=600, show_spinner="Summing up today...")
 def _glance(db_key: str, hour: str):
     """The daily briefing, cached for ten minutes (and per hour, so a new day starts a new summary)."""
-    from nba_edge import accumulator as A
     from nba_edge.cloud import storage
     from nba_edge.system_operator import freshness as op_fresh
     if op_fresh.outdated():               # Streamlit Cloud keeps old modules after an update: reload them once
         op_fresh = importlib.reload(op_fresh)
     E, _P = op_fresh.current_modules()
-    return E.K.briefing(pool_fn=lambda days: A.pool(days), include_slips=storage.configured())
+    return E.K.briefing(pool_fn=lambda days: V.acc_pool(db_key, days), include_slips=storage.configured())
 
 
 # ---- today at a glance: the same read-only briefing as "What's today looking like?" in the AI System Operator

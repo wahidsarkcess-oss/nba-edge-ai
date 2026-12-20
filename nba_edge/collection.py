@@ -40,8 +40,12 @@ def prediction_status_table(db_path: Path | None = None, now=None, alignment: di
     from nba_edge.markets.ingest import refresh_status
     odds_failed = refresh_status(db_path)["latest_failed"]
     rows = []
+    # each prediction's rows, looked up once (filtering the whole frame per prediction grew with the square of
+    # the number of predictions); a group keeps the frame's row order, as the filter did
+    av_by = dict(tuple(av.groupby("prediction_id", sort=False))) if len(av) else {}
+    a_by = dict(tuple(a.groupby("prediction_id", sort=False))) if len(a) else {}
     for p in preds.itertuples():
-        pav = av[av["prediction_id"] == p.prediction_id]
+        pav = av_by.get(p.prediction_id, av.iloc[0:0])
 
         def state(t):
             ok = pav[(pav["comparison_type"] == t) & pav["available"]]
@@ -77,7 +81,8 @@ def prediction_status_table(db_path: Path | None = None, now=None, alignment: di
             status = status if status in ("Awaiting result",) else "Closing odds captured"
         complete = False
         if d_ok and len(a):
-            dd = a[(a["prediction_id"] == p.prediction_id) & (a["comparison_type"] == "decision")]
+            pa = a_by.get(p.prediction_id, a.iloc[0:0])
+            dd = pa[pa["comparison_type"] == "decision"]
             complete = bool((dd["market_status"] == "complete").any())
         rows.append({"prediction_id": p.prediction_id, "game_id": p.game_id, "game": f"{p.away_team} @ {p.home_team}",
                      "game_date_et": p.game_date, "prediction_time_utc": p.created_at, "tipoff_utc": p.tipoff_utc,
@@ -133,10 +138,15 @@ def coverage(db_path: Path | None = None, now=None, alignment: dict | None = Non
     def pct(k):
         return round(100.0 * k / n, 1) if n else None
     q = load_quotes(db_path)
+    qpre = q[q["pre_tipoff"] == 1]
+    by_game = dict(tuple(qpre.groupby("effective_game_id", sort=False))) if len(qpre) else {}
+
+    def game_quotes(gid):        # pre-tipoff quotes of one game, in stored order (one lookup, not a full scan)
+        return by_game.get(gid, qpre.iloc[0:0])
     preds = res["predictions"]
     before = after = 0
     for p in preds.itertuples():
-        g = q[(q["effective_game_id"] == p.game_id) & (q["pre_tipoff"] == 1)]
+        g = game_quotes(p.game_id)
         if g.empty:
             continue
         cap = pd.to_datetime(g["captured_at_utc"], utc=True)
@@ -148,7 +158,7 @@ def coverage(db_path: Path | None = None, now=None, alignment: dict | None = Non
     from nba_edge.markets.intelligence import load_observations
     stale = 0
     for f in up.itertuples():
-        g = q[(q["effective_game_id"] == f.game_id) & (q["pre_tipoff"] == 1)]
+        g = game_quotes(f.game_id)
         obs = load_observations(g["sid"], db_path) if len(g) else {}
         for _, gb in g.groupby("bookmaker"):
             seen = [t for sid in gb["sid"].unique() for t in obs.get(int(sid), [])] + gb["captured_at_utc"].tolist()

@@ -16,9 +16,9 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import access, saved_requests
-from nba_edge import accumulator as A
 from nba_edge.system_operator import freshness
 from nba_edge.ui import fresh
+from nba_edge.ui import terminal_view as V
 
 # after an update Streamlit may still hold the previous operator modules: reload them once if they are stale
 if freshness.outdated():
@@ -35,9 +35,8 @@ st.caption("Ask for predictions the system has already made (how many, which spo
 st.info(E.READ_ONLY, icon=":material/lock:")
 
 
-@st.cache_data(ttl=600, show_spinner="Collecting the system's selections...")
 def _pool(days: int) -> pd.DataFrame:
-    return A.pool(days)       # the Accumulator Builder's own pool and cache window
+    return V.acc_pool(V.key(), days)     # the Accumulator Builder's own pool and cache (shared by every page)
 
 
 @st.cache_data(ttl=300, show_spinner=False)

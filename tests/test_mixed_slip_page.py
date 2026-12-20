@@ -330,6 +330,7 @@ def test_day_window_is_kept_and_other_accumulator_settings_reset_as_before(db_pa
     at.slider(key="acc_min").set_value(0.72).run()          # NBA (0.72) still listed
     at.button(key=f"acc_add_{NBA['key']}").click().run()
     calls.clear()
+    st.cache_data.clear()            # the pages share one cached pool: make the slip page fetch its own window
     at.switch_page("app_pages/mixed_slip.py").run()
     at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()      # reruns on this page keep the window
     at.text_input(key=f"mix_odds_{NBA['key']}").input("1.50").run()
