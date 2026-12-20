@@ -3,6 +3,8 @@
 The operator's other paths retrieve predictions and saved slips. This module answers questions *about* the app:
 
   help        what the operator can answer, with examples
+  briefing    one summary of the day: today's strongest existing selections, yesterday's results, pending slips
+              and stale data
   pages       every page of the personal workspace, by section
   page        what one page shows, or which pages cover a topic ("which page shows closing-line value?")
   freshness   when each data source was last updated, and which are stale (``terminal.freshness``)
@@ -25,6 +27,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -35,7 +38,7 @@ SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this
 ROOT = Path(__file__).resolve().parents[2]
 NAV_FILE = ROOT / "streamlit_app.py"
 
-EXAMPLES = ("How accurate are NBA picks this month?", "How did my accumulators do?",
+EXAMPLES = ("What's today looking like?", "How accurate are NBA picks this month?", "How did my accumulators do?",
             "Why did my last accumulator lose?", "When was the data last updated?",
             "What does the Market Evidence page show?", "Which models are active?")
 
@@ -58,6 +61,11 @@ _SLIP = r"(?:accas?|accumulators?|slips?|mixed slips?|bets?|multiples?|parlays?)
 TOPICS = (
     ("help", (r"^ (?:help|what can you do|what can i ask(?: you)?|what do you know|how do i use (?:this|you|the "
               r"operator)|what questions can i ask)(?: here| me)? $|^ help (?:me )?(?:please )?$")),
+    ("briefing", (r"\b(?:daily|morning|today's|todays|day's) (?:briefing|brief|summary|overview|rundown|report)\b|"
+                  r"\bbrief me\b|\bcatch me up\b|\bwhat(?:'s| is| does) today look(?:s|ing)? like\b|\bhow (?:is|does) "
+                  r"today look(?:ing)?\b|\bwhat(?:'s| is) (?:on|happening|going on) today $|"
+                  r"\bsummary (?:of|for) today\b|\btoday at a glance\b|"
+                  r"^ (?:give me )?(?:a |the |my )?(?:briefing|rundown|run down)(?: for today)? $")),
     ("slip_loss", (rf"\bwhy did (?:my|the) (?:\w+ ){{0,3}}{_SLIP} (?:lose|fail|go wrong)\b|\bwhich legs? "
                    rf"(?:lost|failed|let me down|cost me)\b|\bwhat went wrong with (?:my|the) "
                    rf"(?:\w+ ){{0,3}}{_SLIP}\b")),
@@ -458,8 +466,77 @@ def _slip_loss_answer(text: str, db_path=None, saved_loaders=None) -> Answer:
 
 
 # ---------------------------------------------------------------- entry point
+def _today_window(now=None):
+    from nba_edge.system_operator import constraints as C
+    from nba_edge.system_operator import retrieval as R
+    return R.window(C.Constraints(scope="today"), _now(now))
+
+
+def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None) -> Answer:
+    """Today's strongest existing selections, yesterday's settled results, slips still pending and stale data. Each
+    part is read on its own: one that cannot be read is said plainly and the others are still shown."""
+    lines, table = [], None
+    w = _today_window(now)
+    day_label = w.label.removeprefix("today ").strip("()")                  # "Fri 18 Dec, Africa/Accra time"
+    # 1. today's strongest selections: the existing pool, one per match, most likely first (nothing is predicted)
+    try:
+        from nba_edge import accumulator as A
+        p = pool_fn(w.pool_days) if pool_fn is not None else A.pool(w.pool_days, now=_now(now), db_path=db_path)
+        t = pd.to_datetime(p["t"], utc=True, errors="coerce") if len(p) else pd.Series(dtype="datetime64[ns, UTC]")
+        p = p[(t >= w.start) & (t < w.end)] if len(p) else p
+        if not len(p):
+            lines.append(f"Today ({day_label}): no selections kick off.")
+        else:
+            best = p.sort_values("prob", ascending=False, kind="stable").drop_duplicates("match_key")
+            sports = ", ".join(f"{n} {s}" for s, n in best["sport"].value_counts().items())
+            lines.append(f"Today ({day_label}): {len(p)} selections from {best['match_key'].nunique()} matches "
+                         f"({sports}). Strongest, one per match:")
+            for r in best.head(5).to_dict("records"):
+                price = f", price {r['price']:.2f}" if pd.notna(r.get("price")) else ""
+                screener = r.get("source") == "goals screener"
+                note = " - goals-screener estimate, not a saved prediction" if screener else ""
+                lines.append(f"  {r['match']} - {r['market']}: {_pct(r['prob'])}{price}{note}")
+            top = best.head(10)
+            table = pd.DataFrame({"Kick-off (UTC)": pd.to_datetime(top["t"], utc=True).dt.strftime("%H:%M"),
+                                  "Sport": top["sport"], "Match": top["match"], "Selection": top["market"],
+                                  "Stated chance": top["prob"], "Price": top["price"], "Source": top["source"]})
+    except Exception as e:  # noqa: BLE001 - one part failing must not hide the others
+        lines.append(f"Today's selections could not be read ({type(e).__name__}: {e}).")
+    # 2. yesterday's settled predictions
+    try:
+        acc = _accuracy_answer("yesterday", db_path, now)
+        done = acc.table[acc.table["Settled"] > 0]
+        lines.append("Yesterday: no settled predictions." if done.empty else
+                     "Yesterday: " + "; ".join(f"{r['Predictions']} {int(r['Won'] * r['Settled'] + 0.5)} of "
+                                               f"{int(r['Settled'])} won" for r in done.to_dict("records")) + ".")
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"Yesterday's results could not be read ({type(e).__name__}: {e}).")
+    # 3. saved slips still pending
+    try:
+        items, notes = _slips("", db_path, saved_loaders)
+        pending = [(k, x) for k, x in items if x.get("status", "pending") == "pending"]
+        names = ", ".join(str(x.get("name") or x.get("booking_code") or x.get("id")) for _k, x in pending[:5])
+        lines.append(f"Slips: {len(pending)} saved slip(s) still pending" + (f" ({names}" + (", ..." if len(pending)
+                     > 5 else "") + ")" if pending else "") + ".")
+        lines += notes
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"Saved slips could not be read ({type(e).__name__}: {e}).")
+    # 4. data freshness
+    try:
+        fr = _freshness_answer(db_path, now)
+        lines.append(f"Data: {fr.title}" + ("" if fr.title.startswith("All") or not fr.lines else
+                                            " " + "; ".join(x for x in fr.lines if not x.startswith("Goals")) + "."))
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"Data freshness could not be read ({type(e).__name__}: {e}).")
+    day = _now(now).astimezone(ZoneInfo(w.tz))
+    return Answer("briefing", f"Daily briefing: {day:%A %d %B %Y}", lines, table,
+                  "The system's existing predictions and stored records only; nothing new is predicted, saved or "
+                  "sent. Ask 'Give me 5 legs for today' to build a slip from today's selections.")
+
+
 def _help_answer() -> Answer:
     return Answer("help", "What you can ask", [
+        "Today: 'What's today looking like?' or 'daily briefing'.",
         ("Predictions: 'Give me 6 NBA legs', 'Show me 10 football selections over 1.5 goals with minimum "
          "probability 60%', 'Build a 4-leg acca with combined odds above 5'."),
         "Saved slips: 'Show me my latest accumulator', 'Walk me through my mixed slip saved on 12 December'.",
@@ -471,13 +548,15 @@ def _help_answer() -> Answer:
 
 
 def answer(text: str, now=None, db_path: Path | None = None, saved_loaders: dict | None = None,
-           nav_file: Path | None = None) -> Answer | None:
+           nav_file: Path | None = None, pool_fn=None) -> Answer | None:
     """The answer to a question about the app, or None when the question is not one of the topics above."""
     topic = detect(text)
     if topic is None:
         return None
     if topic == "help":
         return _help_answer()
+    if topic == "briefing":
+        return _briefing_answer(db_path, now, saved_loaders, pool_fn)
     if topic == "pages":
         return _pages_answer(nav_file)
     if topic == "page":
