@@ -1920,7 +1920,11 @@ def test_stale_operator_modules_are_detected():
     assert "engine.Result has no saved_filter field" in reasons and any("engine is version" in r for r in reasons)
     old_saved = SimpleNamespace(API=F.EXPECTED_API, load=SV.load)           # no select()
     assert F.stale_reasons(_modules(saved=old_saved)) == ["saved has no select()"]
-    assert F.stale_reasons(_modules(parser=SimpleNamespace(API=2))) == ["parser is version 2, expected 3"]
+    expected = [f"parser is version 2, expected {F.EXPECTED_API}"]
+    assert F.stale_reasons(_modules(parser=SimpleNamespace(API=2))) == expected
+    with_saved_filter = dataclasses.make_dataclass("R3", ["kind", "saved_filter"])  # API 3: before answers
+    assert "engine.Result has no answer field" in F.stale_reasons(
+        _modules(engine=SimpleNamespace(API=F.EXPECTED_API, Result=with_saved_filter)))
 
 
 _RELOAD_CHECK = r"""

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from nba_edge.system_operator import constraints as C
 
-API = 3   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+API = 4   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 N = r"(\d+(?:\.\d+)?)"

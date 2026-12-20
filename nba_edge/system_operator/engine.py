@@ -9,11 +9,12 @@ from pathlib import Path
 import pandas as pd
 
 from nba_edge.system_operator import constraints as C
+from nba_edge.system_operator import knowledge as K
 from nba_edge.system_operator import parser as P
 from nba_edge.system_operator import proposal as PR
 from nba_edge.system_operator import saved as SV
 
-API = 3   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+API = 4   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 READ_ONLY = ("Read-only: the operator retrieves and filters predictions the NBA Edge engines already made. It does not "
@@ -25,7 +26,7 @@ STATUS_TEXT = {"verified": "Verified", "verified_with_disclosures": "Verified, w
 
 @dataclass
 class Result:
-    kind: str                              # clarification | proposal | list | saved | walkthrough
+    kind: str                              # clarification | proposal | list | saved | walkthrough | answer
     request: str
     interpretation: list[str] = field(default_factory=list)
     clarification: str | None = None
@@ -37,10 +38,16 @@ class Result:
     saved_filter: str | None = None        # the details of a request for a particular saved slip, in words
     saved_status: str | None = None        # latest | match | none | ambiguous | empty (saved.select)
     saved_matches: list = field(default_factory=list)   # [(kind, slip)]: matches or the closest slips, to choose from
+    answer: K.Answer | None = None         # a question about the app (results, accuracy, data, models, pages)
 
 
 def run(text: str, now=None, db_path: Path | None = None, pool_fn=None, saved_loaders: dict | None = None
         ) -> Result:
+    # questions about the app ("how accurate are NBA picks?", "why did my last acca lose?") are answered from stored
+    # records; anything else goes to the request parser exactly as before
+    kn = K.answer(text, now=now, db_path=db_path, saved_loaders=saved_loaders)
+    if kn is not None:
+        return Result("answer", str(text).strip(), answer=kn)
     parsed = P.parse(text)
     interp = C.describe(parsed.constraints) if parsed.constraints is not None and \
         parsed.constraints.intent in ("proposal", "list") else []

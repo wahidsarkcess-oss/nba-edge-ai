@@ -30,10 +30,10 @@ import os
 import sys
 
 # bump together with ``API`` in every module listed in API_MODULES whenever the modules' shared interface changes
-EXPECTED_API = 3
+EXPECTED_API = 4
 API_MODULES = ("constraints", "saved", "parser", "engine")
 # dependency order: each module comes after every operator module it imports
-RELOAD_ORDER = ("constraints", "retrieval", "proposal", "saved", "parser", "engine")
+RELOAD_ORDER = ("constraints", "retrieval", "proposal", "saved", "parser", "knowledge", "engine")
 PACKAGE = "nba_edge.system_operator"
 
 
@@ -113,9 +113,10 @@ def stale_reasons(modules: dict | None = None) -> list[str]:
         if m is not None and getattr(m, "API", None) != EXPECTED_API:
             out.append(f"{name} is version {getattr(m, 'API', 'unknown')}, expected {EXPECTED_API}")
     engine, saved = mods.get("engine"), mods.get("saved")
-    if engine is not None and "saved_filter" not in getattr(getattr(engine, "Result", None), "__dataclass_fields__",
-                                                            {}):
-        out.append("engine.Result has no saved_filter field")
+    fields = getattr(getattr(engine, "Result", None), "__dataclass_fields__", {})
+    for f in ("saved_filter", "answer"):
+        if engine is not None and f not in fields:
+            out.append(f"engine.Result has no {f} field")
     if saved is not None and not hasattr(saved, "select"):
         out.append("saved has no select()")
     return out

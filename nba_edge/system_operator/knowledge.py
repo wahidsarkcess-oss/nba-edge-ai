@@ -1,0 +1,493 @@
+"""Questions about the app, answered from its own stored records and page descriptions (rules-based, free).
+
+The operator's other paths retrieve predictions and saved slips. This module answers questions *about* the app:
+
+  help        what the operator can answer, with examples
+  pages       every page of the personal workspace, by section
+  page        what one page shows, or which pages cover a topic ("which page shows closing-line value?")
+  freshness   when each data source was last updated, and which are stale (``terminal.freshness``)
+  models      the active NBA model versions and the football / goals versions behind recent predictions
+  accuracy    how often settled predictions won against their stated chance (NBA, football result, goals markets),
+              over a period ("this month", "last 30 days", ...)
+  slips       how the user's saved accumulators and mixed slips did (the existing graders, unchanged)
+  slip_loss   which legs lost the latest lost slip, with the final scores
+
+Everything is read-only: SELECT statements, the existing readers and graders, and a parse of ``streamlit_app.py``'s
+navigation (its source text, never executed). Nothing is predicted, saved or sent anywhere. A question the module
+does not recognise returns None, so the operator's existing paths handle it exactly as before.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import re
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
+
+from nba_edge.db import read_sql
+
+SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
+
+ROOT = Path(__file__).resolve().parents[2]
+NAV_FILE = ROOT / "streamlit_app.py"
+
+EXAMPLES = ("How accurate are NBA picks this month?", "How did my accumulators do?",
+            "Why did my last accumulator lose?", "When was the data last updated?",
+            "What does the Market Evidence page show?", "Which models are active?")
+
+
+@dataclass
+class Answer:
+    topic: str
+    title: str
+    lines: list[str] = field(default_factory=list)
+    table: pd.DataFrame | None = None
+    source: str = ""
+
+
+# ---------------------------------------------------------------- recognising a question
+def _norm(text: str) -> str:
+    return " " + re.sub(r"\s+", " ", re.sub(r"[?!.,;:]", " ", str(text).lower().replace("’", "'"))).strip() + " "
+
+
+_SLIP = r"(?:accas?|accumulators?|slips?|mixed slips?|bets?|multiples?|parlays?)"
+TOPICS = (
+    ("help", (r"^ (?:help|what can you do|what can i ask(?: you)?|what do you know|how do i use (?:this|you|the "
+              r"operator)|what questions can i ask)(?: here| me)? $|^ help (?:me )?(?:please )?$")),
+    ("slip_loss", (rf"\bwhy did (?:my|the) (?:\w+ ){{0,3}}{_SLIP} (?:lose|fail|go wrong)\b|\bwhich legs? "
+                   rf"(?:lost|failed|let me down|cost me)\b|\bwhat went wrong with (?:my|the) "
+                   rf"(?:\w+ ){{0,3}}{_SLIP}\b")),
+    ("slips", (rf"\bhow (?:did|have|are|were) (?:all )?my (?:\w+ ){{0,3}}{_SLIP} (?:been )?(?:do|done|doing|"
+               rf"perform|performed|performing|go|gone|going|turn(?:ed)? out)\b|"
+               rf"\bmy (?:\w+ ){{0,3}}{_SLIP}(?:'s)? (?:record|results?|win rate|"
+               rf"hit rate|strike rate|performance|stats|statistics|success rate)\b|\bhow many (?:of my )?(?:\w+ )?"
+               rf"{_SLIP} (?:have |did |were )?(?:won|lost|win|lose|landed)\b")),
+    ("freshness", (r"\bwhen (?:was|were|did) (?:the )?(?:\w+ ){0,2}(?:data|predictions?|odds|results|fixtures|"
+                   r"pipeline|database)(?: last)? (?:updated?|refreshed|run|collected|saved)\b|\blast (?:data )?"
+                   r"(?:update|refresh)\b|\b(?:is|are) (?:the )?(?:data|odds|predictions) (?:up to date|up-to-date|"
+                   r"fresh|current|stale|old)\b|\bdata freshness\b|\bhow (?:old|fresh|recent) is the data\b|\bstale "
+                   r"data\b")),
+    ("models", (r"\b(?:which|what) (?:prediction )?models? (?:versions? )?(?:is |are )?(?:active|used|running|live|"
+                r"in use|deployed)\b|\bactive models?\b|\bmodel versions?\b|\bchampion models?\b")),
+    ("pages", (r"\b(?:list|show|what are|which are) (?:me )?(?:all )?(?:the )?(?:pages|sections)\b|\bwhat pages\b|"
+               r"\ball (?:the )?pages\b")),
+    ("page", (r"\bwhat (?:does|do|is|can i see on) (?:the )?.{2,60}? (?:page|section|tab)\b|\bwhich pages? "
+              r"(?:shows?|has|have|lists?|tracks?|covers?|is for|are for|explains?)\b|\bwhere (?:can|do) i (?:see|find|"
+              r"check|look at|view)\b|\bexplain (?:the )?.{2,60}? page\b|\bwhat is the .{2,60}? page\b")),
+    ("accuracy", (r"\bhow accurate\b|\baccuracy\b|\bhit rate\b|\bwin rate\b|\bstrike rate\b|\bsuccess rate\b|"
+                  r"\btrack record\b|\bhow (?:good|reliable|well) (?:are|is|have|do) (?:the )?(?:\w+ ){0,2}"
+                  r"(?:predictions?|picks?|tips?|models?|selections?)\b|\bhow often (?:do|does|are|is|did) (?:the )?"
+                  r"(?:\w+ ){0,3}(?:predictions?|picks?|tips?|selections?) (?:win|right|correct|hit|come in)\b")),
+)
+
+
+def detect(text: str) -> str | None:
+    """The topic a question is about, or None when it is not a question this module answers."""
+    t = _norm(text)
+    for topic, pattern in TOPICS:
+        if re.search(pattern, t):
+            return topic
+    return None
+
+
+# ---------------------------------------------------------------- periods
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+           "november", "december")
+
+
+def period(text: str, now=None) -> tuple[date | None, date | None, str]:
+    """(first day, last day, label) named in the question (UTC dates, the same as Ghana time); all time when none."""
+    now = _now(now)
+    today = now.date()
+    t = _norm(text)
+    if re.search(r"\btoday\b", t):
+        return today, today, "today"
+    if re.search(r"\byesterday\b", t):
+        d = today - timedelta(days=1)
+        return d, d, "yesterday"
+    if re.search(r"\bthis week\b", t):
+        start = today - timedelta(days=today.weekday())
+        return start, today, "this week (from Monday)"
+    if re.search(r"\blast week\b", t):
+        end = today - timedelta(days=today.weekday() + 1)
+        return end - timedelta(days=6), end, "last week (Monday to Sunday)"
+    m = re.search(r"\b(?:last|past|previous) (\d{1,3}) days?\b", t)
+    if m:
+        n = max(1, int(m.group(1)))
+        return today - timedelta(days=n - 1), today, f"the last {n} days"
+    if re.search(r"\bthis month\b", t):
+        return today.replace(day=1), today, f"this month ({today:%B %Y})"
+    if re.search(r"\blast month\b", t):
+        end = today.replace(day=1) - timedelta(days=1)
+        return end.replace(day=1), end, f"last month ({end:%B %Y})"
+    for i, name in enumerate(_MONTHS, 1):
+        if re.search(rf"\b(?:in|for|during) {name}\b", t):
+            year = today.year if i <= today.month else today.year - 1
+            start = date(year, i, 1)
+            end = (date(year + (i == 12), i % 12 + 1, 1) - timedelta(days=1))
+            return start, min(end, today), f"{name.capitalize()} {year}"
+    return None, None, "all time"
+
+
+def _now(now=None) -> datetime:
+    now = now or datetime.now(UTC)
+    return now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
+
+
+def _in_period(dates: pd.Series, start, end) -> pd.Series:
+    d = pd.to_datetime(dates, utc=True, errors="coerce").dt.date
+    keep = d.notna()
+    if start is not None:
+        keep &= d >= start
+    if end is not None:
+        keep &= d <= end
+    return keep
+
+
+def _pct(x) -> str:
+    return "n/a" if x is None or pd.isna(x) else f"{x:.1%}"
+
+
+# ---------------------------------------------------------------- pages
+def nav(nav_file: Path | None = None) -> list[dict]:
+    """[{section, title, path, help}] for every page of the personal workspace, read from the navigation in
+    ``streamlit_app.py`` (its source is parsed, never run)."""
+    tree = ast.parse(Path(nav_file or NAV_FILE).read_text(encoding="utf-8"))
+    out = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "PERSONAL_NAV" for t in node.targets)
+                and isinstance(node.value, ast.Dict)):
+            continue
+        for key, value in zip(node.value.keys, node.value.values, strict=True):
+            section = key.value if isinstance(key, ast.Constant) else ""
+            for call in getattr(value, "elts", []):
+                if not (isinstance(call, ast.Call) and len(call.args) >= 4):
+                    continue
+                vals = [a.value if isinstance(a, ast.Constant) else None for a in call.args[:4]]
+                if all(isinstance(v, str) for v in vals):
+                    out.append({"section": section, "path": vals[0], "title": vals[1], "help": vals[3]})
+    return out
+
+
+_STOP_WORDS = ("the a an of to and or for on in is are what which where does do can i see find check show shows page "
+               "pages section tab me my it this that with about how look at view explain lists list has have tracks "
+               "covers cover")
+_STOP = set(_STOP_WORDS.split())
+
+
+def _words(s: str) -> set[str]:
+    return {w.rstrip("s") for w in re.findall(r"[a-z0-9]+", s.lower()) if w not in _STOP and len(w) > 1}
+
+
+def _page_answer(text: str, nav_file=None) -> Answer:
+    pages = nav(nav_file)
+    t = _norm(text)
+    named = [p for p in pages if f" {_norm(p['title']).strip()} " in t]
+    named.sort(key=lambda p: -len(p["title"]))
+    asks_which = re.search(r"\bwhich pages?\b|\bwhere (?:can|do) i\b", t)
+    if named and not asks_which:
+        same = [p for p in named if p["title"] == named[0]["title"]]
+        if len(same) > 1:      # two sections hold a page of this name: describe both
+            return Answer("page", f"{len(same)} pages are called {same[0]['title']}",
+                          [f"**{p['title']}** ({p['section']}): {p['help']}" for p in same],
+                          source="Each page's own description in the app's navigation.")
+        p = named[0]
+        return Answer("page", f"{p['title']} ({p['section']})", [p["help"]],
+                      source="The page's own description in the app's navigation.")
+    q = _words(text)
+    scored = []
+    for p in pages:
+        w = _words(p["title"]) | _words(p["help"])
+        score = len(q & w) + 2 * len(q & _words(p["title"]))
+        if score:
+            scored.append((score, p))
+    scored.sort(key=lambda x: -x[0])
+    if not scored:
+        return Answer("page", "I couldn't match that to a page.",
+                      [("Ask 'list all pages' to see every page with what it shows, or name the page, for example "
+                        "'What does the Market Evidence page show?'.")], source="The app's navigation.")
+    best = [p for s, p in scored[:3] if s >= max(1, scored[0][0] // 2)]
+    return Answer("page", "Pages that cover this" if len(best) > 1 else f"{best[0]['title']} ({best[0]['section']})",
+                  [f"**{p['title']}** ({p['section']}): {p['help']}" for p in best],
+                  source="Matched against each page's own description in the app's navigation.")
+
+
+def _pages_answer(nav_file=None) -> Answer:
+    pages = nav(nav_file)
+    table = pd.DataFrame([{"Section": p["section"], "Page": p["title"], "What it shows": p["help"]} for p in pages])
+    sections = list(dict.fromkeys(p["section"] for p in pages))
+    return Answer("pages", f"{len(pages)} pages in {len(sections)} sections",
+                  [f"**{s}**: {', '.join(p['title'] for p in pages if p['section'] == s)}" for s in sections],
+                  table, "The app's navigation (personal workspace).")
+
+
+# ---------------------------------------------------------------- freshness and models
+def _freshness_answer(db_path=None, now=None) -> Answer:
+    from nba_edge.terminal import freshness
+    f = freshness(db_path, now=_now(now))
+    if f.empty:
+        return Answer("freshness", "No data sources have any record yet.", source="terminal.freshness")
+    stale = f[f["state"] != "fresh"]
+    title = (f"All {len(f)} data sources are fresh." if stale.empty else
+             f"{len(stale)} of {len(f)} data sources are stale or have no record.")
+    lines = [f"{r['source']}: {'no record' if r['state'] == 'no record' else r['state']}"
+             + (f", last update {str(r['last_success_utc'])[:16].replace('T', ' ')} UTC ({r['age_hours']:.0f} hours "
+                f"ago, limit {r['limit_hours']:.0f})" if pd.notna(r["age_hours"]) else "")
+             for r in stale.to_dict("records")]
+    try:
+        g = read_sql("SELECT MAX(created_at) AS t FROM goals_predictions", path=db_path)["t"].iloc[0]
+    except Exception:  # noqa: BLE001 - an older database without the table
+        g = None
+    if g:
+        lines.append(f"Goals predictions last saved {str(g)[:16].replace('T', ' ')} UTC.")
+    table = pd.DataFrame({"Source": f["source"],
+                          "Last update (UTC)": f["last_success_utc"].astype(str).str[:16].str.replace("T", " "),
+                          "Age (hours)": f["age_hours"], "Limit (hours)": f["limit_hours"], "State": f["state"]})
+    return Answer("freshness", title, lines, table, "Newest stored record per source (System Status uses the same).")
+
+
+def _models_answer(db_path=None, now=None) -> Answer:
+    lines = []
+    try:
+        from nba_edge.active_models import champion_banner
+        lines.append(f"NBA active models: {champion_banner(short=False)}.")
+    except Exception as exc:  # noqa: BLE001 - no model registry in this deployment
+        lines.append(f"NBA active models could not be read ({type(exc).__name__}).")
+    since = (_now(now) - timedelta(days=30)).isoformat(timespec="seconds")
+    try:
+        v = read_sql("SELECT model_version, COUNT(*) n FROM league_predictions WHERE created_at >= ? AND draw_prob IS "
+                     "NOT NULL GROUP BY model_version ORDER BY n DESC", (since,), path=db_path)
+    except Exception:  # noqa: BLE001
+        v = pd.DataFrame()
+    if len(v):
+        lines.append("Football predictions in the last 30 days came from: "
+                     + ", ".join(f"{r['model_version']} ({int(r['n'])})" for r in v.to_dict("records")) + ".")
+    try:
+        g = read_sql("SELECT model_version, COUNT(*) n FROM goals_predictions WHERE created_at >= ? GROUP BY "
+                     "model_version", (since,), path=db_path)
+    except Exception:  # noqa: BLE001
+        g = pd.DataFrame()
+    if len(g):
+        lines.append("Saved goals predictions in the last 30 days: "
+                     + ", ".join(f"{r['model_version']} ({int(r['n'])})" for r in g.to_dict("records")) + ".")
+    return Answer("models", "Active models", lines,
+                  source="The model registry (NBA) and the versions stored with recent predictions (football).")
+
+
+# ---------------------------------------------------------------- accuracy
+# matched against the normalised question, where "2.5" reads "2 5" (punctuation becomes a space)
+GOALS_WORDS = (("h1o05", r"\b(?:first|1st)[- ]half over 0 5\b"), ("o05", r"\bover 0 5\b"), ("o15", r"\bover 1 5\b"),
+               ("o25", r"\bover 2 5\b"), ("u35", r"\bunder 3 5\b"), ("u45", r"\bunder 4 5\b"),
+               ("u55", r"\bunder 5 5\b"), ("btts", r"\bbtts\b|\bboth teams to score\b"))
+
+
+def _accuracy_answer(text: str, db_path=None, now=None) -> Answer:
+    from nba_edge import terminal as T
+    from nba_edge.leagues.goals import EXTRA, MARKETS
+    start, end, label = period(text, now)
+    t = _norm(text)
+    goal_codes = [c for c, pat in GOALS_WORDS if re.search(pat, t)]
+    # "first-half over 0.5" also contains "over 0.5": keep full-match Over 0.5 only when it is named on its own
+    if "h1o05" in goal_codes and "o05" in goal_codes and \
+            not re.search(r"\bover 0 5\b", re.sub(r"\b(?:first|1st)[- ]half over 0 5\b", " ", t)):
+        goal_codes.remove("o05")
+    wants_goals = bool(goal_codes) or re.search(r"\bgoals?\b", t) is not None
+    wants_nba = re.search(r"\b(?:nba|basketball)\b", t) is not None
+    wants_fb = re.search(r"\b(?:football|soccer|1x2|match results?)\b", t) is not None
+    show_all = not (wants_goals or wants_nba or wants_fb)
+    rows, lines = [], []
+
+    def add(name: str, df: pd.DataFrame, what: str):
+        df = df[_in_period(df["game_date"], start, end)] if len(df) else df
+        s = T.stated_vs_won(df)
+        rows.append({"Predictions": name, "Settled": s["n"], "Won": s["won"], "Average stated chance": s["stated"],
+                     "Gap (points)": None if s["gap"] is None else round(s["gap"] * 100, 1)})
+        if s["n"]:
+            lines.append(f"{name}: {s['n']:,} settled, {_pct(s['won'])} won; the stated chance averaged "
+                         f"{_pct(s['stated'])} ({s['gap'] * 100:+.1f} points). {what}")
+        else:
+            lines.append(f"{name}: no settled predictions in {label}.")
+
+    if show_all or wants_nba:
+        add("NBA match winner", T.settled_nba(db_path), "The model's pick in each game, first prediction per game.")
+    if show_all or (wants_fb and not goal_codes):
+        add("Football match result (1X2)", T.settled_football(db_path),
+            "The most likely of home / draw / away, first prediction per match.")
+    if show_all or wants_goals or wants_fb:
+        try:
+            g = read_sql("SELECT market, prob, hit, game_date, tipoff_utc FROM goals_predictions WHERE settled_at IS "
+                         "NOT NULL AND hit IS NOT NULL", path=db_path)
+        except Exception:  # noqa: BLE001 - an older database without the table
+            g = pd.DataFrame(columns=["market", "prob", "hit", "game_date", "tipoff_utc"])
+        g = g[_in_period(g["game_date"].fillna(g["tipoff_utc"]), start, end)] if len(g) else g
+        labels = {**MARKETS, **EXTRA}
+        for code in goal_codes or [c for c, _ in GOALS_WORDS]:
+            x = g[g["market"] == code] if len(g) else g
+            if not len(x) and not goal_codes:
+                continue
+            n = len(x)
+            won, stated = (float(x["hit"].mean()), float(x["prob"].mean())) if n else (None, None)
+            rows.append({"Predictions": f"Goals: {labels.get(code, code)}", "Settled": n, "Won": won,
+                         "Average stated chance": stated,
+                         "Gap (points)": None if not n else round((won - stated) * 100, 1)})
+            lines.append(f"Goals {labels.get(code, code)}: {n:,} settled, {_pct(won)} came in; the saved estimate "
+                         f"averaged {_pct(stated)}." if n else
+                         f"Goals {labels.get(code, code)}: no settled saved predictions in {label} yet (goals "
+                         "predictions are saved about 36 hours before kick-off and settled after the match).")
+        if not goal_codes and (wants_goals or wants_fb) and not len(g):
+            lines.append(f"Goals markets: no settled saved goals predictions in {label} yet.")
+    table = pd.DataFrame(rows, columns=["Predictions", "Settled", "Won", "Average stated chance", "Gap (points)"])
+    return Answer("accuracy", f"How often settled predictions won: {label}", lines, table,
+                  "Settled stored predictions only. Gap = won minus stated chance (positive: came in more often than "
+                  "stated). Past results do not guarantee future ones.")
+
+
+# ---------------------------------------------------------------- saved slips
+def _slips(text: str, db_path=None, saved_loaders: dict | None = None) -> tuple[list[tuple[str, dict]], list[str]]:
+    from nba_edge.system_operator import saved as SV
+    s = SV.load(db_path, **(saved_loaders or {}))
+    t = _norm(text)
+    items = []
+    if not re.search(r"\bmixed\b", t):
+        items += [("accumulator", x) for x in s.get("accumulators", [])]
+    items += [("mixed slip", x) for x in s.get("mixed", []) if not x.get("removed_at")]
+    notes = [f"Saved {'mixed slips' if k == 'mixed' else 'accumulators'} could not be read ({err})."
+             for k, err in s.get("errors", {}).items()]
+    return items, notes
+
+
+def _slips_answer(text: str, db_path=None, now=None, saved_loaders=None) -> Answer:
+    start, end, label = period(text, now)
+    items, notes = _slips(text, db_path, saved_loaders)
+    items = [(k, x) for k, x in items
+             if bool(_in_period(pd.Series([x.get("created_at")]), start, end).iloc[0]) or start is None]
+    if not items:
+        return Answer("slips", f"No saved slips in {label}.", notes,
+                      source="Saved accumulators and mixed slips, graded from stored scores.")
+    status = pd.Series([x.get("status", "pending") for _k, x in items])
+    won, lost, pend, void = (int((status == s).sum()) for s in ("won", "lost", "pending", "void"))
+    legs = [leg for _k, x in items for leg in x.get("legs", [])]
+    leg_status = pd.Series([leg.get("status", "pending") for leg in legs])
+    lw, ll = int((leg_status == "won").sum()), int((leg_status == "lost").sum())
+    done = won + lost
+    lines = [f"{len(items)} saved slip(s) in {label}: {won} won, {lost} lost, {pend} still pending"
+             + (f", {void} void" if void else "") + ".",
+             f"Win rate of settled slips: {_pct(won / done) if done else 'n/a'}.",
+             (f"Legs: {lw} won and {ll} lost out of {lw + ll} settled legs "
+              f"({_pct(lw / (lw + ll)) if lw + ll else 'n/a'}).")]
+    by_kind = {}
+    for k, x in items:
+        by_kind.setdefault(k, []).append(x.get("status", "pending"))
+    if len(by_kind) > 1:
+        lines += [f"{k.capitalize()}s: {v.count('won')} won, {v.count('lost')} lost, {v.count('pending')} pending."
+                  for k, v in by_kind.items()]
+    newest = sorted(items, key=lambda kx: str(kx[1].get("created_at") or ""), reverse=True)[:15]
+    table = pd.DataFrame({
+        "Type": [k for k, _x in newest],
+        "Saved (UTC)": [str(x.get("created_at", ""))[:16].replace("T", " ") for _k, x in newest],
+        "Name / code": [x.get("name") or x.get("booking_code") or x.get("id") for _k, x in newest],
+        "Legs": [len(x.get("legs", [])) for _k, x in newest],
+        "Legs won": [x.get("legs_won") for _k, x in newest],
+        "Status": [x.get("status", "pending") for _k, x in newest]})
+    return Answer("slips", f"How your saved slips did: {label}", lines + notes, table,
+                  "Saved slips graded by the app from stored final scores (provisional; the bookmaker's result is "
+                  "final). Removed mixed slips are not counted.")
+
+
+def _final_score(leg: dict, db_path=None) -> str | None:
+    from nba_edge.acc_quality import _split_key
+    lg, gid, _code = _split_key(leg.get("key"))
+    try:
+        if lg == "nba":
+            r = read_sql("SELECT home_team, away_team, home_score, away_score FROM fixtures WHERE game_id = ?", (gid,),
+                         path=db_path)
+            if len(r) and pd.notna(r["home_score"].iloc[0]):
+                x = r.iloc[0]
+                return f"{x['away_team']} {int(x['away_score'])} @ {x['home_team']} {int(x['home_score'])}"
+        elif lg:
+            r = read_sql("SELECT home_name, away_name, home_score, away_score FROM league_games WHERE league = ? AND "
+                         "game_id = ?", (lg, gid), path=db_path)
+            if len(r) and pd.notna(r["home_score"].iloc[0]):
+                x = r.iloc[0]
+                return f"{x['home_name']} {int(x['home_score'])}-{int(x['away_score'])} {x['away_name']}"
+    except Exception:  # noqa: BLE001 - a score that cannot be read is simply not shown
+        return None
+    return None
+
+
+def _slip_loss_answer(text: str, db_path=None, saved_loaders=None) -> Answer:
+    items, notes = _slips(text, db_path, saved_loaders)
+    src = "The saved slip graded by the app from stored final scores (provisional)."
+    if not items:
+        return Answer("slip_loss", "No saved slips were found.", notes, source=src)
+    lost = [(k, x) for k, x in items if x.get("status") == "lost"]
+    if not lost:
+        pend = sum(1 for _k, x in items if x.get("status") == "pending")
+        return Answer("slip_loss", "None of your saved slips has lost.",
+                      [f"{pend} saved slip(s) are still pending."] + notes if pend else notes, source=src)
+    kind, slip = max(lost, key=lambda kx: str(kx[1].get("created_at") or ""))
+    name = slip.get("name") or slip.get("booking_code") or slip.get("id")
+    legs = slip.get("legs", [])
+    bad = [leg for leg in legs if leg.get("status") == "lost"]
+    title = (f"Your latest lost {kind}: {name}, saved {str(slip.get('created_at', ''))[:16].replace('T', ' ')} UTC "
+             f"({slip.get('legs_won', 0)} of {len(legs)} legs won)")
+    lines = [f"{len(bad)} leg(s) lost:"]
+    for leg in bad:
+        prob = leg.get("prob", leg.get("model_prob"))
+        score = _final_score(leg, db_path)
+        lines.append(f"{leg.get('match')} - {leg.get('slip_outcome') or leg.get('market')}"
+                     + (f" (system probability when saved {float(prob):.0%})" if prob is not None else "")
+                     + (f": final score {score}" if score else ""))
+    others = [leg for leg in legs if leg.get("status") in ("pending", "void")]
+    if others:
+        lines.append(f"{len(others)} other leg(s) were " + ", ".join(sorted({leg['status'] for leg in others})) + ".")
+    if bad:
+        probs = [float(leg.get("prob", leg.get("model_prob"))) for leg in legs
+                 if leg.get("prob", leg.get("model_prob")) is not None]
+        if probs:
+            import math
+            lines.append(f"Before kick-off the system gave the whole slip about a {math.prod(probs):.0%} chance "
+                         "(legs treated as independent), so a loss was the more likely outcome."
+                         if math.prod(probs) < 0.5 else
+                         f"Before kick-off the system gave the whole slip about a {math.prod(probs):.0%} chance.")
+    return Answer("slip_loss", title, lines + notes, source=src)
+
+
+# ---------------------------------------------------------------- entry point
+def _help_answer() -> Answer:
+    return Answer("help", "What you can ask", [
+        ("Predictions: 'Give me 6 NBA legs', 'Show me 10 football selections over 1.5 goals with minimum "
+         "probability 60%', 'Build a 4-leg acca with combined odds above 5'."),
+        "Saved slips: 'Show me my latest accumulator', 'Walk me through my mixed slip saved on 12 December'.",
+        "Results: 'How did my accumulators do this month?', 'Why did my last accumulator lose?'.",
+        "Accuracy: 'How accurate are NBA picks?', 'What is the hit rate of over 2.5 goals in the last 30 days?'.",
+        ("The app: 'When was the data last updated?', 'Which models are active?', 'List all pages', 'What does "
+         "the Market Evidence page show?', 'Which page shows closing-line value?'.")],
+        source="Rules-based and read-only: answers come from the app's stored records and page descriptions.")
+
+
+def answer(text: str, now=None, db_path: Path | None = None, saved_loaders: dict | None = None,
+           nav_file: Path | None = None) -> Answer | None:
+    """The answer to a question about the app, or None when the question is not one of the topics above."""
+    topic = detect(text)
+    if topic is None:
+        return None
+    if topic == "help":
+        return _help_answer()
+    if topic == "pages":
+        return _pages_answer(nav_file)
+    if topic == "page":
+        return _page_answer(text, nav_file)
+    if topic == "freshness":
+        return _freshness_answer(db_path, now)
+    if topic == "models":
+        return _models_answer(db_path, now)
+    if topic == "accuracy":
+        return _accuracy_answer(text, db_path, now)
+    if topic == "slips":
+        return _slips_answer(text, db_path, now, saved_loaders)
+    return _slip_loss_answer(text, db_path, saved_loaders)
