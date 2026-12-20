@@ -54,6 +54,8 @@ def pipeline(monkeypatch):
     monkeypatch.setattr(mixed_slip_store, "load", fake_load)
     monkeypatch.setattr(mixed_slip, "settled_messages",
                         lambda records: [("mixed slip won", "b", f"mixed_slip:{r['id']}") for r in records])
+    from nba_edge import slip_reminders
+    monkeypatch.setattr(slip_reminders, "messages", lambda: [("slip close", "b", "slip_close:accumulator:1:1")])
     monkeypatch.setattr(health, "mark_sent", lambda keys: out["marked"].append(("health", keys)))
     monkeypatch.setattr(storage, "push", lambda *a, **k: {})
     return out
@@ -74,8 +76,9 @@ def test_failures_still_sent_in_quiet_hours(monkeypatch, pipeline):
 def test_outside_quiet_hours_everything_goes(monkeypatch, pipeline):
     monkeypatch.setattr(notify, "quiet_now", lambda now=None: False)
     cloud_job._notify("cycle", ("monitor",), {}, True, "2026-12-08T14:00:00Z")
-    assert pipeline["sent"] == ["pregame", "line move", "acca won", "mixed slip won"]
-    assert pipeline["marked"] == [("line", ["k1"]), ("health", ["acc:1"]), ("health", ["mixed_slip:1"])]
+    assert pipeline["sent"] == ["pregame", "line move", "acca won", "mixed slip won", "slip close"]
+    assert pipeline["marked"] == [("line", ["k1"]), ("health", ["acc:1"]), ("health", ["mixed_slip:1"]),
+                                  ("health", ["slip_close:accumulator:1:1"])]
 
 
 def test_unreadable_mixed_slips_never_break_the_pipeline(monkeypatch, pipeline):
@@ -86,7 +89,7 @@ def test_unreadable_mixed_slips_never_break_the_pipeline(monkeypatch, pipeline):
         raise mixed_slip_store.StoreError("still updating")
     monkeypatch.setattr(mixed_slip_store, "load", broken)
     cloud_job._notify("cycle", ("monitor",), {}, True, "2026-12-08T14:00:00Z")
-    assert pipeline["sent"] == ["pregame", "line move", "acca won"]
+    assert pipeline["sent"] == ["pregame", "line move", "acca won", "slip close"]
     assert ("health", ["acc:1"]) in pipeline["marked"] and not any("mixed_slip" in str(m) for m in pipeline["marked"])
 
 
@@ -111,3 +114,15 @@ def test_league_health_alert_held(monkeypatch):
     monkeypatch.setattr(notify, "quiet_now", lambda now=None: False)
     cloud_job._leagues_cycle()
     assert sent == ["health"] and marked == [["h1"]]
+
+
+def test_unreadable_slips_never_break_the_reminders_step(monkeypatch, pipeline):
+    from nba_edge import slip_reminders
+    monkeypatch.setattr(notify, "quiet_now", lambda now=None: False)
+
+    def broken():
+        raise RuntimeError("store offline")
+    monkeypatch.setattr(slip_reminders, "messages", broken)
+    cloud_job._notify("cycle", ("monitor",), {}, True, "2026-12-08T14:00:00Z")
+    assert pipeline["sent"] == ["pregame", "line move", "acca won", "mixed slip won"]
+    assert not any("slip_close" in str(m) for m in pipeline["marked"])
