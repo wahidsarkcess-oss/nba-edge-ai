@@ -35,6 +35,9 @@ START = datetime(2026, 11, 1, 15, 0, tzinfo=UTC)
     ("What does the Market Evidence page show?", "page"), ("What is the Accumulator Builder page", "page"),
     ("Which page shows closing-line value?", "page"), ("Where can I see my saved slips?", "page"),
     ("Explain the Feature Lab page", "page"),
+    ("What's today looking like?", "briefing"), ("daily briefing", "briefing"), ("Brief me", "briefing"),
+    ("Morning briefing please", "briefing"), ("Catch me up", "briefing"), ("What is on today?", "briefing"),
+    ("How does today look?", "briefing"), ("Today's summary", "briefing"), ("Give me a rundown", "briefing"),
 ])
 def test_questions_about_the_app_are_recognised(text, topic):
     assert K.detect(text) == topic
@@ -47,6 +50,7 @@ def test_questions_about_the_app_are_recognised(text, topic):
     "Give me the most accurate NBA picks for tonight", "Build me an accumulator of the best picks",
     "Delete my last accumulator", "Show me my accumulators", "What are today's NBA picks",
     "Show me my saved accumulator from 12 December", "Give me 3 football selections double chance 12",
+    "Give me today's 5 best legs", "What's on today in the NBA, give me 4 legs", "Show me today's football picks",
 ])
 def test_requests_for_predictions_and_saved_slips_are_not_taken_as_questions(text):
     assert K.detect(text) is None
@@ -244,10 +248,10 @@ def _snapshot(db):
 def test_answering_questions_changes_nothing(db_path):
     loaders = _loaders(db_path)
     before = _snapshot(db_path)
-    for q in ("help", "How accurate are the predictions?", "How did my accumulators do?",
+    for q in ("help", "What's today looking like?", "How accurate are the predictions?", "How did my accumulators do?",
               "Why did my last accumulator lose?", "When was the data last updated?", "Which models are active?",
               "List all pages", "What does the Market Evidence page show?"):
-        assert E.run(q, now=NOW, db_path=db_path, saved_loaders=loaders).kind == "answer"
+        assert E.run(q, now=NOW, db_path=db_path, saved_loaders=loaders, pool_fn=_today_pool).kind == "answer"
     assert _snapshot(db_path) == before
 
 
@@ -267,3 +271,62 @@ def test_the_page_shows_answers_read_only(_page_env):  # noqa: F811 - the import
     assert not any("save" in b.label.lower() for b in at.button)
     at = _page_run("List all pages")
     assert at.dataframe and "AI System Operator" in set(at.dataframe[0].value["Page"])
+    at = _page_run("What's today looking like?")                           # the real clock and the page's pool
+    text = _page_text(at)
+    assert "Daily briefing:" in text and "Yesterday:" in text and "Read-only; nothing was changed." in text
+
+
+# ---------------------------------------------------------------- daily briefing
+def _today_pool(days):
+    rows = [("nba:1:home", "nba:1", "NBA", "BOS vs NYK", "2026-12-18T23:00:00+00:00", "BOS to win", .82, 1.25, "model"),
+            ("nba:1:over", "nba:1", "NBA", "BOS vs NYK", "2026-12-18T23:00:00+00:00", "Over 221.5", .61, 1.9,
+             "model"),
+            ("epl:9:o15", "epl:9", "Soccer", "A vs B", "2026-12-18T15:00:00+00:00", "Over 1.5 goals", .74, None,
+             "goals screener"),
+            ("epl:8:home", "epl:8", "Soccer", "C vs D", "2026-12-18T17:30:00+00:00", "C to win", .55, 1.8,
+             "model"),
+            ("nba:2:home", "nba:2", "NBA", "LAL vs MIA", "2026-12-19T01:00:00+00:00", "LAL to win", .9, 1.1,
+             "model")]                                                       # tomorrow in Accra: not today
+    return pd.DataFrame(rows, columns=["key", "match_key", "sport", "match", "t", "market", "prob", "price",
+                                       "source"]).assign(competition="x", side="s")
+
+
+def _fresh(stale):
+    return pd.DataFrame({"key": ["odds"], "source": ["Odds"], "last_success_utc": ["2026-12-18T08:00:00+00:00"],
+                         "last_failure_utc": [None], "status_reported": [None], "age_hours": [50.0 if stale else 2.0],
+                         "limit_hours": [30.0], "state": ["stale" if stale else "fresh"]})
+
+
+def test_the_daily_briefing_sums_up_today_from_existing_records(db_path, monkeypatch):
+    monkeypatch.setattr(T, "settled_nba", lambda db=None: _settled("NBA", [
+        ("2026-12-17", 1, .7), ("2026-12-17", 0, .6), ("2026-12-17", 1, .8), ("2026-12-10", 1, .7)]))
+    monkeypatch.setattr(T, "settled_football", lambda db=None: _settled("Football", []))
+    monkeypatch.setattr(T, "freshness", lambda db=None, now=None: _fresh(stale=True))
+    res = E.run("What's today looking like?", now=NOW, db_path=db_path, saved_loaders=_loaders(db_path),
+                pool_fn=_today_pool)
+    a = res.answer
+    assert res.kind == "answer" and a.topic == "briefing" and a.title == "Daily briefing: Friday 18 December 2026"
+    assert a.lines[0].startswith("Today (Fri 18 Dec, Africa/Accra time): 4 selections from 3 matches")
+    # strongest per match, most likely first; the second BOS v NYK selection and tomorrow's game are left out
+    assert a.lines[1:4] == ["  BOS vs NYK - BOS to win: 82.0%, price 1.25",
+                            "  A vs B - Over 1.5 goals: 74.0% - goals-screener estimate, not a saved prediction",
+                            "  C vs D - C to win: 55.0%, price 1.80"]
+    assert list(a.table["Match"]) == ["BOS vs NYK", "A vs B", "C vs D"]
+    assert "Yesterday: NBA match winner 2 of 3 won." in a.lines
+    assert "Slips: 1 saved slip(s) still pending (Pending)." in a.lines
+    assert any(x.startswith("Data: 1 of 1 data sources are stale") and "Odds: stale" in x for x in a.lines)
+
+
+def test_one_unreadable_part_of_the_briefing_does_not_hide_the_others(db_path, monkeypatch):
+    def broken_pool(days):
+        raise OSError("pool offline")
+    monkeypatch.setattr(T, "freshness", lambda db=None, now=None: _fresh(stale=False))
+    a = K.answer("daily briefing", now=NOW, db_path=db_path, saved_loaders={"load_accumulators": list,
+                                                                            "load_mixed": list}, pool_fn=broken_pool)
+    assert a.lines[0] == "Today's selections could not be read (OSError: pool offline)." and a.table is None
+    assert "Yesterday: no settled predictions." in a.lines and "Slips: 0 saved slip(s) still pending." in a.lines
+    assert "Data: All 1 data sources are fresh." in a.lines
+    empty = K.answer("Brief me", now=NOW, db_path=db_path, saved_loaders={"load_accumulators": list,
+                                                                          "load_mixed": list},
+                     pool_fn=lambda days: _today_pool(days).iloc[0:0])
+    assert empty.lines[0] == "Today (Fri 18 Dec, Africa/Accra time): no selections kick off."

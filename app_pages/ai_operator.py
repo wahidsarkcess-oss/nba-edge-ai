@@ -55,11 +55,14 @@ if res.kind == "answer":
     with st.container(border=True):
         st.markdown(f"**{a.title}**")
         if a.lines:
-            st.markdown("\n".join(f"- {x}" for x in a.lines))
+            # a line indented by two spaces belongs to the line above it (e.g. the briefing's strongest selections)
+            st.markdown("\n".join(f"    - {x.strip()}" if x.startswith("  ") else f"- {x}" for x in a.lines))
     if a.table is not None and len(a.table):
         st.dataframe(a.table, hide_index=True, width="stretch", column_config={
             "Won": st.column_config.NumberColumn(format="percent"),
-            "Average stated chance": st.column_config.NumberColumn(format="percent")})
+            "Average stated chance": st.column_config.NumberColumn(format="percent"),
+            "Stated chance": st.column_config.NumberColumn(format="percent"),
+            "Price": st.column_config.NumberColumn(format="%.2f")})
     if a.source:
         st.caption(f"Source: {a.source} Read-only; nothing was changed.")
     st.stop()

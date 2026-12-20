@@ -45,7 +45,7 @@ def run(text: str, now=None, db_path: Path | None = None, pool_fn=None, saved_lo
         ) -> Result:
     # questions about the app ("how accurate are NBA picks?", "why did my last acca lose?") are answered from stored
     # records; anything else goes to the request parser exactly as before
-    kn = K.answer(text, now=now, db_path=db_path, saved_loaders=saved_loaders)
+    kn = K.answer(text, now=now, db_path=db_path, saved_loaders=saved_loaders, pool_fn=pool_fn)
     if kn is not None:
         return Result("answer", str(text).strip(), answer=kn)
     parsed = P.parse(text)
