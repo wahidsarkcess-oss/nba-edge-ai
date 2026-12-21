@@ -83,6 +83,12 @@ def predictions(db: str, start: date, end: date) -> pd.DataFrame:
     return T.predictions(start, end)
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def combined_record(db: str) -> dict:
+    from nba_edge import combined_chance
+    return combined_chance.record()
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def freshness(db: str) -> pd.DataFrame:
     return T.freshness()

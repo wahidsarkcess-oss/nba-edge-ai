@@ -78,7 +78,8 @@ if len(rows):
     st.subheader(f"Stored predictions · {len(rows)}")
     first, last = today - pd.Timedelta(days=PAST_DAYS), today + pd.Timedelta(days=NEXT_DAYS)
     st.caption(f"{upcoming} upcoming, {len(rows) - upcoming} settled, from {first:%b %d} to {last:%b %d} (US Eastern "
-               "days). Chances are the model's own, as stored when the prediction was made.")
+               "days). Upcoming NBA games show the combined chance (mostly bookmaker odds, partly the model); "
+               "settled games show the model's own.")
     glass.prediction_cards(rows, key="search_cards")
 elif codes:
     st.caption("No stored predictions for this team in the last two weeks or the next three days.")

@@ -65,9 +65,10 @@ with st.container(horizontal=True):
     V.metric("Stale data sources", f"{len(stale):,} of {len(fresh):,}" if len(fresh) else "–",
              help="Sources whose newest stored record is older than its expected refresh.")
 
-# the day's strongest upcoming predictions as glass cards (stored predictions only; highest stated chance first)
-best = preds[preds["status"] == "prediction"].sort_values("pick_prob", ascending=False, kind="stable").head(3) \
-    if len(preds) else preds
+# the day's strongest upcoming predictions as glass cards (stored predictions only; highest shown chance first)
+best = preds[preds["status"] == "prediction"] if len(preds) else preds
+if len(best):
+    best = best.assign(_p=T.headline_prob(best)).sort_values("_p", ascending=False, kind="stable").head(3)
 if len(best):
     st.subheader("Strongest predictions", anchor=False)
     st.html(glass.prediction_cards_html(best))

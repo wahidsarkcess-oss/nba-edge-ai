@@ -136,7 +136,8 @@ def football_fixtures(start: date, end: date | None = None, db_path: Path | None
 PRED_COLS = ["sport", "competition", "league", "game_id", "start_utc", "match", "home", "away", "p_home", "p_draw",
              "p_away", "pick", "pick_prob", "pred_home", "pred_away", "pred_total", "total_lo", "total_hi",
              "confidence", "agreement", "agreement_note", "lineup", "lineup_note", "challenger_p_home",
-             "market_p_home", "warnings", "status", "result", "correct", "model_version", "created_at"]
+             "market_p_home", "warnings", "status", "result", "correct", "model_version", "created_at",
+             "combined_p_home"]   # headline chance of an upcoming NBA game (nba_edge.combined_chance)
 
 
 def _details(js) -> dict:
@@ -164,7 +165,9 @@ def nba_predictions(start: date, end: date | None = None, db_path: Path | None =
     p = p.drop_duplicates("game_id", keep="last")
     sh = read_sql("SELECT game_id, home_win_prob FROM shadow_predictions", path=db_path)
     shadow = dict(zip(sh["game_id"], sh["home_win_prob"])) if len(sh) else {}
+    from nba_edge import combined_chance as CC
     market = nba_market_home(db_path, list(p["game_id"]))
+    pregame = CC.market_home(p.loc[p["settled_at"].isna(), "game_id"], db_path)
     rows = []
     for r in p.to_dict("records"):
         d = _details(r.get("details_json"))
@@ -210,7 +213,8 @@ def nba_predictions(start: date, end: date | None = None, db_path: Path | None =
             "challenger_p_home": shadow.get(r["game_id"]), "market_p_home": market.get(r["game_id"]),
             "warnings": "; ".join(warnings), "status": "settled" if settled else "prediction", "result": result,
             "correct": (bool(r["correct"]) if settled and pd.notna(r.get("correct")) else None),
-            "model_version": r.get("model_version"), "created_at": r.get("created_at")})
+            "model_version": r.get("model_version"), "created_at": r.get("created_at"),
+            "combined_p_home": None if settled else CC.combine(ph, pregame.get(str(r["game_id"])))})
     return pd.DataFrame(rows, columns=PRED_COLS).sort_values("start_utc").reset_index(drop=True)
 
 
@@ -284,6 +288,12 @@ def football_predictions(start: date, end: date | None = None, db_path: Path | N
 
 def _football_confidence(p: float) -> str:
     return "strong" if p >= 0.65 else "moderate" if p >= 0.55 else "lean" if p >= FOOTBALL_OPEN_MAX else "toss-up"
+
+
+def headline_prob(df: pd.DataFrame) -> pd.Series:
+    """The chance a card shows for its pick: the combined chance when there is one, else the stored one."""
+    c = pd.to_numeric(df["combined_p_home"], errors="coerce")
+    return c.where(c >= 0.5, 1 - c).fillna(pd.to_numeric(df["pick_prob"], errors="coerce"))
 
 
 def predictions(start: date, end: date | None = None, db_path: Path | None = None,
