@@ -66,10 +66,10 @@ with c2:
                       alt="Rolling offensive and defensive rating")
 
 with st.container(border=True):
-    st.markdown("**Game margins** (teal = win, red = loss)")
+    st.markdown("**Game margins** (green = win, red = loss)")
     st.altair_chart(alt.Chart(games.assign(game_date=pd.to_datetime(games["game_date"]))).mark_bar().encode(
         x=alt.X("game_date:T", title=None), y=alt.Y("margin:Q", title="Margin"),
-        color=alt.condition("datum.margin > 0", alt.value(P.TEAL), alt.value(P.RED)),
+        color=alt.condition("datum.margin > 0", alt.value(P.GREEN), alt.value(P.RED)),
         tooltip=["game_date:T", "opponent", "venue", "pts", "opp_pts"]), height=240, alt="Game margins")
 
 pfp = D.player_fingerprint(DB)

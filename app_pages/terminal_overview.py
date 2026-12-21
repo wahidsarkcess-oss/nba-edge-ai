@@ -9,6 +9,7 @@ import streamlit as st
 
 from nba_edge import terminal as T
 from nba_edge.active_models import short_version
+from nba_edge.ui import glass
 from nba_edge.ui import terminal_view as V
 
 db = V.key()
@@ -63,6 +64,15 @@ with st.container(horizontal=True):
     V.metric("Uncertainty warnings", f"{len(warn):,}", help="Upcoming predictions that carry a stored warning.")
     V.metric("Stale data sources", f"{len(stale):,} of {len(fresh):,}" if len(fresh) else "–",
              help="Sources whose newest stored record is older than its expected refresh.")
+
+# the day's strongest upcoming predictions as glass cards (stored predictions only; highest stated chance first)
+best = preds[preds["status"] == "prediction"].sort_values("pick_prob", ascending=False, kind="stable").head(3) \
+    if len(preds) else preds
+if len(best):
+    st.subheader("Strongest predictions", anchor=False)
+    st.html(glass.prediction_cards_html(best))
+    st.page_link("app_pages/terminal_predictions.py", label="Every prediction for this day",
+                 icon=":material/online_prediction:")
 
 tab_fx, tab_warn, tab_fresh, tab_model = st.tabs(
     ["Fixtures", "Uncertainty", "Data freshness", "Model health"],

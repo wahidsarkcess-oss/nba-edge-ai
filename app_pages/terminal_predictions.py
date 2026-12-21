@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import terminal as T
+from nba_edge.ui import glass
 from nba_edge.ui import terminal_view as V
 
 db = V.key()
@@ -26,6 +27,7 @@ with st.container(horizontal=True, vertical_alignment="bottom"):
     comps = sorted(allp["competition"].dropna().unique()) if len(allp) else []
     comp = st.multiselect("Competition", comps, key="term_pr_comp", placeholder="Any competition")
     only_warn = st.toggle("Only games with warnings", key="term_pr_warn")
+    layout = st.segmented_control("View", ["Cards", "Table"], default="Cards", key="term_pr_view")
 view = T.filter_predictions(allp, sport or "All", conf, only_warn, comp, status or "All")
 
 V.kind("prediction", "Chances are the model's own, as stored when the prediction was made. Settled rows add the "
@@ -41,6 +43,15 @@ if view.empty:
 
 nba, fb = view[view["sport"] == "NBA"], view[view["sport"] == "Football"]
 pct = st.column_config.NumberColumn(format="percent")
+
+if layout != "Table":   # glass prediction cards: the same stored rows, one card per game
+    for label, rows, k in (("NBA", nba, "pc_nba"), ("Football", fb, "pc_fb")):
+        if len(rows):
+            st.subheader(f"{label} · {len(rows)}")
+            glass.prediction_cards(rows, key=k)
+    st.caption("Gold cards are strong-confidence picks. Badges show team initials (no logos are stored). Values "
+               "the system did not store show as Not available.")
+    st.stop()
 
 if len(nba):
     st.subheader(f"NBA · {len(nba)}")

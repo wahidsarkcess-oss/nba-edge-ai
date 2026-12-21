@@ -299,6 +299,7 @@ def test_sections_render_on_seeded_data(seeded, monkeypatch):
     at.run()
     assert "MIA @ NYK" in at.dataframe[0].value["Match"].tolist()
     at = _goto(at, "terminal_predictions")
+    at.segmented_control(key="term_pr_view").set_value("Table").run()     # the original tables, unchanged
     nba = at.dataframe[0].value
     assert set(nba["Game"]) == {"LAL @ BOS", "MIA @ NYK"}
     assert nba.set_index("Game").loc["LAL @ BOS", "Home win"] == pytest.approx(0.66)
@@ -313,6 +314,7 @@ def test_sections_render_on_seeded_data(seeded, monkeypatch):
 def test_prediction_filters_on_the_page(seeded, monkeypatch):
     monkeypatch.setattr(T, "et_day", lambda now=None: DAY)
     at = _goto(_app(), "terminal_predictions")
+    at.segmented_control(key="term_pr_view").set_value("Table").run()
     assert len(at.dataframe) == 2                                       # NBA and football tables
     at.segmented_control(key="term_pr_sport").set_value("Football").run()
     assert len(at.dataframe) == 1 and "Draw" in at.dataframe[0].value
@@ -322,6 +324,32 @@ def test_prediction_filters_on_the_page(seeded, monkeypatch):
     assert len(at.dataframe) == 2 and len(shown) == 2                   # only the two games with warnings
     at.segmented_control(key="term_pr_days").set_value("Tomorrow").run()
     assert any("No prediction" in str(i.value) or "No predictions" in str(i.value) for i in at.info)
+
+
+def _html(at) -> str:
+    return " ".join(str(getattr(h, "body", h.proto)) for h in at.get("html"))
+
+
+def test_prediction_cards_show_stored_values_only(seeded, monkeypatch):
+    monkeypatch.setattr(T, "et_day", lambda now=None: DAY)
+    at = _goto(_app(), "terminal_predictions")
+    assert at.segmented_control(key="term_pr_view").value == "Cards" and not at.dataframe
+    html = _html(at)
+    n_cards = html.count('class="edge-card edge-pcard')
+    stored = T.predictions(DAY, DAY, db_path=seeded)
+    assert n_cards == len(stored) >= 3                                   # one card per stored prediction
+    for game in ("LAL", "BOS", "MIA", "NYK"):
+        assert game in html
+    assert "66%" in html                                                 # LAL @ BOS: stored home chance 0.66
+    assert "Predicted winner" in html and "Win probability" in html
+    assert "Not available" in html                                       # unstored values are labelled, not guessed
+    at.segmented_control(key="term_pr_sport").set_value("Football").run()
+    fb_html = _html(at)
+    assert fb_html.count('class="edge-card edge-pcard') == int((stored["sport"] == "Football").sum()) >= 1
+    assert "LAL" not in fb_html and "Home " in fb_html
+    # the overview shows the day's strongest upcoming predictions as cards too
+    at = _goto(at, "terminal_overview")
+    assert any(h.value == "Strongest predictions" for h in at.subheader)
 
 
 def test_accumulator_hands_legs_to_the_builder_without_saving(db_path, monkeypatch):
@@ -380,13 +408,15 @@ def _contrast(fg, bg):
     return (hi + 0.05) / (lo + 0.05)
 
 
-def test_config_is_one_dark_graphite_and_gold_look():
+def test_config_is_one_dark_black_and_gold_look():
     cfg = tomllib.loads((ROOT / ".streamlit" / "config.toml").read_text())
     theme_cfg = cfg["theme"]
     assert theme_cfg["base"] == "dark"                          # the same look on every device and system setting
     assert "light" not in theme_cfg and "dark" not in theme_cfg
     assert theme_cfg["primaryColor"] == "#D4AF37"               # metallic gold accent
-    assert theme_cfg["greenColor"] == "#2DD4BF"                 # teal for positives
+    assert theme_cfg["greenColor"] == "#22C55E" and theme_cfg["redColor"] == "#EF4444"   # gains and losses
+    assert theme_cfg["backgroundColor"] == "#08090B" and theme_cfg["secondaryBackgroundColor"] == "#101114"
+    assert theme_cfg["textColor"] == "#F5F5F5"
     assert theme_cfg["backgroundColor"].startswith("#0") and theme_cfg["sidebar"]["backgroundColor"].startswith("#0")
     assert _contrast(theme_cfg["textColor"], theme_cfg["backgroundColor"]) >= 7         # readable body text
     assert _contrast(theme_cfg["textColor"], theme_cfg["secondaryBackgroundColor"]) >= 7
@@ -398,12 +428,27 @@ def test_config_is_one_dark_graphite_and_gold_look():
     assert cfg["browser"]["gatherUsageStats"] is False
 
 
-def test_css_is_graphite_and_gold_with_no_old_ember():
+def test_css_is_black_and_gold_glass_with_no_old_ember():
     css = theme.CSS.upper()
-    for old in ("#C2410C", "#EA580C", "#FB923C", "#F97316"):
+    for old in ("#C2410C", "#EA580C", "#FB923C", "#F97316", "#2DD4BF"):
         assert old not in css
-    assert "#D4AF37" in css and "#2DD4BF" in css
+    for colour in ("#08090B", "#101114", "#D4AF37", "#FFD700", "#F5F5F5", "#A1A1AA", "#71717A", "#22C55E", "#EF4444",
+                   "RGBA(255,255,255,0.045)", "RGBA(255,255,255,0.12)", "RGBA(212,175,55,0.15)"):
+        assert colour in css, colour
     assert not hasattr(theme, "dark_css")                       # no light/dark split any more
+
+
+def test_glass_design_system_classes_and_motion_rules():
+    css = theme.CSS
+    for cls in (".glass-panel", ".glass-card", ".glass-sidebar", ".glass-button", ".gold-glow",
+                ".glass-navigation-item", ".glass-stat-card"):
+        assert cls in css, cls
+    blurs = [int(b) for b in re.findall(r"blur\((\d+)px\)", css)]
+    assert blurs and all(16 <= b <= 24 for b in blurs)                    # 16-24 px backdrop blur only
+    assert "@media (prefers-reduced-motion: reduce)" in css
+    assert '[data-glass="card"]' in css and "dataset.glass" in theme.GLASS_JS   # bordered containers become glass
+    assert "MutationObserver" in theme.GLASS_JS and "fetch(" not in theme.GLASS_JS
+    assert theme.css() == theme.CSS                                       # read from edge.css
 
 
 def _snapshot(db):
