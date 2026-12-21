@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import accumulator as A
+from nba_edge.ui import terminal_view as V
 
 st.caption("Combine legs from the next 1-5 days - soccer goals markets, soccer result / double chance, and NBA, NFL, "
            "NHL and college basketball picks - see the combined probability and price, save the accumulator and "
@@ -13,9 +14,8 @@ st.caption("Combine legs from the next 1-5 days - soccer goals markets, soccer r
            "how they move together. **Informational only - not betting advice.**")
 
 
-@st.cache_data(ttl=600, show_spinner="Collecting selections...")
 def _pool(days: int) -> pd.DataFrame:
-    return A.pool(days)
+    return V.acc_pool(V.key(), days)     # one cached pool shared by every page that shows selections
 
 
 @st.cache_data(ttl=600, show_spinner=False)

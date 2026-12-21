@@ -98,22 +98,31 @@ def settled(db: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     return T.settled_nba(), T.settled_football()
 
 
-@st.cache_data(ttl=600, show_spinner="Loading the market board (about 20 seconds the first time)...")
+@st.cache_resource(ttl=120, max_entries=1, show_spinner="Replaying settled games against stored prices...")
+def _market_history(db: str) -> dict:
+    """Every settled game with the prices it could have used: the slow part of the board, the backtest and the
+    market scores, so it is built once per page load and shared (all three only read it). Held as a resource,
+    not copied, because it is large; kept two minutes only, so a later rebuild still sees newly settled games."""
+    from nba_edge.market_intel import engine
+    return engine.settled_history()
+
+
+@st.cache_data(ttl=600, show_spinner="Loading the market board...")
 def board(db: str) -> dict:
     from nba_edge.market_intel import board as B
-    return B.build()
+    return B.build(history=_market_history(db))
 
 
-@st.cache_data(ttl=1800, show_spinner="Replaying stored prices (about 20 seconds the first time)...")
+@st.cache_data(ttl=1800, show_spinner="Replaying stored prices...")
 def backtest(db: str) -> dict:
     from nba_edge.market_intel import backtest as BT
-    return BT.run()
+    return BT.run(history=_market_history(db))
 
 
 @st.cache_data(ttl=1800, show_spinner="Scoring every market against the bookmaker...")
 def market_eval(db: str) -> pd.DataFrame:
     from nba_edge import market_eval as ME
-    out = ME.run()
+    out = ME.run(history=_market_history(db))
     return out["table"] if isinstance(out, dict) else out
 
 

@@ -12,6 +12,7 @@ import streamlit as st
 from nba_edge import collection
 from nba_edge import daily_orchestrator as orch
 from nba_edge.db import read_sql
+from nba_edge.ui.data import db_key
 
 ACTIONS = {
     "prepare": ("Prepare today's data", ":material/download:", lambda: orch.prepare("ui")),
@@ -43,11 +44,18 @@ def _run(key: str) -> None:
     st.cache_data.clear()
 
 
+@st.cache_data(ttl=300, show_spinner="Checking today's data coverage...")
+def _coverage(db: str) -> dict:
+    """Coverage replays every saved prediction against its stored prices, which took tens of seconds on every
+    click of the page. Kept five minutes; each button above clears it after its job runs."""
+    return collection.coverage()
+
+
 def render() -> None:
     st.subheader("Daily Intelligence Status", divider="orange")
     st.session_state.setdefault("daily_feedback", None)
     today = orch.eastern_today()
-    c = collection.coverage()
+    c = _coverage(db_key())
     health = collection.source_health().set_index("source")
     fx = read_sql("SELECT status FROM fixtures WHERE game_date=?", (today,))
     last_pred = read_sql("SELECT completed_at_utc, status FROM pipeline_operations WHERE operation='predict' "

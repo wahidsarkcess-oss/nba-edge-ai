@@ -200,9 +200,25 @@ LEFT JOIN market_event_mappings mm ON mm.provider = s.provider AND mm.external_e
 """
 
 
+# The snapshots that can belong to one game: matched automatically, or (no automatic match) through a manual
+# mapping. It only narrows the rows SQLite reads (through the snapshot indexes) - the COALESCE test that follows
+# decides the result, so the rows are exactly the ones that test alone returns. Without it every per-game call
+# read the whole quotes table, and the Performance page makes one call per prediction.
+GAME_SNAPSHOTS_SQL = """q.snapshot_id IN (
+    SELECT snapshot_id FROM odds_snapshots WHERE game_id = ?
+    UNION ALL
+    SELECT s2.snapshot_id FROM market_event_mappings m2
+    JOIN odds_snapshots s2 ON s2.provider = m2.provider AND s2.external_event_id = m2.external_event_id
+    WHERE m2.game_id = ? AND s2.game_id IS NULL)"""
+
+
 def load_quotes(db_path: Path | None = None, game_id: str | None = None) -> pd.DataFrame:
-    q = QUOTES_SQL + (" WHERE COALESCE(s.game_id, mm.game_id) = ?" if game_id else "")
-    return read_sql(q + " ORDER BY q.captured_at_utc, q.quote_id", (game_id,) if game_id else (), path=db_path)
+    if game_id:
+        q = QUOTES_SQL + f" WHERE {GAME_SNAPSHOTS_SQL} AND COALESCE(s.game_id, mm.game_id) = ?"
+        params: tuple = (game_id, game_id, game_id)
+    else:
+        q, params = QUOTES_SQL, ()
+    return read_sql(q + " ORDER BY q.captured_at_utc, q.quote_id", params, path=db_path)
 
 
 def open_issues(db_path: Path | None = None) -> pd.DataFrame:

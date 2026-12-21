@@ -106,6 +106,37 @@ _SOCCER = [
     ("europa", "Europa League", "UEL", "uefa.europa", 7, "cup", 130),
     ("conference", "Conference League", "UECL", "uefa.europa.conf", 7, "cup", 130),
     ("nations", "UEFA Nations League", "UNL", "uefa.nations", 1, "cup", 120),
+    # Added 2026-12-20 after a walk-forward check on ESPN's own results (scripts/football_league_backtest.py):
+    # the untuned football settings (model.SOCCER_DEFAULT) predicted each of the last two seasons, every day from
+    # earlier games only, and beat both base-rate yardsticks (last seasons' and the same season's home / draw /
+    # away rates, three-way log loss) in both seasons, on at least 250 games. Three-way log loss, model vs
+    # same-season base rate, older season then newer:
+    #   Denmark 1.049/1.072, 1.009/1.067 · Norway 0.951/1.032, 0.951/1.033 · Sweden 1.012/1.068, 1.038/1.075
+    #   Greece 0.958/1.085, 0.874/1.039 · Russia 0.951/1.067, 1.051/1.095 · National League 0.991/1.068,
+    #   1.018/1.036 · Scottish Championship 1.080/1.088, 0.994/1.048 · China 0.944/1.060, 1.042/1.069
+    #   USL Championship 1.049/1.070, 1.030/1.071 · Colombia 1.020/1.064, 1.007/1.057 · Chile 1.001/1.028,
+    #   1.041/1.046 · Peru 0.985/1.048, 1.002/1.029 · Ecuador 1.079/1.083, 1.039/1.066 · Paraguay 1.071/1.097,
+    #   1.038/1.079 · Bolivia 0.910/0.989, 0.966/1.045 · Venezuela 1.008/1.062, 1.014/1.090
+    # Checked and left out: Austria, Ireland, League Two, A-League, Uruguay, Nigeria, Copa Libertadores,
+    # Copa Sudamericana and Concacaf Champions Cup (lost to a base rate in a season); Cyprus, India, CAF and AFC
+    # Champions League (too few games to judge); Kenya and Uganda (no ESPN games since mid-2026).
+    # They are not added to EUROPE_POOL, so the UEFA cup ratings stay exactly as they are.
+    ("denmark", "Danish Superliga", "DEN", "den.1", 7, "league", 290),
+    ("norway", "Eliteserien", "NOR", "nor.1", 1, "league", 360),
+    ("sweden", "Allsvenskan", "SWE", "swe.1", 1, "league", 360),
+    ("greece", "Greek Super League", "GRE", "gre.1", 7, "league", 355),
+    ("russia", "Russian Premier League", "RUS", "rus.1", 7, "league", 360),
+    ("national_league", "National League", "ENG5", "eng.5", 7, "league", 830),
+    ("scot_champ", "Scottish Championship", "SCO2", "sco.2", 7, "league", 270),
+    ("china", "Chinese Super League", "CHN", "chn.1", 1, "league", 360),
+    ("usl", "USL Championship", "USL", "usa.usl.1", 1, "league", 565),
+    ("colombia", "Colombia Primera A", "COL", "col.1", 1, "league", 650),
+    ("chile", "Chile Primera", "CHI", "chi.1", 1, "league", 360),
+    ("peru", "Peru Liga 1", "PER", "per.1", 1, "league", 480),
+    ("ecuador", "LigaPro Ecuador", "ECU", "ecu.1", 1, "league", 360),
+    ("paraguay", "Paraguay Primera", "PAR", "par.1", 1, "league", 395),
+    ("bolivia", "Bolivia Primera", "BOL", "bol.1", 1, "league", 360),
+    ("venezuela", "Venezuela Primera", "VEN", "ven.1", 1, "league", 350),
 ]
 for _key, _label, _short, _code, _month, _kind, _min in _SOCCER:
     LEAGUES[_key] = {"label": _label, "short": _short, "espn_path": f"soccer/{_code}", "espn_params": {"limit": "100"},

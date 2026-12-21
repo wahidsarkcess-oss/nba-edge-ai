@@ -87,11 +87,24 @@ def snapshots_by_bookmaker(quotes: pd.DataFrame, market_key: str = MARKET,
     carries ``observed``: every time a refresh saw that payload (falls back to its first capture)."""
     q = quotes[(quotes["market_key"] == market_key) & (quotes["pre_tipoff"] == 1)]
     out: dict[str, list[dict]] = {}
-    for (book, sid), d in q.groupby(["bookmaker", "sid"]):
-        sels = {r.selection: {"decimal_odds": float(r.decimal_odds), "line": r.line} for r in d.itertuples()}
-        cap = d["captured_at_utc"].iloc[0]
+    if q.empty:
+        return out
+    # Plain-list grouping, same result as q.groupby(["bookmaker", "sid"]): keys in sorted order, rows with a
+    # missing key dropped, rows in their original order inside a group. Called once per game and market, so the
+    # pandas groupby/itertuples version dominated the Market Intelligence page's first load.
+    col = {c: q[c].tolist() for c in ("bookmaker", "sid", "selection", "decimal_odds", "line",
+                                      "captured_at_utc", "provider")}
+    groups: dict[tuple, list[int]] = {}
+    for i, key in enumerate(zip(col["bookmaker"], col["sid"], strict=True)):
+        if not (pd.isna(key[0]) or pd.isna(key[1])):
+            groups.setdefault(key, []).append(i)
+    for book, sid in sorted(groups):
+        rows = groups[(book, sid)]
+        sels = {col["selection"][i]: {"decimal_odds": float(col["decimal_odds"][i]), "line": col["line"][i]}
+                for i in rows}
+        cap = col["captured_at_utc"][rows[0]]
         out.setdefault(book, []).append({
-            "snapshot_id": int(sid), "bookmaker": book, "provider": d["provider"].iloc[0],
+            "snapshot_id": int(sid), "bookmaker": book, "provider": col["provider"][rows[0]],
             "captured_at_utc": cap, "observed": sorted(set((observations or {}).get(int(sid), [])) | {cap}),
             "quotes": sels, "summary": market_summary(market_key, sels)})
     for snaps in out.values():

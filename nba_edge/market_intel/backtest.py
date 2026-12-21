@@ -141,9 +141,10 @@ def _score(name: str, p, q, y, multi: bool = False) -> dict:
             "logloss_market": float(lq.mean()), "logloss_diff_lo": llo, "logloss_diff_hi": lhi}
 
 
-def run(db_path: Path | None = None, now=None) -> dict:
+def run(db_path: Path | None = None, now=None, history: dict | None = None) -> dict:
+    """``history``: an ``engine.settled_history`` result to reuse (the board builds the same one); read only."""
     now = now or datetime.now(UTC)
-    h = engine.settled_history(db_path, now=now)
+    h = history or engine.settled_history(db_path, now=now)
     nba_settled, fb_settled, nba_ml, cal_rows = h["nba_settled"], h["fb_settled"], h["nba_ml"], h["cal_rows"]
     cands, fcands, fmodels = h["nba_cands"], h["fb_cands"], h["fb_models"]
     flags = football.flag_candidates(football.load_flags(db_path), fb_settled, fmodels) if len(fb_settled) else []

@@ -130,6 +130,25 @@ def verified_finals(db_path: Path | None = None, game_ids=None) -> pd.DataFrame:
 
 # ------------------------------------------------------------------ quotes
 
+class _GameQuotes:
+    """One game's stored quotes and their observation times, read once per ledger build: the legacy, v2 and
+    moneyline-rule rows ask for the same games again and again (one read per prediction before)."""
+
+    def __init__(self, db_path: Path | None):
+        self.db_path, self._quotes, self._obs = db_path, {}, {}
+
+    def quotes(self, game_id) -> pd.DataFrame:
+        if game_id not in self._quotes:
+            self._quotes[game_id] = load_quotes(self.db_path, game_id)
+        return self._quotes[game_id]
+
+    def observations(self, game_id) -> dict:
+        if game_id not in self._obs:
+            q = self.quotes(game_id)
+            self._obs[game_id] = load_observations(q["sid"], self.db_path) if not q.empty else {}
+        return self._obs[game_id]
+
+
 def _aligned(quotes: pd.DataFrame, market: str, created_at, tipoff, obs, now) -> list[dict]:
     """Per bookmaker: complete decision-time and closing snapshots for one market."""
     books = snapshots_by_bookmaker(quotes, MARKET_KEYS[market], obs)
@@ -227,7 +246,7 @@ def _finish(row: dict, finals: dict) -> dict:
     return row
 
 
-def legacy_rows(db_path: Path | None, finals: dict, now, game_ids=None) -> list[dict]:
+def legacy_rows(db_path: Path | None, finals: dict, now, game_ids=None, book: _GameQuotes | None = None) -> list[dict]:
     """Original engine: winner pick every game, plus the implied spread and total sides (no filter)."""
     preds = read_sql("""SELECT p.prediction_id, p.game_id, p.game_date, p.created_at, p.model_version, p.home_team,
                                p.away_team, p.home_win_prob, p.pred_margin, p.pred_total,
@@ -236,10 +255,10 @@ def legacy_rows(db_path: Path | None, finals: dict, now, game_ids=None) -> list[
                         WHERE p.game_id IS NOT NULL ORDER BY p.prediction_id""", path=db_path)
     if game_ids is not None:
         preds = preds[preds["game_id"].isin(set(game_ids))]
-    rows = []
+    book, rows = book or _GameQuotes(db_path), []
     for p in preds.to_dict(orient="records"):
-        quotes = load_quotes(db_path, p["game_id"])
-        obs = load_observations(quotes["sid"], db_path) if not quotes.empty else {}
+        quotes = book.quotes(p["game_id"])
+        obs = book.observations(p["game_id"])
         base = {"source": "legacy", "tier": "LEGACY (every game)", "prediction_ref": f"P{p['prediction_id']}",
                 "game_id": p["game_id"], "game_date": p["game_date"], "tipoff_utc": p["tipoff_utc"],
                 "created_at": p["created_at"], "model_version": p["model_version"], "home_team": p["home_team"],
@@ -286,7 +305,8 @@ def market_closing_fair(aligned: list[dict], side: str) -> float | None:
     return f if side == "home" else 1 - f
 
 
-def ml_value_rows(db_path: Path | None, finals: dict, now, game_ids=None) -> list[dict]:
+def ml_value_rows(db_path: Path | None, finals: dict, now, game_ids=None,
+                  book: _GameQuotes | None = None) -> list[dict]:
     """The moneyline rule (``markets.moneyline_rule``) applied at each legacy prediction's decision time: a bet only
     where one bookmaker's decision-time price beats the median no-vig chance of at least three bookmakers. The side
     and price come from the market, not from the model's pick; the model's chance for that side is kept for
@@ -298,13 +318,12 @@ def ml_value_rows(db_path: Path | None, finals: dict, now, game_ids=None) -> lis
                         WHERE p.game_id IS NOT NULL ORDER BY p.prediction_id""", path=db_path)
     if game_ids is not None:
         preds = preds[preds["game_id"].isin(set(game_ids))]
-    rows = []
+    book, rows = book or _GameQuotes(db_path), []
     for p in preds.to_dict(orient="records"):
-        quotes = load_quotes(db_path, p["game_id"])
+        quotes = book.quotes(p["game_id"])
         if quotes.empty:
             continue
-        al = _aligned(quotes, "moneyline", p["created_at"], p["tipoff_utc"],
-                      load_observations(quotes["sid"], db_path), now)
+        al = _aligned(quotes, "moneyline", p["created_at"], p["tipoff_utc"], book.observations(p["game_id"]), now)
         books = {x["bookmaker"]: (x["decision"]["quotes"]["home"]["decimal_odds"],
                                   x["decision"]["quotes"]["away"]["decimal_odds"]) for x in al}
         a = ML.assess(books)
@@ -333,11 +352,11 @@ def ml_value_rows(db_path: Path | None, finals: dict, now, game_ids=None) -> lis
     return rows
 
 
-def v2_rows(db_path: Path | None, finals: dict, now, game_ids=None) -> list[dict]:
+def v2_rows(db_path: Path | None, finals: dict, now, game_ids=None, book: _GameQuotes | None = None) -> list[dict]:
     mp = read_sql("SELECT * FROM market_predictions ORDER BY mp_id", path=db_path)
     if game_ids is not None:
         mp = mp[mp["game_id"].isin(set(game_ids))]
-    rows = []
+    book, rows = book or _GameQuotes(db_path), []
     for r in mp.to_dict(orient="records"):
         row = {"source": "v2", "tier": r["tier"], "prediction_ref": f"M{r['mp_id']}", "game_id": r["game_id"],
                "game_date": r["game_date"], "tipoff_utc": r["tipoff_utc"], "created_at": r["created_at"],
@@ -346,10 +365,10 @@ def v2_rows(db_path: Path | None, finals: dict, now, game_ids=None) -> list[dict
                "bookmaker": r["bookmaker"], "decimal_odds": r["decimal_odds"], "other_odds": r["other_odds"],
                "fair_prob": r["fair_prob"], "expected_value": r["expected_value"]}
         if r["bookmaker"] and r["selection"]:
-            quotes = load_quotes(db_path, r["game_id"])
+            quotes = book.quotes(r["game_id"])
             if not quotes.empty:
                 al = [x for x in _aligned(quotes, r["market"], r["created_at"], r["tipoff_utc"],
-                                          load_observations(quotes["sid"], db_path), now)
+                                          book.observations(r["game_id"]), now)
                       if x["bookmaker"] == r["bookmaker"] and x["closing"] is not None]
                 if al:
                     other = [s for s in SIDES[r["market"]] if s != r["selection"]][0]
@@ -370,13 +389,13 @@ def build_ledger(db_path: Path | None = None, now=None, sources=("legacy", "v2",
     init_db(db_path)
     now = now or datetime.now(UTC)
     finals = {r.game_id: (float(r.home_pts), float(r.away_pts)) for r in verified_finals(db_path).itertuples()}
-    rows = []
+    rows, book = [], _GameQuotes(db_path)
     if "legacy" in sources:
-        rows += legacy_rows(db_path, finals, now, game_ids)
+        rows += legacy_rows(db_path, finals, now, game_ids, book)
     if "v2" in sources:
-        rows += v2_rows(db_path, finals, now, game_ids)
+        rows += v2_rows(db_path, finals, now, game_ids, book)
     if "ml_value" in sources:
-        rows += ml_value_rows(db_path, finals, now, game_ids)
+        rows += ml_value_rows(db_path, finals, now, game_ids, book)
     df = pd.DataFrame(rows).reindex(columns=LEDGER_COLS)
     if len(df):
         # cancelled games are void (never settled, never staked) - the same rule as market_settlements

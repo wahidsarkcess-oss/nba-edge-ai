@@ -16,9 +16,9 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import access
-from nba_edge import accumulator as A
 from nba_edge import mixed_slip as M
 from nba_edge import mixed_slip_store as S
+from nba_edge.ui import terminal_view as V
 
 access.require("internal_pages")
 
@@ -64,9 +64,8 @@ st.caption("Turn the legs you picked in the Accumulator Builder into one slip to
 st.warning(NOT_VERIFIED, icon=":material/gpp_maybe:")
 
 
-@st.cache_data(ttl=600, show_spinner="Loading your picked legs...")
 def _pool(days: int) -> pd.DataFrame:
-    return A.pool(days)
+    return V.acc_pool(V.key(), days)     # one cached pool shared by every page that shows selections
 
 
 def _odds_key(key: str) -> str:
