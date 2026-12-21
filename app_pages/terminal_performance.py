@@ -9,6 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import terminal as T
+from nba_edge.ui import glass
 from nba_edge.ui import intel as UI
 from nba_edge.ui import terminal_view as V
 
@@ -16,6 +17,11 @@ db = V.key()
 period = st.segmented_control("Period", ["Daily", "Weekly", "Monthly"], default="Weekly", key="term_pf_period")
 period = (period or "Weekly").lower()
 nba, fb = V.settled(db)
+V.kind("settled", "The record so far: every stored prediction graded against its final result.")
+glass.stat_cards(glass.record_items(nba, fb, T.et_day()))
+form = glass.form_html(nba, fb)
+if form:
+    st.html(form)
 V.legend()
 
 tab_p, tab_sport, tab_mkt, tab_sim, tab_dd = st.tabs(

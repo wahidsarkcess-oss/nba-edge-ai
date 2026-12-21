@@ -12,7 +12,7 @@ from nba_edge.db import read_sql
 from nba_edge.markets import evidence as E
 from nba_edge.ui import palette as PAL
 
-GREEN, BLUE, AMBER, RED = PAL.TEAL, PAL.BLUE, PAL.AMBER, PAL.RED
+GREEN, BLUE, AMBER, RED = PAL.GREEN, PAL.BLUE, PAL.AMBER, PAL.RED
 MODEL_C, BOOK_C = PAL.MODEL, PAL.BOOK
 STATUS_ORDER = [E.STATUS_ELIGIBLE, E.STATUS_PENDING, E.STATUS_EXCLUDED, E.STATUS_WARNING]
 STATUS_SCALE = alt.Scale(domain=STATUS_ORDER, range=[GREEN, BLUE, AMBER, RED])

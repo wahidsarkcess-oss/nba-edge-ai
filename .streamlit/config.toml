@@ -9,55 +9,55 @@ gatherUsageStats = false
 toolbarMode = "minimal"
 
 [theme]
-# "Graphite & Gold": one dark look everywhere (desktop and phone, whatever the device's light/dark setting): deep
-# charcoal surfaces, metallic gold as the accent, teal for positive results. Free Google Fonts only. Extra polish
-# (cards, hero, terminal tables, phone layout) lives in nba_edge/ui/theme.py.
+# "Black & Gold Glass": one dark look everywhere (desktop and phone, whatever the device's light/dark setting): near-
+# black canvas, translucent glass panels, metallic gold accent, green for gains and red for losses. Free Google Fonts
+# only. The glass surfaces, floating sidebar, cards and phone layout live in nba_edge/ui/theme.py.
 base = "dark"
 primaryColor = "#D4AF37"
 linkColor = "#E6C364"
-backgroundColor = "#0E0F12"
-secondaryBackgroundColor = "#17191E"
-textColor = "#E9E6DF"
-borderColor = "#262A31"
+backgroundColor = "#08090B"
+secondaryBackgroundColor = "#101114"
+textColor = "#F5F5F5"
+borderColor = "#25262B"
 showWidgetBorder = true
 showSidebarBorder = false
-baseRadius = "0.7rem"
-buttonRadius = "0.6rem"
+baseRadius = "0.8rem"
+buttonRadius = "0.7rem"
 font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
 headingFont = "Space Grotesk:https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&display=swap"
 codeFont = "JetBrains Mono:https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap"
 metricValueFontWeight = 700
-dataframeBorderColor = "#22252B"
-dataframeHeaderBackgroundColor = "#121418"
-dataframeHeaderTextColor = "#B8BDC6"
-# status colours: teal = positive (success, green badges, rising metrics), gold = caution, red = negative
-greenColor = "#2DD4BF"
-greenTextColor = "#5EEAD4"
-greenBackgroundColor = "#11302D"
+dataframeBorderColor = "#1E1F23"
+dataframeHeaderBackgroundColor = "#0F1013"
+dataframeHeaderTextColor = "#A1A1AA"
+# status colours: green = positive (success, wins, rising metrics), gold = caution, red = negative
+greenColor = "#22C55E"
+greenTextColor = "#4ADE80"
+greenBackgroundColor = "#0E2A18"
 yellowColor = "#D4AF37"
 yellowTextColor = "#E6C364"
-yellowBackgroundColor = "#332A12"
+yellowBackgroundColor = "#2E2610"
 orangeColor = "#E8913A"
 orangeTextColor = "#F2B27A"
-orangeBackgroundColor = "#36230F"
-redColor = "#F06262"
-redTextColor = "#F8A3A3"
-redBackgroundColor = "#3A1719"
+orangeBackgroundColor = "#33210E"
+redColor = "#EF4444"
+redTextColor = "#F87171"
+redBackgroundColor = "#361314"
 blueColor = "#5B9CF0"
 blueTextColor = "#9CC3F7"
-blueBackgroundColor = "#14253D"
-# charts: categorical slots checked for colour-blind separation and contrast on the charcoal surface; sequential is
-# one gold hue (dark to light); diverging is red - grey - teal
+blueBackgroundColor = "#13233A"
+# charts: categorical slots checked for colour-blind separation and contrast on the #101114 surface; sequential is
+# one gold hue (dark to light); diverging is red - grey - green
 chartCategoricalColors = ["#B88F28", "#1FA391", "#4C8DEB", "#E76624", "#9887EF", "#E24D8B", "#0AAC23"]
 chartSequentialColors = ["#2A2412", "#3D3317", "#53441B", "#6B571F", "#856C24", "#A08229", "#BB9A33", "#D4AF37",
                          "#E3C567", "#F0DC9A"]
-chartDivergingColors = ["#C24A4A", "#D97878", "#E9A9A9", "#3A3D44", "#8ED9CE", "#4CC2B0", "#1FA391"]
+chartDivergingColors = ["#DC2626", "#E86A6A", "#F0A5A5", "#3A3B40", "#86D9A4", "#45C373", "#16A34A"]
 
-# the navigation rail: a shade darker than the page
+# the navigation rail: page black behind a floating glass panel (styled in theme.py)
 [theme.sidebar]
-backgroundColor = "#0A0B0D"
-secondaryBackgroundColor = "#131519"
-textColor = "#C9CDD4"
-borderColor = "#1D2026"
+backgroundColor = "#08090B"
+secondaryBackgroundColor = "#121317"
+textColor = "#F5F5F5"
+borderColor = "#25262B"
 primaryColor = "#D4AF37"
 linkColor = "#E6C364"
