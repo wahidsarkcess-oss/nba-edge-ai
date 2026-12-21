@@ -12,6 +12,7 @@ from nba_edge.ml.config import MODEL_LABELS
 from nba_edge.ml.predict import NoModelError, predict_matchup
 from nba_edge.tracker import record_prediction
 from nba_edge.ui import data as D
+from nba_edge.ui import palette as P
 
 DB = D.db_key()
 version, kind = registry.deployment_version()
@@ -165,9 +166,9 @@ elif r:
                 x=alt.X("probability:Q", scale=alt.Scale(domain=[0, 1]), title=f"P({r['home_team']} win)"),
                 y=alt.Y("model:N", sort=None, title=None),
                 color=alt.condition("datum.model == 'Ensemble' || datum.model == 'Shown (live-adjusted)'",
-                                    alt.value("#FF7A1A"), alt.value("#3BA3FF")),
+                                    alt.value(P.GOLD), alt.value(P.BLUE)),
                 tooltip=["model", alt.Tooltip("probability:Q", format=".3f"), alt.Tooltip("weight:Q", format=".2f")])
-            rule = alt.Chart(pd.DataFrame({"x": [0.5]})).mark_rule(strokeDash=[4, 4], color="#8892a0").encode(x="x:Q")
+            rule = alt.Chart(pd.DataFrame({"x": [0.5]})).mark_rule(strokeDash=[4, 4], color=P.RULE).encode(x="x:Q")
             st.altair_chart(bars + rule, height=230, alt="Model probabilities")
     with c2:
         with st.container(border=True):

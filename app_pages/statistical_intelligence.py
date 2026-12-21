@@ -4,6 +4,7 @@ import streamlit as st
 
 from nba_edge.ml.matchups import describe_matchup_feature, model_feature_columns
 from nba_edge.ui import data as D
+from nba_edge.ui import palette as P
 
 DB = D.db_key()
 FP = D.fingerprint(DB)
@@ -105,7 +106,7 @@ st.altair_chart(
     alt.Chart(corr_df).mark_bar().encode(
         x=alt.X("correlation:Q", title="Correlation with home win"),
         y=alt.Y("feature:N", sort="-x", title=None),
-        color=alt.condition("datum.correlation > 0", alt.value("#FF7A1A"), alt.value("#3BA3FF")),
+        color=alt.condition("datum.correlation > 0", alt.value(P.POSITIVE), alt.value(P.NEGATIVE)),
         tooltip=["feature", "description", alt.Tooltip("correlation:Q", format=".3f")]),
     height=520, alt="Top pre-game features by correlation with home win")
 

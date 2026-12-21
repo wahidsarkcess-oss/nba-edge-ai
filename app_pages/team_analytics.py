@@ -3,6 +3,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge.ui import data as D
+from nba_edge.ui import palette as P
 
 DB = D.db_key()
 FP = D.fingerprint(DB)
@@ -65,10 +66,10 @@ with c2:
                       alt="Rolling offensive and defensive rating")
 
 with st.container(border=True):
-    st.markdown("**Game margins** (green = win)")
+    st.markdown("**Game margins** (teal = win, red = loss)")
     st.altair_chart(alt.Chart(games.assign(game_date=pd.to_datetime(games["game_date"]))).mark_bar().encode(
         x=alt.X("game_date:T", title=None), y=alt.Y("margin:Q", title="Margin"),
-        color=alt.condition("datum.margin > 0", alt.value("#2ED3A0"), alt.value("#FF5C7A")),
+        color=alt.condition("datum.margin > 0", alt.value(P.TEAL), alt.value(P.RED)),
         tooltip=["game_date:T", "opponent", "venue", "pts", "opp_pts"]), height=240, alt="Game margins")
 
 pfp = D.player_fingerprint(DB)
@@ -88,7 +89,7 @@ if pfp[0]:
     lt = _lineups(DB, pfp, int(team), season)
     if not lt.empty:
         lt = lt.merge(tg[["game_id", "team_id", "game_date", "wl"]], on=["game_id", "team_id"])
-        st.altair_chart(alt.Chart(lt.assign(game_date=pd.to_datetime(lt["game_date"]))).mark_bar(color="#F4C542").encode(
+        st.altair_chart(alt.Chart(lt.assign(game_date=pd.to_datetime(lt["game_date"]))).mark_bar(color=P.GOLD).encode(
             x=alt.X("game_date:T", title=None), y=alt.Y("lineup_missing_value:Q", title="Missing expected value"),
             tooltip=["game_date:T", "wl", alt.Tooltip("lineup_missing_value:Q", format=".1f"),
                      alt.Tooltip("lineup_missing_minutes:Q", format=".0f")]), height=220, alt="Missing value by game")

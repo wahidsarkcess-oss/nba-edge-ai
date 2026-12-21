@@ -7,6 +7,7 @@ import streamlit as st
 from nba_edge.db import read_sql
 from nba_edge.markets import bankroll as B
 from nba_edge.markets import evidence as E
+from nba_edge.ui import palette as P
 
 st.warning("**Simulation only - not a betting recommendation.** Results replay saved predictions at the decision-time "
            "price that was available when each prediction was made. Past results, especially on a small sample, do "
@@ -98,11 +99,11 @@ if len(sim):
                        sim.reset_index(drop=True).assign(n=lambda d: d.index + 1,
                                                          game=lambda d: d["game_date"] + " " + d["matchup"])
                        [["n", "bankroll", "game"]]])
-    line = alt.Chart(curve).mark_line(point=alt.OverlayMarkDef(size=40), strokeWidth=2, color="#2F8FE6").encode(
+    line = alt.Chart(curve).mark_line(point=alt.OverlayMarkDef(size=40), strokeWidth=2, color=P.GOLD).encode(
         x=alt.X("n:Q", title="Settled game #"), y=alt.Y("bankroll:Q", title="Bankroll (units)",
                                                          scale=alt.Scale(zero=False)),
         tooltip=["game", alt.Tooltip("bankroll:Q", format=".2f")])
-    rule = alt.Chart(pd.DataFrame({"y": [start]})).mark_rule(strokeDash=[4, 4], color="#9AA6B8").encode(y="y:Q")
+    rule = alt.Chart(pd.DataFrame({"y": [start]})).mark_rule(strokeDash=[4, 4], color=P.RULE).encode(y="y:Q")
     st.altair_chart(rule + line, width="stretch")
     if s["placed"] < E.min_sample():
         st.caption(f"Sample of {s['placed']} settled games is below {E.min_sample()}; treat the record as anecdotal.")

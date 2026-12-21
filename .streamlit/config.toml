@@ -9,52 +9,55 @@ gatherUsageStats = false
 toolbarMode = "minimal"
 
 [theme]
-# "Midnight & Ember": a midnight navigation rail and an ember accent, in a light and a dark version. People pick
-# Light, Dark or their device's setting from the app menu (Settings > Theme). Free Google Fonts only. Extra polish
-# (cards, hero, phone layout, dark-mode surfaces) lives in nba_edge/ui/theme.py.
+# "Graphite & Gold": one dark look everywhere (desktop and phone, whatever the device's light/dark setting): deep
+# charcoal surfaces, metallic gold as the accent, teal for positive results. Free Google Fonts only. Extra polish
+# (cards, hero, terminal tables, phone layout) lives in nba_edge/ui/theme.py.
+base = "dark"
+primaryColor = "#D4AF37"
+linkColor = "#E6C364"
+backgroundColor = "#0E0F12"
+secondaryBackgroundColor = "#17191E"
+textColor = "#E9E6DF"
+borderColor = "#262A31"
 showWidgetBorder = true
-baseRadius = "0.75rem"
-buttonRadius = "0.7rem"
-font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
-headingFont = "Plus Jakarta Sans:https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
-metricValueFontWeight = 800
 showSidebarBorder = false
-chartCategoricalColors = ["#EA580C", "#2563EB", "#059669", "#D97706", "#7C3AED", "#DB2777", "#0891B2", "#64748B"]
+baseRadius = "0.7rem"
+buttonRadius = "0.6rem"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+headingFont = "Space Grotesk:https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&display=swap"
+codeFont = "JetBrains Mono:https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap"
+metricValueFontWeight = 700
+dataframeBorderColor = "#22252B"
+dataframeHeaderBackgroundColor = "#121418"
+dataframeHeaderTextColor = "#B8BDC6"
+# status colours: teal = positive (success, green badges, rising metrics), gold = caution, red = negative
+greenColor = "#2DD4BF"
+greenTextColor = "#5EEAD4"
+greenBackgroundColor = "#11302D"
+yellowColor = "#D4AF37"
+yellowTextColor = "#E6C364"
+yellowBackgroundColor = "#332A12"
+orangeColor = "#E8913A"
+orangeTextColor = "#F2B27A"
+orangeBackgroundColor = "#36230F"
+redColor = "#F06262"
+redTextColor = "#F8A3A3"
+redBackgroundColor = "#3A1719"
+blueColor = "#5B9CF0"
+blueTextColor = "#9CC3F7"
+blueBackgroundColor = "#14253D"
+# charts: categorical slots checked for colour-blind separation and contrast on the charcoal surface; sequential is
+# one gold hue (dark to light); diverging is red - grey - teal
+chartCategoricalColors = ["#B88F28", "#1FA391", "#4C8DEB", "#E76624", "#9887EF", "#E24D8B", "#0AAC23"]
+chartSequentialColors = ["#2A2412", "#3D3317", "#53441B", "#6B571F", "#856C24", "#A08229", "#BB9A33", "#D4AF37",
+                         "#E3C567", "#F0DC9A"]
+chartDivergingColors = ["#C24A4A", "#D97878", "#E9A9A9", "#3A3D44", "#8ED9CE", "#4CC2B0", "#1FA391"]
 
-[theme.light]
-primaryColor = "#C2410C"
-linkColor = "#9A3412"
-backgroundColor = "#F5F6FA"
-secondaryBackgroundColor = "#EDEFF5"
-textColor = "#0F172A"
-borderColor = "#E4E7EE"
-dataframeBorderColor = "#E4E7EE"
-dataframeHeaderBackgroundColor = "#F1F3F8"
-
-[theme.dark]
-primaryColor = "#F97316"
-linkColor = "#FDBA74"
-backgroundColor = "#0E1526"
-secondaryBackgroundColor = "#162036"
-textColor = "#E2E8F0"
-borderColor = "#24314A"
-dataframeBorderColor = "#24314A"
-dataframeHeaderBackgroundColor = "#131C2F"
-chartCategoricalColors = ["#FB923C", "#60A5FA", "#34D399", "#FBBF24", "#A78BFA", "#F472B6", "#22D3EE", "#94A3B8"]
-
-# the midnight navigation rail is the same in both versions
-[theme.light.sidebar]
-backgroundColor = "#0B1120"
-secondaryBackgroundColor = "#151E32"
-textColor = "#CBD5E1"
-borderColor = "#1E293B"
-primaryColor = "#FB923C"
-linkColor = "#FDBA74"
-
-[theme.dark.sidebar]
-backgroundColor = "#080D1A"
-secondaryBackgroundColor = "#121A2C"
-textColor = "#CBD5E1"
-borderColor = "#1A2438"
-primaryColor = "#FB923C"
-linkColor = "#FDBA74"
+# the navigation rail: a shade darker than the page
+[theme.sidebar]
+backgroundColor = "#0A0B0D"
+secondaryBackgroundColor = "#131519"
+textColor = "#C9CDD4"
+borderColor = "#1D2026"
+primaryColor = "#D4AF37"
+linkColor = "#E6C364"

@@ -6,6 +6,7 @@ from nba_edge.ml import registry
 from nba_edge.ml.config import MODEL_LABELS
 from nba_edge.ml.matchups import describe_matchup_feature
 from nba_edge.ui import data as D
+from nba_edge.ui import palette as P
 
 LABELS = {**MODEL_LABELS, "baseline_home_rate": "Baseline · home win rate", "baseline_elo": "Baseline · Elo",
           "baseline_historical_average": "Baseline · historical average",
@@ -135,7 +136,7 @@ with c1:
         pick = st.pills("Models", sorted(cal["model"].unique()), selection_mode="multi",
                         default=[LABELS["ensemble"], LABELS["baseline_elo"]], key="cal_models")
         cal = cal[cal["model"].isin(pick or [])]
-        diag = alt.Chart(pd.DataFrame({"x": [0, 1], "y": [0, 1]})).mark_line(strokeDash=[4, 4], color="#8892a0") \
+        diag = alt.Chart(pd.DataFrame({"x": [0, 1], "y": [0, 1]})).mark_line(strokeDash=[4, 4], color=P.RULE) \
             .encode(x="x:Q", y="y:Q")
         pts = alt.Chart(cal).mark_line(point=True).encode(
             x=alt.X("mean_predicted:Q", title="Mean predicted home-win probability", scale=alt.Scale(domain=[0, 1])),
@@ -154,7 +155,7 @@ with c2:
             imp = pd.Series(meta["feature_importance"][im]).head(15).reset_index()
             imp.columns = ["feature", "importance"]
             imp["description"] = imp["feature"].map(describe_matchup_feature)
-            st.altair_chart(alt.Chart(imp).mark_bar(color="#FF7A1A").encode(
+            st.altair_chart(alt.Chart(imp).mark_bar(color=P.GOLD).encode(
                 x=alt.X("importance:Q", title="Importance" + (" (|coef|, standardised)" if im ==
                                                                "logistic_regression" else "")),
                 y=alt.Y("feature:N", sort="-x", title=None),
@@ -193,7 +194,7 @@ if not pred.empty:
             st.markdown("**Actual vs predicted points** (ensemble)")
             lo, hi = float(long[["actual", "predicted"]].min().min()) - 3, float(long[["actual", "predicted"]].max().max()) + 3
             diag = alt.Chart(pd.DataFrame({"x": [lo, hi], "y": [lo, hi]})).mark_line(
-                strokeDash=[4, 4], color="#8892a0").encode(x="x:Q", y="y:Q")
+                strokeDash=[4, 4], color=P.RULE).encode(x="x:Q", y="y:Q")
             sc = alt.Chart(long).mark_circle(size=18, opacity=0.45).encode(
                 x=alt.X("predicted:Q", scale=alt.Scale(domain=[lo, hi]), title="Predicted"),
                 y=alt.Y("actual:Q", scale=alt.Scale(domain=[lo, hi]), title="Actual"),
@@ -202,6 +203,6 @@ if not pred.empty:
     with c2:
         with st.container(border=True):
             st.markdown("**Total-points prediction error** (predicted − actual)")
-            st.altair_chart(alt.Chart(pred).mark_bar(color="#3BA3FF").encode(
+            st.altair_chart(alt.Chart(pred).mark_bar(color=P.BLUE).encode(
                 x=alt.X("total_error:Q", bin=alt.Bin(step=5), title="Error (points)"),
                 y=alt.Y("count():Q", title="Games")), height=340, alt="Histogram of total points error")
