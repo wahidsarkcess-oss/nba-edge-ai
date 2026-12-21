@@ -3,6 +3,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import monitoring as M
+from nba_edge.ui import palette as P
 
 st.caption("Performance of genuinely out-of-sample predictions. **Live** = predictions saved before tipoff and "
            "settled afterwards. **Historical** = research-model held-out test seasons and backtest folds. "
@@ -55,9 +56,9 @@ with c2:
     with st.container(border=True):
         st.markdown("**Calibration**")
         cal = M.calibration(d)
-        diag = alt.Chart(pd.DataFrame({"x": [0, 1], "y": [0, 1]})).mark_line(strokeDash=[4, 4], color="#8892a0") \
+        diag = alt.Chart(pd.DataFrame({"x": [0, 1], "y": [0, 1]})).mark_line(strokeDash=[4, 4], color=P.RULE) \
             .encode(x="x:Q", y="y:Q")
-        st.altair_chart(diag + alt.Chart(cal).mark_line(point=True, color="#FF7A1A").encode(
+        st.altair_chart(diag + alt.Chart(cal).mark_line(point=True, color=P.GOLD).encode(
             x=alt.X("mean_predicted:Q", title="Predicted P(home win)", scale=alt.Scale(domain=[0, 1])),
             y=alt.Y("observed:Q", title="Observed", scale=alt.Scale(domain=[0, 1])),
             tooltip=["count", alt.Tooltip("mean_predicted:Q", format=".2f"), alt.Tooltip("observed:Q", format=".2f")]),

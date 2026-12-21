@@ -11,9 +11,10 @@ import streamlit as st
 
 from nba_edge import intelligence as I
 from nba_edge.active_models import active_champions, short_version
+from nba_edge.ui import palette as P
 from nba_edge.ui.data import db_key
 
-ACCENT, MUTED = "#C2410C", "#9CA3AF"
+ACCENT, MUTED = P.GOLD, P.RULE
 PERIOD_LABELS = {"daily": "Daily", "weekly": "Weekly", "monthly": "Monthly", "all-time": "All-time"}
 
 

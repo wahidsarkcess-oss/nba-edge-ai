@@ -225,7 +225,7 @@ access.require_page(page)
 with st.sidebar:
     st.caption("Probabilities are estimates, not guarantees. Informational only - not betting advice.")
 
-from nba_edge.ui import cards, fresh, spotlight, theme
+from nba_edge.ui import cards, fresh, spotlight, theme, tour
 
 # Streamlit Cloud pulls new commits without restarting the Python process, so modules that were already
 # imported keep their old code. Reload the presentation modules whenever their file changed on disk.
@@ -233,6 +233,8 @@ theme = fresh.reloaded(theme)
 fresh.reloaded(spotlight)
 fresh.reloaded(cards)
 theme.apply(page, theme.MOBILE_TABS if ROLE == access.PERSONAL else theme.PRO_TABS)
+tour = fresh.reloaded(tour)
+tour.offer(ROLE == access.PERSONAL)   # first-visit walkthrough of the main pages, and "Take the tour" in the menu
 if ROLE == access.PERSONAL:   # small section label above the title ("NBA Centre", "Value Scanner", ...)
     SECTION = next((sec for sec, pages in PERSONAL_NAV.items() for p in pages if p.url_path == page.url_path), "")
 else:

@@ -371,22 +371,39 @@ def test_phone_rules_cover_metrics_and_tab_bar():
     assert "edge_mobile_nav" in css and "overflow-x: clip" in css               # tab bar, no sideways scroll
 
 
-def test_dark_css_is_safe_and_follows_the_theme():
-    for block in (theme.DARK_CSS, theme.dark_css(None)):
-        body = block.replace("<style>", "").replace("</style>", "")
-        assert not re.search(r"<[a-zA-Z/!]", body)
-    assert theme.dark_css("dark") == theme.DARK_CSS
-    assert theme.dark_css("light") == ""
-    assert "prefers-color-scheme: dark" in theme.dark_css(None)
+def _contrast(fg, bg):
+    def lum(hexc):
+        rgb = [int(hexc[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    hi, lo = sorted((lum(fg), lum(bg)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
 
 
-def test_config_offers_light_and_dark_versions():
-    cfg = tomllib.loads((ROOT / ".streamlit" / "config.toml").read_text())["theme"]
-    assert "base" not in cfg                                   # people can switch between light and dark
-    assert cfg["light"]["primaryColor"] == "#C2410C" and cfg["light"]["backgroundColor"] == "#F5F6FA"
-    assert cfg["dark"]["backgroundColor"] != cfg["light"]["backgroundColor"]
-    for mode in ("light", "dark"):
-        assert cfg[mode]["sidebar"]["backgroundColor"].startswith("#0")       # midnight rail in both
+def test_config_is_one_dark_graphite_and_gold_look():
+    cfg = tomllib.loads((ROOT / ".streamlit" / "config.toml").read_text())
+    theme_cfg = cfg["theme"]
+    assert theme_cfg["base"] == "dark"                          # the same look on every device and system setting
+    assert "light" not in theme_cfg and "dark" not in theme_cfg
+    assert theme_cfg["primaryColor"] == "#D4AF37"               # metallic gold accent
+    assert theme_cfg["greenColor"] == "#2DD4BF"                 # teal for positives
+    assert theme_cfg["backgroundColor"].startswith("#0") and theme_cfg["sidebar"]["backgroundColor"].startswith("#0")
+    assert _contrast(theme_cfg["textColor"], theme_cfg["backgroundColor"]) >= 7         # readable body text
+    assert _contrast(theme_cfg["textColor"], theme_cfg["secondaryBackgroundColor"]) >= 7
+    assert _contrast(theme_cfg["primaryColor"], theme_cfg["backgroundColor"]) >= 4.5    # gold text and links
+    chart = theme_cfg["chartCategoricalColors"]
+    assert len(chart) == len(set(chart)) >= 6
+    # the rest of the production settings are untouched
+    assert cfg["server"]["maxUploadSize"] == 200 and cfg["client"]["toolbarMode"] == "minimal"
+    assert cfg["browser"]["gatherUsageStats"] is False
+
+
+def test_css_is_graphite_and_gold_with_no_old_ember():
+    css = theme.CSS.upper()
+    for old in ("#C2410C", "#EA580C", "#FB923C", "#F97316"):
+        assert old not in css
+    assert "#D4AF37" in css and "#2DD4BF" in css
+    assert not hasattr(theme, "dark_css")                       # no light/dark split any more
 
 
 def _snapshot(db):

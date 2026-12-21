@@ -6,6 +6,7 @@ import streamlit as st
 
 from nba_edge import live_performance as LP
 from nba_edge.active_models import active_champions, champion_banner, short_version
+from nba_edge.ui import palette as P
 
 
 @st.cache_data(ttl=600, show_spinner="Loading settled outcomes...")
@@ -119,9 +120,9 @@ def calibration_block(market: str, mv: str, label: str) -> None:
         st.caption("No probabilities with a graded outcome yet.")
         return
     c1, c2 = st.columns([3, 2])
-    diag = alt.Chart(pd.DataFrame({"x": [0.45, 1], "y": [0.45, 1]})).mark_line(strokeDash=[4, 4], color="#8892a0") \
+    diag = alt.Chart(pd.DataFrame({"x": [0.45, 1], "y": [0.45, 1]})).mark_line(strokeDash=[4, 4], color=P.RULE) \
         .encode(x="x:Q", y="y:Q")
-    pts = alt.Chart(cal).mark_circle(color="#FF7A1A").encode(
+    pts = alt.Chart(cal).mark_circle(color=P.GOLD).encode(
         x=alt.X("avg_prob:Q", title="Stated probability", scale=alt.Scale(domain=[0.45, 1])),
         y=alt.Y("hit_rate:Q", title="Realised hit rate", scale=alt.Scale(domain=[0, 1])),
         size=alt.Size("n:Q", title="Sample size"), tooltip=["bucket", "n", "avg_prob", "hit_rate", "gap"])

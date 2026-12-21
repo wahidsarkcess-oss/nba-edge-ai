@@ -10,9 +10,10 @@ import streamlit as st
 from nba_edge import evidence_monitor as M
 from nba_edge.db import read_sql
 from nba_edge.markets import evidence as E
+from nba_edge.ui import palette as PAL
 
-GREEN, BLUE, AMBER, RED = "#1A9E77", "#4F86D9", "#C0820F", "#E5485F"
-MODEL_C, BOOK_C = "#2F8FE6", "#C4741F"
+GREEN, BLUE, AMBER, RED = PAL.TEAL, PAL.BLUE, PAL.AMBER, PAL.RED
+MODEL_C, BOOK_C = PAL.MODEL, PAL.BOOK
 STATUS_ORDER = [E.STATUS_ELIGIBLE, E.STATUS_PENDING, E.STATUS_EXCLUDED, E.STATUS_WARNING]
 STATUS_SCALE = alt.Scale(domain=STATUS_ORDER, range=[GREEN, BLUE, AMBER, RED])
 STATE_STYLE = {E.VERIFIED: ("Verified", GREEN), E.PENDING: ("Pending", BLUE), E.MISSING: ("Missing", AMBER),
@@ -21,7 +22,7 @@ STATE_STYLE = {E.VERIFIED: ("Verified", GREEN), E.PENDING: ("Pending", BLUE), E.
 st.html("""<style>
 [data-testid="stMetric"] {padding: 0.55rem 0.8rem;}
 [data-testid="stMetricValue"] {font-size: 1.55rem; font-variant-numeric: tabular-nums;}
-[data-testid="stMetricLabel"] p {font-size: 0.78rem; letter-spacing: .02em; color: #6B7280;}
+[data-testid="stMetricLabel"] p {font-size: 0.78rem; letter-spacing: .02em; color: #9AA0AA;}
 </style>""")
 
 
@@ -141,7 +142,7 @@ with tab_health:
     if SC.empty:
         st.caption("No scheduler information available.")
     else:
-        HCOL = {"healthy": GREEN, "attention": AMBER, "not configured": "#8A94A6"}
+        HCOL = {"healthy": GREEN, "attention": AMBER, "not configured": PAL.MUTED}
         st.dataframe(
             SC.drop(columns=["job"]).style.map(lambda v: f"color: {HCOL.get(v, '')}; font-weight: 600"
                                                if v in HCOL else "", subset=["health"]),
@@ -173,7 +174,7 @@ with tab_health:
             f = f[f["category"].isin(cats)]
         if aq:
             f = f[(f["message"] + " " + f["subject"].fillna("")).str.contains(aq, case=False, regex=False)]
-        SEVC = {"critical": RED, "warning": AMBER, "info": "#8A94A6"}
+        SEVC = {"critical": RED, "warning": AMBER, "info": PAL.MUTED}
         st.caption(f"{len(f)} of {len(AL)} alert(s). Open = can still change; recorded = permanent fact or event, "
                    "written once; resolved = no longer detected.")
         st.dataframe(
@@ -284,7 +285,7 @@ with tab_life:
                 stt = r[f"stage_{k}"]
                 c1, c2 = st.columns([2, 5], vertical_alignment="center")
                 c1.badge(f"{i}. {label}", icon=icon[stt], color=color[stt])
-                c2.markdown(f"<span style='color:#6B7280'>{STATE_STYLE[stt][0]}</span> - {r[f'stage_{k}_detail']}",
+                c2.markdown(f"<span style='color:#9AA0AA'>{STATE_STYLE[stt][0]}</span> - {r[f'stage_{k}_detail']}",
                             unsafe_allow_html=True)
 
 # ---------------------------------------------------------------- performance
@@ -324,7 +325,7 @@ with tab_perf:
         with c1:
             cal = perf["calibration"]
             base = alt.Chart(pd.DataFrame({"x": [0, 1], "y": [0, 1]})).mark_line(
-                strokeDash=[4, 4], color="#5B6678", strokeWidth=1).encode(x="x", y="y")
+                strokeDash=[4, 4], color=PAL.RULE, strokeWidth=1).encode(x="x", y="y")
             pts = alt.Chart(cal).mark_line(point=alt.OverlayMarkDef(size=70), strokeWidth=2).encode(
                 x=alt.X("mean_predicted:Q", title="Mean predicted home-win probability", scale=alt.Scale(domain=[0, 1])),
                 y=alt.Y("observed:Q", title="Observed home-win rate", scale=alt.Scale(domain=[0, 1])),
@@ -402,7 +403,7 @@ with tab_cov:
             if be.empty:
                 st.caption("No bookmaker has prices for any predicted game yet.")
             else:
-                st.altair_chart(alt.Chart(be).mark_bar(cornerRadiusEnd=4, size=18, stroke="#FFFFFF",
+                st.altair_chart(alt.Chart(be).mark_bar(cornerRadiusEnd=4, size=18, stroke=PAL.SURFACE,
                                                        strokeWidth=2).encode(
                     y=alt.Y("bookmaker:N", title=None, sort="-x"), x=alt.X("rows:Q", title="Rows"),
                     color=alt.Color("evidence_status:N", title="Evidence", scale=STATUS_SCALE,
