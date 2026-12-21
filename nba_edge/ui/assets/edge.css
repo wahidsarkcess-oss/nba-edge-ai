@@ -271,6 +271,22 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
   opacity: 1; }
 [data-testid="stSidebarUserContent"] { padding-top: 0.5rem; }
 [data-testid="stSidebarUserContent"] [data-testid="stCaptionContainer"] { color: var(--edge-muted); }
+/* Search box above the menu: Streamlit always draws the page menu first, so the sidebar becomes one flex column
+   and only the search box's row is ordered before the menu; everything else keeps its place below it. */
+[data-testid="stSidebarContent"]:has(.st-key-edge_search_box) { display: flex; flex-direction: column; }
+[data-testid="stSidebarContent"]:has(.st-key-edge_search_box) > * { flex-shrink: 0; }
+[data-testid="stSidebarContent"]:has(.st-key-edge_search_box) > [data-testid="stSidebarHeader"] { order: 0; }
+[data-testid="stSidebarContent"]:has(.st-key-edge_search_box) > [data-testid="stSidebarNav"] { order: 2; }
+[data-testid="stSidebarContent"]:has(.st-key-edge_search_box) > [data-testid="stSidebarUserContent"] { order: 3; }
+[data-testid="stSidebarUserContent"]:has(.st-key-edge_search_box),
+[data-testid="stSidebarUserContent"]:has(.st-key-edge_search_box) > div,
+[data-testid="stSidebarUserContent"]:has(.st-key-edge_search_box) > div > [data-testid="stVerticalBlock"] {
+  display: contents; }
+[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] > * { order: 3; margin: 0 0 1rem; }
+[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] > :first-child { margin-top: 0.5rem; }
+[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] > :has(> .st-key-edge_search_box) {
+  order: 1; margin: 0.15rem 0 0.6rem; }
+.st-key-edge_search_box [data-baseweb="input"] { border-radius: 12px; border-color: var(--edge-gold-line); }
 .st-key-edge_preview { background: rgba(255,255,255,0.035) !important; border-color: var(--edge-glass-line-soft) !important;
   border-radius: 14px !important; }
 .st-key-edge_preview label p { font-weight: 600; font-size: 0.85rem; }

@@ -1,0 +1,84 @@
+"""Search: find any page of the app by name or purpose, an NBA team by name, nickname or code, and the stored
+predictions of a team's recent and upcoming games (NBA and football). Read-only; stored records only."""
+
+import pandas as pd
+import streamlit as st
+
+from nba_edge import search as S
+from nba_edge import terminal as T
+from nba_edge.system_operator import knowledge as K
+from nba_edge.teams import NBA_TEAMS
+from nba_edge.ui import data as D
+from nba_edge.ui import glass
+from nba_edge.ui import terminal_view as V
+
+PAST_DAYS, NEXT_DAYS = 14, 3
+# Sent from the sidebar box on a phone: the menu drawer would stay open over the results, so close it (and the
+# keyboard). Desktop keeps its sidebar.
+CLOSE_DRAWER_JS = """<script>(() => {
+  if (!window.matchMedia("(max-width: 640px)").matches) return;
+  if (document.activeElement) document.activeElement.blur();
+  const btn = document.querySelector('[data-testid="stSidebarCollapseButton"] button[aria-expanded="true"]');
+  if (btn) btn.click();
+})();</script>"""
+
+if st.session_state.pop("edge_search_close", False):
+    st.html(CLOSE_DRAWER_JS, unsafe_allow_javascript=True)
+
+if "search_q" not in st.session_state:   # arriving from the sidebar box (or a shared link): ?q=...
+    st.session_state["search_q"] = st.query_params.get("q", "")
+query = st.text_input("Search", key="search_q", type="search", icon=":material/search:",
+                      placeholder="A page, a team or a word: Lakers, BOS, Arsenal, accumulator, odds...",
+                      label_visibility="collapsed").strip()
+if query:
+    st.query_params["q"] = query
+else:
+    st.query_params.pop("q", None)
+
+if len(S.norm(query)) < S.MIN_CHARS:
+    st.caption("Type at least two letters. Search covers every page (by name or what it does), NBA teams by name, "
+               "nickname or code, and the stored predictions for any team's games from the last two weeks and the "
+               "next three days.")
+    st.stop()
+
+found_pages = S.pages(query, K.nav())
+codes = S.nba_teams(query, NBA_TEAMS)
+today = T.et_day()
+rows = S.predictions(query, V.predictions(V.key(), today - pd.Timedelta(days=PAST_DAYS),
+                                          today + pd.Timedelta(days=NEXT_DAYS)), codes)
+
+if not (found_pages or codes or len(rows)):
+    V.empty(f"Nothing matches “{query}”. Try a team name or nickname, a three-letter code, or a word such as "
+            "odds, accumulator or performance.")
+    st.stop()
+
+if found_pages:
+    st.subheader(f"Pages · {len(found_pages)}")
+    for p in found_pages:
+        st.page_link(p["path"], label=f"{p['title']}  ·  {p['section']}", help=p["help"])
+
+if codes:
+    st.subheader(f"NBA teams · {len(codes)}")
+    teams = D.teams(D.db_key())
+    ids = {str(r.team_abbreviation): int(t) for t, r in teams.iterrows()} if len(teams) else {}
+    with st.container(horizontal=True):
+        for code in codes:
+            label = f"{NBA_TEAMS.get(code, code)} ({code})"
+            if code in ids:
+                if st.button(label, key=f"search_team_{code}", icon=":material/groups:",
+                             help="Open this team in Team Analytics"):
+                    st.session_state["ta_team"] = ids[code]
+                    st.switch_page("app_pages/team_analytics.py")
+            else:
+                st.button(label, key=f"search_team_{code}", icon=":material/groups:", disabled=True,
+                          help="No games for this team are imported yet (Data Center).")
+
+if len(rows):
+    upcoming = int((rows["status"] != "settled").sum())
+    st.subheader(f"Stored predictions · {len(rows)}")
+    first, last = today - pd.Timedelta(days=PAST_DAYS), today + pd.Timedelta(days=NEXT_DAYS)
+    st.caption(f"{upcoming} upcoming, {len(rows) - upcoming} settled, from {first:%b %d} to {last:%b %d} (US Eastern "
+               "days). Chances are the model's own, as stored when the prediction was made.")
+    glass.prediction_cards(rows, key="search_cards")
+elif codes:
+    st.caption("No stored predictions for this team in the last two weeks or the next three days.")
