@@ -92,6 +92,9 @@ PERSONAL_NAV = {
         P("app_pages/today.py", "Today (all sports)", ":material/today:",
           "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
           "the soccer goals Top 10."),
+        P("app_pages/best_markets.py", "Best Markets", ":material/verified_user:",
+          "Only the likeliest Over/Under lines: football goals (Over 0.5 to Under 5.5) and NBA total points, at the "
+          "lowest chance you choose, with the break-even odds and how the same rule did on past games."),
     ],
     "NBA Centre": [
         P("app_pages/daily_games.py", "Daily Games", ":material/event:",
