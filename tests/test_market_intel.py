@@ -260,10 +260,11 @@ def test_nothing_else_reads_the_value_labels():
     users = [p for p in (root / "nba_edge").rglob("*.py")
              if "market_intel" not in p.parts and "market_intel" in p.read_text(encoding="utf-8")]
     part5 = {"acc_quality.py", "acc_eval.py", "market_eval.py"}           # read-only evaluation (upgrade part 5)
+    maths = {"best_markets.py"}                        # Best Markets: score distributions only, never the labels
     display = {"terminal_view.py"}                     # the prediction terminal only shows them (upgrade part 6)
-    assert {p.name for p in users} <= {"daily.py", *part5, *display}      # plus the football odds history hook
+    assert {p.name for p in users} <= {"daily.py", *part5, *maths, *display}      # plus the football odds history hook
     for p in users:
-        if p.name in part5:                                               # probability maths and results only
+        if p.name in part5 | maths:                                       # probability maths and results only
             src = p.read_text(encoding="utf-8")
             assert not any(w in src for w in ("board", "backtest", "assess(", "ev_cautious")), p.name
     txt = (root / "nba_edge/leagues/daily.py").read_text(encoding="utf-8")

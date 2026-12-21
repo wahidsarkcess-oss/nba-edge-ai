@@ -16,13 +16,25 @@ from nba_edge.ui.password_gate import require_password
 
 require_password()
 
+def _go_search():
+    """The sidebar search box: remember what was typed, clear the box, and open the Search page (below)."""
+    st.session_state["edge_search_go"] = (st.session_state.get("edge_search") or "").strip()
+    st.session_state["edge_search"] = ""
+
+
 # the owner can preview the Pro experience (session only; never the other way round). The sidebar holds only
-# navigation (drawn first by Streamlit), this control and a short note; system details live on System Status.
+# navigation (drawn first by Streamlit), the search box, this control and a short note; system details live on
+# System Status.
 if access.signed_in_role() == access.PERSONAL:
     with st.sidebar.container(border=True, key="edge_preview"):
         st.toggle("Preview as Pro", key=access.PREVIEW_KEY,
                   help="Show the app exactly as an NBA EDGE Pro viewer sees it (this session only).")
 ROLE = access.current_role()
+if ROLE == access.PERSONAL:   # not while previewing Pro: the Search page is in the personal menu only
+    # app-wide search: pages, NBA teams and stored predictions (app_pages/search.py); moved above the menu by CSS
+    with st.sidebar.container(key="edge_search_box"):
+        st.text_input("Search", key="edge_search", type="search", icon=":material/search:", on_change=_go_search,
+                      placeholder="Search pages and teams", label_visibility="collapsed")
 
 from pathlib import Path
 
@@ -95,6 +107,9 @@ PERSONAL_NAV = {
         P("app_pages/best_markets.py", "Best Markets", ":material/verified_user:",
           "Only the likeliest Over/Under lines: football goals (Over 0.5 to Under 5.5) and NBA total points, at the "
           "lowest chance you choose, with the break-even odds and how the same rule did on past games."),
+        P("app_pages/search.py", "Search", ":material/search:",
+          "Find any page by name or what it does, an NBA team by name, nickname or code, and the stored "
+          "predictions for a team's recent and upcoming games."),
     ],
     "NBA Centre": [
         P("app_pages/daily_games.py", "Daily Games", ":material/event:",
@@ -224,6 +239,10 @@ PERSONAL_NAV = {
 # require_page below re-checks the chosen page before it runs
 page = st.navigation(PERSONAL_NAV if ROLE == access.PERSONAL else PRO_NAV, position="sidebar", expanded=True)
 access.require_page(page)
+if _go := st.session_state.pop("edge_search_go", ""):   # typed in the sidebar search box
+    st.session_state["search_q"] = _go
+    st.session_state["edge_search_close"] = True   # on a phone the Search page closes the menu drawer
+    st.switch_page("app_pages/search.py", query_params={"q": _go})
 
 with st.sidebar:
     st.caption("Probabilities are estimates, not guarantees. Informational only - not betting advice.")
