@@ -50,7 +50,7 @@ tests/                    pytest + Streamlit AppTest (fixtures are synthetic tea
 
 * **Errors (row rejected):** missing ids/date/points, negative stats, made > attempted, FG3M > FGM, invalid WL, >2 teams per game, conflicting duplicate in file.
 * **Warnings (row kept, logged):** PTS ≠ 2·FGM+FG3M+FTM, REB ≠ OREB+DREB, % mismatch, future date, bad MATCHUP, single-sided game, WL/score/plus-minus inconsistencies.
-* **Duplicates:** identical file re-upload is skipped (toggle *force* to re-scan); repeated `(GAME_ID, TEAM_ID)` rows inside a file are dropped; rows already stored are skipped; rows that differ from stored data are **never overwritten** and are logged as conflicts.
+* **Duplicates:** identical file re-upload is skipped (toggle *force* to re-scan); repeated `(GAME_ID, TEAM_ID)` rows inside a file are dropped; rows already stored are skipped; rows that differ from stored data are **never overwritten** and are logged as conflicts. One exception: a stored score that differs from the official final is corrected from a fresh NBA box score that matches it (`ingestion/result_repair.py`), and the old and new scores are logged.
 
 All issues are viewable per import in Data Center and downloadable as CSV.
 

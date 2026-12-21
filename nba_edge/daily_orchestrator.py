@@ -227,12 +227,20 @@ def op_live_scores(db_path=None) -> dict:
 
 
 def op_results(db_path=None) -> dict:
+    from nba_edge.ingestion.cdn_source import data_source
     from nba_edge.ingestion.nba_api_fetcher import fetch_and_import
+    from nba_edge.ingestion.result_repair import repair_stale_results
     _, rep = fetch_and_import(_season(), "Regular Season", db_path=db_path)
     if rep.status == "rejected":
         raise RuntimeError(f"results import rejected: {rep.message}")
+    details = {"status": rep.status, "message": rep.message, "duplicates": rep.rows_duplicate_db}
+    if data_source() != "stats":   # a box score read at the buzzer can miss the last basket
+        try:
+            details["score_repair"] = repair_stale_results(db_path)
+        except Exception as exc:   # a repair problem must never block the results import
+            details["score_repair"] = {"error": f"{type(exc).__name__}: {exc}"}
     return {"received": rep.rows_total, "processed": rep.rows_inserted, "rejected": rep.rows_invalid,
-            "details": {"status": rep.status, "message": rep.message, "duplicates": rep.rows_duplicate_db}}
+            "details": details}
 
 
 def op_players(db_path=None) -> dict:
