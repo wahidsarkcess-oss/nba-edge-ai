@@ -10,22 +10,22 @@ from nba_edge import terminal as T
 from nba_edge.db import get_connection, read_sql
 from nba_edge.ui import glass as G
 from tests.test_glass import NBA_ROW
-from tests.test_terminal import DAY, seeded  # noqa: F401 - seeded is a fixture
+from tests.test_terminal import DAY, edb, seeded  # noqa: F401 - edb and seeded are fixtures
 
 GID = "0022500901"          # stored home chance 0.66, two bookmakers
 
 
-def _quote(db, home, away, pre=1, book="Book A", at="2026-01-10T23:59:00Z"):
+def _quote(db, home, away, pre=1, book="Book A", at="2026-01-10T23:59:00Z", gid=GID):
     with get_connection(db) as conn:
         sid = conn.execute(
             "INSERT INTO odds_snapshots(provider, bookmaker, external_event_id, game_id, captured_at_utc, "
             "commence_time_utc, pre_tipoff, raw_payload, payload_hash, import_status, created_at_utc) "
             "VALUES ('test', ?, 'ev-901', ?, ?, ?, ?, '{}', ?, 'mapped', ?)",
-            (book, GID, at, at, pre, f"x-{book}-{home}-{pre}", at)).lastrowid
+            (book, gid, at, at, pre, f"x-{gid}-{book}-{home}-{pre}", at)).lastrowid
         for sel, o in (("home", home), ("away", away)):
             conn.execute("INSERT INTO market_quotes(snapshot_id, game_id, bookmaker, market_key, market_name, selection, "
                          "provider_selection, decimal_odds, implied_probability, captured_at_utc, source_event_id) "
-                         "VALUES (?,?,?,'moneyline','h2h',?,?,?,?,?,'ev-901')", (sid, GID, book, sel, sel, o, 1 / o, at))
+                         "VALUES (?,?,?,'moneyline','h2h',?,?,?,?,?,'ev-901')", (sid, gid, book, sel, sel, o, 1 / o, at))
 
 
 def test_combination_leans_on_the_odds_and_can_be_switched_off(monkeypatch):
@@ -38,9 +38,10 @@ def test_combination_leans_on_the_odds_and_can_be_switched_off(monkeypatch):
     assert C.model_weight() == C.MODEL_WEIGHT_DEFAULT
 
 
-def test_label_follows_the_combined_chance_but_never_beats_the_stored_one():
-    assert C.label(0.52, "strong") == "toss-up" and C.label(0.20, "strong") == "strong"
-    assert C.label(0.80, "lean") == "lean" and C.label(0.70, None) == "moderate"
+def test_label_follows_the_combined_chance_and_keeps_the_stored_downgrades():
+    assert C.label(0.52, "strong", 0.80) == "toss-up" and C.label(0.20, "strong", 0.24) == "strong"
+    assert C.label(0.72, "toss-up", 0.61) == "lean"          # one step lost for a missing lineup, kept
+    assert C.label(0.70, None, 0.60) == "moderate"
 
 
 def test_only_prices_from_before_tipoff_count(seeded):  # noqa: F811
@@ -76,9 +77,7 @@ def test_card_shows_the_combined_pick_and_names_the_models_own():
 
 def test_record_compares_both_on_the_same_games(seeded):  # noqa: F811
     assert C.record(seeded) == {"games": 0}                  # settled games without odds are not counted
-    with get_connection(seeded) as conn:
-        conn.execute("UPDATE market_quotes SET game_id='0022500801'")
-        conn.execute("UPDATE odds_snapshots SET game_id='0022500801'")
+    _quote(seeded, 1.5, 2.7, at="2026-01-04T20:00:00Z", gid="0022500801")
     r = C.record(seeded)
     assert r["games"] == 1 and r["model"]["won"] == r["combined"]["won"] == 1
     assert r["model"]["brier"] == pytest.approx(0.09)

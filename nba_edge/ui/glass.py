@@ -146,7 +146,7 @@ def prediction_card_html(r) -> str:
     if not _missing(combined) and r.get("status") != "settled":   # upcoming NBA game with stored odds
         from nba_edge.combined_chance import label as combined_label
         pick = home if combined >= 0.5 else away
-        prob, conf = pct(max(combined, 1 - combined)), combined_label(combined, conf)
+        prob, conf = pct(max(combined, 1 - combined)), combined_label(combined, conf, r["p_home"])
     strong = conf == STRONG
 
     def team(name, side):   # side: "left" or "right" (NBA shows away @ home, football home v away)

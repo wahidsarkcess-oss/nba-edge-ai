@@ -56,7 +56,8 @@ def _combined(rows: pd.DataFrame) -> pd.DataFrame:
                   index=rows.index, dtype=float)
     has = c.notna()
     out = rows.assign(_combined=has, home_win_prob=c.fillna(rows["home_win_prob"].astype(float)))
-    out["uncertainty"] = [CC.label(p, u) if h else u for h, p, u in zip(has, out["home_win_prob"], rows["uncertainty"])]
+    out["uncertainty"] = [CC.label(p, u, m) if h else u for h, p, u, m in
+                          zip(has, out["home_win_prob"], rows["uncertainty"], rows["home_win_prob"])]
     if "conf_text" in out:   # the live record in that text belongs to the model's own label
         out["conf_text"] = [u if h else t for h, u, t in zip(has, out["uncertainty"], rows["conf_text"])]
     return out

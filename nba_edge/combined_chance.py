@@ -72,11 +72,16 @@ def combine(p_model: float, p_market: float | None) -> float | None:
     return None if w >= 1 else float(blend(float(p_model), float(p_market), w))
 
 
-def label(p_home: float, stored: str | None) -> str:
-    """Confidence label for the combined chance; never higher than the stored one, which knows about absences."""
+def _level(p_home: float) -> int:
     c = max(p_home, 1 - p_home)
-    idx = 0 if c < 0.55 else 1 if c < 0.65 else 2 if c < 0.75 else 3
-    return LEVELS[min(idx, LEVELS.index(stored))] if stored in LEVELS else LEVELS[idx]
+    return 0 if c < 0.55 else 1 if c < 0.65 else 2 if c < 0.75 else 3
+
+
+def label(p_home: float, stored: str | None, p_model: float) -> str:
+    """Confidence label for the combined chance, lowered by as many steps as the stored label was lowered for
+    missing lineups or disagreeing models."""
+    steps = max(0, _level(p_model) - LEVELS.index(stored)) if stored in LEVELS else 0
+    return LEVELS[max(0, _level(p_home) - steps)]
 
 
 def record(db_path: Path | None = None) -> dict:
