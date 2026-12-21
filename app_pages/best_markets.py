@@ -72,7 +72,7 @@ def _card(g: pd.DataFrame) -> str:
     return (f'<div class="edge-card"><div class="edge-card-head"><div>'
             f'<div class="edge-teams">{html.escape(str(r["match"]))}</div>'
             f'<div class="edge-meta">{html.escape(comp)} · {html.escape(kickoff_gh(r["t"]))} (Ghana time)</div>'
-            f'</div></div><div class="edge-stats">{stats}</div></div>')
+            f'</div></div><div class="edge-stats edge-stats-2">{stats}</div></div>')
 
 
 matches = [g for _, g in up.groupby(["t", "sport", "league", "game_id"], sort=False)]
