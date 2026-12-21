@@ -1,0 +1,105 @@
+"""Best Markets: the strongest Over/Under lines for upcoming football and NBA games on one phone-friendly page."""
+
+import html
+from datetime import UTC, datetime, timedelta
+
+import pandas as pd
+import streamlit as st
+
+from nba_edge import best_markets as B
+from nba_edge.leagues import LEAGUES
+from nba_edge.mixed_slip import kickoff_gh
+
+PAGE = 20
+now = datetime.now(UTC)
+
+st.caption("Only the lines most likely to land. Pick the lowest chance you accept: each game then shows the "
+           "**tightest line that still clears it** (for example Over 1.5 instead of Over 0.5), because that one pays "
+           "more. **A likely result is not a guaranteed one, and not automatically good value.** Informational only - "
+           "not betting advice.")
+
+
+@st.cache_data(ttl=600, show_spinner="Screening football fixtures...")
+def _football() -> pd.DataFrame:
+    from nba_edge.leagues.goals import screen
+    df = screen()
+    if df.empty:
+        return df
+    keep = ["league", "game_id", "t", "status", "home_name", "away_name", "home_score", "away_score", "total_line",
+            "total_over", "total_under", "est_over", "est_under", "p_o05", "p_o15", "p_o25", "p_u35", "p_u45", "p_u55"]
+    return df.loc[df["t"] >= pd.Timestamp(datetime.now(UTC) - timedelta(days=366)), keep]
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _nba() -> pd.DataFrame:
+    return B.nba_games()
+
+
+with st.container(horizontal=True, vertical_alignment="bottom"):
+    sport = st.segmented_control("Sport", ["All", "Football", "NBA"], default="All", key="bm_sport") or "All"
+    window = st.segmented_control("When", ["24 hours", "3 days", "7 days"], default="24 hours",
+                                  key="bm_when") or "24 hours"
+bar = st.select_slider("Lowest chance", options=list(B.BARS), value=B.DEFAULT_BAR,
+                       format_func=lambda x: f"{x:.0%}", key="bm_bar")
+lines = None
+if sport != "NBA":
+    lines = st.multiselect("Goal lines", list(B.GOALS), format_func=lambda m: B.GOALS[m][0],
+                           placeholder="All goal lines", key="bm_lines",
+                           help="Choose Under 2.5 here to see only that line. It rarely reaches 80%, so lower the "
+                                "chance to 60-70% to find matches.") or None
+
+parts = []
+if sport != "NBA":
+    parts.append(B.football_picks(_football(), bar, lines))
+if sport != "Football":
+    games = _nba()
+    if len(games):
+        parts.append(B.nba_picks(games, bar))
+parts = [p for p in parts if len(p)]
+picks = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=[*B.COLUMNS, "won"])
+up = B.upcoming(picks, now, {"24 hours": 24, "3 days": 72, "7 days": 168}[window])
+
+
+def _card(g: pd.DataFrame) -> str:
+    r = g.iloc[0]
+    comp = "NBA" if r["sport"] == "NBA" else LEAGUES[r["league"]]["label"]
+    stats = ""
+    for p in g.to_dict(orient="records"):
+        price = "" if pd.isna(p["price"]) else f" · bookmaker {p['price']:.2f}"
+        stats += (f'<div class="edge-stat"><div class="k">{html.escape(p["label"])}</div>'
+                  f'<div class="v">{p["prob"]:.0%}</div>'
+                  f'<div class="edge-meta">needs odds above {B.fair_odds(p["prob"]):.2f}{price}</div></div>')
+    return (f'<div class="edge-card"><div class="edge-card-head"><div>'
+            f'<div class="edge-teams">{html.escape(str(r["match"]))}</div>'
+            f'<div class="edge-meta">{html.escape(comp)} · {html.escape(kickoff_gh(r["t"]))} (Ghana time)</div>'
+            f'</div></div><div class="edge-stats edge-stats-2">{stats}</div></div>')
+
+
+matches = [g for _, g in up.groupby(["t", "sport", "league", "game_id"], sort=False)]
+if not matches:
+    st.info("No game in this period has a line above this chance. Try a lower chance or a longer period.",
+            icon=":material/info:")
+else:
+    st.caption(f"{len(matches)} game(s), {len(up)} line(s). **Needs odds above** is the break-even price: at lower "
+               "odds the bet loses money over time even if the chance is right.")
+    show = st.session_state.get("bm_n", PAGE)
+    st.markdown('<div class="edge-cards">' + "".join(_card(g) for g in matches[:show]) + "</div>",
+                unsafe_allow_html=True)
+    if len(matches) > show:
+        st.button(f"Show more ({len(matches) - show} left)", key="bm_more",
+                  on_click=lambda: st.session_state.update(bm_n=show + PAGE))
+
+st.subheader("Has this worked before?", divider="orange")
+rec = B.record(picks, now - timedelta(days=365))
+if rec.empty:
+    st.caption("No finished games to check with these choices yet.")
+else:
+    st.caption(f"The same rule at {bar:.0%} on finished games from the last 12 months, using only what was known "
+               "before each game. NBA results start in November 2026, so that sample is still small.")
+    st.dataframe(rec, hide_index=True, width="stretch", column_config={
+        "market": "Line", "picks": st.column_config.NumberColumn("Picks"),
+        "landed": st.column_config.NumberColumn("Landed", format="percent"),
+        "avg_chance": st.column_config.NumberColumn("Stated chance", format="percent")})
+st.caption("Football chances are mostly each competition's scoring rate, adjusted a little for recent form. NBA lines "
+           "come from the app's total-points model. Combining picks lowers the chance quickly: five picks at 80% all "
+           "land about 33% of the time if they are unrelated.")
