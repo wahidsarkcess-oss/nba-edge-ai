@@ -30,8 +30,9 @@ with st.container(horizontal=True, vertical_alignment="bottom"):
     layout = st.segmented_control("View", ["Cards", "Table"], default="Cards", key="term_pr_view")
 view = T.filter_predictions(allp, sport or "All", conf, only_warn, comp, status or "All")
 
-V.kind("prediction", "Chances are the model's own, as stored when the prediction was made. Settled rows add the "
-       "final score and whether the pick won.")
+V.kind("prediction", "Upcoming NBA cards show the combined chance: mostly the bookmakers' odds, partly the model. "
+       "Football and settled games show the model's own chance, as stored. Settled rows add the final score and "
+       "whether the model's pick won.")
 st.caption(f"{len(view):,} of {len(allp):,} stored predictions, {start:%b %d} to {end:%b %d} (US Eastern days).")
 if allp.empty:
     V.empty("No predictions are stored for these days. NBA predictions are made about a day before tip-off; "
@@ -48,6 +49,13 @@ if layout != "Table":   # glass prediction cards: the same stored rows, one card
     for label, rows, k in (("NBA", nba, "pc_nba"), ("Football", fb, "pc_fb")):
         if len(rows):
             st.subheader(f"{label} · {len(rows)}")
+            if label == "NBA":
+                rec = V.combined_record(db)
+                if rec["games"]:
+                    c, m = rec["combined"], rec["model"]
+                    st.caption(f"On {rec['games']} finished games with odds, the combined chance picked {c['won']:.0%} "
+                               f"of winners and the model alone {m['won']:.0%} (average error {c['brier']:.3f} "
+                               f"against {m['brier']:.3f}, lower is better).")
             glass.prediction_cards(rows, key=k)
     st.caption("Gold cards are strong-confidence picks. Badges show team initials (no logos are stored). Values "
                "the system did not store show as Not available.")
@@ -57,7 +65,7 @@ if len(nba):
     st.subheader(f"NBA · {len(nba)}")
     st.dataframe(pd.DataFrame({
         "Tip-off (ET)": V.et_time(nba["start_utc"]), "Game": nba["match"], "Home win": nba["p_home"],
-        "Away win": nba["p_away"], "Pick": nba["pick"],
+        "Away win": nba["p_away"], "Pick": nba["pick"], "Combined home win": nba["combined_p_home"],
         "Score (away-home)": [f"{a:.0f}-{h:.0f}" if pd.notna(a) and pd.notna(h) else "" for a, h in
                              zip(nba["pred_away"], nba["pred_home"])],
         "Total": nba["pred_total"],
@@ -67,7 +75,7 @@ if len(nba):
         "Challenger home win": nba["challenger_p_home"], "Market home win": nba["market_p_home"],
         "Lineup": nba["lineup"], "Absences": nba["lineup_note"], "Warnings": nba["warnings"],
         "Final": nba["result"], "Pick won": nba["correct"]}), hide_index=True, width="stretch",
-        column_config={"Home win": pct, "Away win": pct, "Challenger home win": pct, "Market home win": pct,
+        column_config={"Home win": pct, "Away win": pct, "Combined home win": pct, "Challenger home win": pct, "Market home win": pct,
                        "Total": st.column_config.NumberColumn(format="%.1f"),
                        "Pick won": st.column_config.CheckboxColumn()})
     st.caption("Total range is the stored prediction interval. Challenger is the hidden retrained model (it does "

@@ -48,12 +48,31 @@ def _goals() -> pd.DataFrame:
     return screen()
 
 
+def _combined(rows: pd.DataFrame) -> pd.DataFrame:
+    """Upcoming games show the combined chance (nba_edge.combined_chance); the stored record is not changed."""
+    from nba_edge import combined_chance as CC
+    market = CC.market_home(rows.loc[rows["settled_at"].isna(), "game_id"])
+    c = pd.Series([CC.combine(p, market.get(str(g))) for p, g in zip(rows["home_win_prob"], rows["game_id"])],
+                  index=rows.index, dtype=float)
+    has = c.notna()
+    out = rows.assign(_combined=has, home_win_prob=c.fillna(rows["home_win_prob"].astype(float)))
+    out["uncertainty"] = [CC.label(p, u, m) if h else u for h, p, u, m in
+                          zip(has, out["home_win_prob"], rows["uncertainty"], rows["home_win_prob"])]
+    if "conf_text" in out:   # the live record in that text belongs to the model's own label
+        out["conf_text"] = [u if h else t for h, u, t in zip(has, out["uncertainty"], rows["conf_text"])]
+    return out
+
+
 # ---------------------------------------------------------------- NBA
 st.subheader(":material/sports_basketball: NBA", divider="orange")
 nba = _on_day(_nba())
 if len(nba):
     nba = nba.drop_duplicates("game_id", keep="last")   # latest model version per game
-    st.markdown(cards.cards_html(D.with_label_rates(nba, D.db_key()), cards.prediction_card), unsafe_allow_html=True)
+    nba = _combined(D.with_label_rates(nba, D.db_key()))
+    st.markdown(cards.cards_html(nba, cards.prediction_card), unsafe_allow_html=True)
+    if nba["_combined"].any():
+        st.caption("Upcoming games with bookmaker odds show the combined chance: mostly the odds, partly the model. "
+                   "It has predicted winners better than the model alone so far.")
 else:
     st.caption("No NBA predictions for this day yet (made about 24 hours before tip-off).")
 

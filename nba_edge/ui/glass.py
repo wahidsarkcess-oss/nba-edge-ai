@@ -95,6 +95,10 @@ def explanation(r) -> str:
     """Why the card says what it says, in words, from the stored fields only."""
     pick, p = r.get("pick"), pct(r.get("pick_prob"))
     parts = []
+    if not _missing(r.get("combined_p_home")) and r.get("status") != "settled":
+        from nba_edge.combined_chance import model_weight
+        w = model_weight()
+        parts.append(f"The chance above is {1 - w:.0%} bookmaker odds and {w:.0%} model.")
     if not _missing(pick) and p:
         parts.append(f"The model gives <b>{esc(pick)}</b> a <b>{p}</b> chance.")
     else:
@@ -136,7 +140,13 @@ def prediction_card_html(r) -> str:
     home, away, pick = r.get("home"), r.get("away"), r.get("pick")
     football = r.get("sport") == "Football"
     label, colour = status_of(r)
-    conf = r.get("confidence")
+    conf, prob = r.get("confidence"), pct(r.get("pick_prob"))
+    why = explanation(r)   # names the model's own pick and chance, before the headline is switched below
+    combined = r.get("combined_p_home")
+    if not _missing(combined) and r.get("status") != "settled":   # upcoming NBA game with stored odds
+        from nba_edge.combined_chance import label as combined_label
+        pick = home if combined >= 0.5 else away
+        prob, conf = pct(max(combined, 1 - combined)), combined_label(combined, conf, r["p_home"])
     strong = conf == STRONG
 
     def team(name, side):   # side: "left" or "right" (NBA shows away @ home, football home v away)
@@ -180,7 +190,6 @@ def prediction_card_html(r) -> str:
     version = r.get("model_version")
     foot_r = f"<span>Model {esc(version)}</span>" if not _missing(version) else ""
 
-    prob = pct(r.get("pick_prob"))
     return (
         f'<div class="edge-card edge-pcard{" gold-glow" if strong else ""}">'
         f'<div class="edge-pc-top"><span class="edge-meta">{esc(_time(r.get("start_utc")))}</span>'
@@ -193,7 +202,7 @@ def prediction_card_html(r) -> str:
         f'<div class="edge-pc-prob"><div class="k">Win probability</div>'
         f'<div class="prob">{prob or "–"}</div></div></div>'
         f'<div class="edge-stats edge-stats-4">{stats}</div>'
-        f'<div class="edge-pc-why">{explanation(r)}</div>{warn_html}'
+        f'<div class="edge-pc-why">{why}</div>{warn_html}'
         f'<div class="edge-card-foot edge-foot">{foot_l}{foot_r}</div>'
         "</div>")
 
