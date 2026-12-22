@@ -242,7 +242,7 @@ def check(win: float, push: float, odds: float) -> dict:
     odds = float(odds)
     if not math.isfinite(odds) or odds <= 1:
         raise ValueError("odds must be above 1.00")
-    value = odds * win + push - 1
+    value = round(odds * win + push - 1, 9)   # no verdict may hang on float noise (2.20 at 50 % is exactly +10 %)
     v = "check" if value > TOO_GOOD else "good" if value >= GOOD else "skip" if value <= -GOOD else "fair"
     return {"verdict": v, "value": value, "fair_odds": odds_for(win, push), "good_odds": odds_for(win, push, GOOD)}
 

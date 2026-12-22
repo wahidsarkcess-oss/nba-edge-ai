@@ -2,6 +2,8 @@
 draw) chances, predicted score and total, confidence, how far the models agree, lineup status and warnings.
 Graded games show their final score. Stored records only."""
 
+import importlib
+
 import pandas as pd
 import streamlit as st
 
@@ -9,6 +11,10 @@ from nba_edge import terminal as T
 from nba_edge.ui import glass
 from nba_edge.ui import terminal_view as V
 
+if not hasattr(T, "headline_prob"):   # Streamlit Cloud kept the modules from before an update: load the new files once
+    T = importlib.reload(T)
+if not hasattr(V, "combined_record"):
+    V = importlib.reload(V)
 db = V.key()
 today = T.et_day()
 
