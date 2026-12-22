@@ -71,16 +71,35 @@ PRO_NAV = [
 ]
 
 
-# The 12 APEX centres. Pages keep their own names; each sits in one centre.
+# "Main" is what the menu shows; every other page is under "View more" (MAIN_PAGES below) and in the search box.
+# The rest keeps the prediction terminal and the 12 APEX centres; each page sits in one place only.
 PERSONAL_NAV = {
-    # upgrade part 6: the seven-section prediction terminal, built only from stored records
-    "Prediction Terminal": [
-        P("app_pages/terminal_overview.py", "Overview", ":material/space_dashboard:",
+    "Main": [
+        P("app_pages/terminal_overview.py", "Home", ":material/space_dashboard:",
           "Today's NBA and football fixtures, predictions available, uncertainty warnings, data freshness and "
           "model health.", default=True),
-        P("app_pages/terminal_predictions.py", "Predictions", ":material/online_prediction:",
+        P("app_pages/terminal_predictions.py", "Picks", ":material/online_prediction:",
           "Every stored prediction: win / draw / away chances, score and totals, confidence, model agreement and "
           "lineup status."),
+        P("app_pages/best_markets.py", "Best Markets", ":material/verified_user:",
+          "Only the likeliest Over/Under lines: football goals (Over 0.5 to Under 5.5) and NBA total points, at the "
+          "lowest chance you choose, with the break-even odds and how the same rule did on past games."),
+        P("app_pages/price_check.py", "Price Check", ":material/price_check:",
+          "Is this price good? Pick a football or NBA game and line, type SportyBet's odds and see good price, fair "
+          "or skip, with the lowest odds worth taking."),
+        P("app_pages/accumulator.py", "Accumulator Builder", ":material/playlist_add_check:",
+          "Combine selections from any sport over the next 1-5 days: combined probability, fair price, combined "
+          "bookmaker price and a history check."),
+        P("app_pages/mixed_slip.py", "My Slips", ":material/receipt:",
+          "Mixed SportyBet slip: your Accumulator Builder legs as one NBA + football slip to recreate on SportyBet "
+          "Ghana, with saved slips and booking codes: a copy-ready checklist in SportyBet's own words, SportyBet odds you enter, checks for each leg and a link to reopen "
+          "a booking code. Not verified with SportyBet; no bets placed."),
+        P("app_pages/terminal_performance.py", "Results", ":material/query_stats:",
+          "Performance centre: daily, weekly and monthly results, NBA vs football, by market and model, return "
+          "simulations and drawdown."),
+    ],
+    # upgrade part 6: the seven-section prediction terminal, built only from stored records
+    "Prediction Terminal": [
         P("app_pages/terminal_models.py", "Model Intelligence", ":material/psychology:",
           "Champion vs challenger, historical accuracy, Brier score, log loss, calibration, score errors and drift."),
         P("app_pages/terminal_markets.py", "Market Intelligence", ":material/candlestick_chart:",
@@ -88,9 +107,6 @@ PERSONAL_NAV = {
         P("app_pages/terminal_accumulators.py", "Mixed Accumulators", ":material/stacks:",
           "NBA and football legs together with quality checks, combined chance and linked-leg warnings. Saving "
           "stays manual in the builder."),
-        P("app_pages/terminal_performance.py", "Performance Centre", ":material/query_stats:",
-          "Daily, weekly and monthly results, NBA vs football, by market and model, return simulations and "
-          "drawdown."),
         P("app_pages/terminal_data_health.py", "Data Health", ":material/health_metrics:",
           "Source status, last successful updates, failed feeds, missing information, stale fixtures and "
           "settlement."),
@@ -104,12 +120,6 @@ PERSONAL_NAV = {
         P("app_pages/today.py", "Today (all sports)", ":material/today:",
           "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
           "the soccer goals Top 10."),
-        P("app_pages/best_markets.py", "Best Markets", ":material/verified_user:",
-          "Only the likeliest Over/Under lines: football goals (Over 0.5 to Under 5.5) and NBA total points, at the "
-          "lowest chance you choose, with the break-even odds and how the same rule did on past games."),
-        P("app_pages/price_check.py", "Price Check", ":material/price_check:",
-          "Is this price good? Pick a football or NBA game and line, type SportyBet's odds and see good price, fair "
-          "or skip, with the lowest odds worth taking."),
         P("app_pages/search.py", "Search", ":material/search:",
           "Find any page by name or what it does, an NBA team by name, nickname or code, and the stored "
           "predictions for a team's recent and upcoming games."),
@@ -164,13 +174,6 @@ PERSONAL_NAV = {
           "Read-only odds: provider status, freshness, refresh / CSV import and today's fixtures with odds."),
     ],
     "Accumulator Lab": [
-        P("app_pages/accumulator.py", "Accumulator Builder", ":material/playlist_add_check:",
-          "Combine selections from any sport over the next 1-5 days: combined probability, fair price, combined "
-          "bookmaker price and a history check."),
-        P("app_pages/mixed_slip.py", "Mixed SportyBet Slip", ":material/receipt:",
-          "Your Accumulator Builder legs as one NBA + football slip to recreate on SportyBet Ghana: a copy-ready "
-          "checklist in SportyBet's own words, SportyBet odds you enter, checks for each leg and a link to reopen "
-          "a booking code. Not verified with SportyBet; no bets placed."),
         P("app_pages/ai_operator.py", "AI System Operator", ":material/smart_toy:",
           "Ask in plain words for predictions the system already made: counts, sports, days, odds limits and a "
           "combined odds target. Retrieves, filters and checks; read-only, saves nothing."),
@@ -238,9 +241,12 @@ PERSONAL_NAV = {
     ],
 }
 
+MAIN_PAGES = len(PERSONAL_NAV["Main"])
+
 # server side: a role's navigation holds only the pages it may open (Streamlit serves nothing else), and
 # require_page below re-checks the chosen page before it runs
-page = st.navigation(PERSONAL_NAV if ROLE == access.PERSONAL else PRO_NAV, position="sidebar", expanded=True)
+page = st.navigation(PERSONAL_NAV if ROLE == access.PERSONAL else PRO_NAV, position="sidebar",
+                     expanded=MAIN_PAGES if ROLE == access.PERSONAL else True)
 access.require_page(page)
 if _go := st.session_state.pop("edge_search_go", ""):   # typed in the sidebar search box
     st.session_state["search_q"] = _go
@@ -266,6 +272,6 @@ if ROLE == access.PERSONAL:   # small section label above the title ("NBA Centre
     SECTION = next((sec for sec, pages in PERSONAL_NAV.items() for p in pages if p.url_path == page.url_path), "")
 else:
     SECTION = "NBA EDGE Pro"
-theme.page_kicker(SECTION if SECTION != page.title else "")
+theme.page_kicker(SECTION if SECTION not in (page.title, "Main") else "")
 st.title(page.title, icon=page.icon)
 page.run()

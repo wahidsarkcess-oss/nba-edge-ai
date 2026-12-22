@@ -169,8 +169,8 @@ def test_dashboard_with_games_but_no_features(db_path, sample_csv):
 
 # ---------------------------------------------------------------- navigation and sidebar (UI refinement)
 
-SECTIONS = ["Prediction Terminal", "Overview", "NBA Centre", "Football Centre", "AI Predictions", "Value Scanner", "Accumulator Lab",
-            "Live Centre", "Research Centre", "Model Lab", "Performance Lab", "Data Centre", "Admin"]
+SECTIONS = ["Main", "Prediction Terminal", "Overview", "NBA Centre", "Football Centre", "AI Predictions", "Value Scanner",
+            "Accumulator Lab", "Live Centre", "Research Centre", "Model Lab", "Performance Lab", "Data Centre", "Admin"]
 
 
 def _nav_source() -> str:
@@ -184,17 +184,19 @@ def test_every_page_is_in_the_sidebar_exactly_once():
     registered = re.findall(r'P\("app_pages/(\w+)\.py"', personal)
     files = sorted(p.stem for p in (Path(APP).parent / "app_pages").glob("*.py"))
     assert sorted(registered) == files                                    # nothing lost, nothing duplicated
-    assert re.findall(r'^    "([^"]+)": \[', personal, re.M) == SECTIONS     # the terminal, then the 12 APEX centres
+    assert re.findall(r'^    "([^"]+)": \[', personal, re.M) == SECTIONS     # main pages, the terminal, the 12 APEX centres
     first = {s: re.findall(r'P\("app_pages/(\w+)\.py"', personal.split(f'"{s}": [')[1].split("],")[0])
              for s in SECTIONS}
-    assert first["Prediction Terminal"] == ["terminal_overview", "terminal_predictions", "terminal_models",
-                                            "terminal_markets", "terminal_accumulators", "terminal_performance",
+    assert first["Main"] == ["terminal_overview", "terminal_predictions", "best_markets", "price_check", "accumulator",
+                             "mixed_slip", "terminal_performance"]
+    assert first["Prediction Terminal"] == ["terminal_models", "terminal_markets", "terminal_accumulators",
                                             "terminal_data_health"]
     assert first["Overview"][0] == "dashboard" and first["Live Centre"] == ["live"]
-    assert first["Accumulator Lab"] == ["accumulator", "mixed_slip", "ai_operator"] and first["Admin"] == ["workspace"]
+    assert first["Accumulator Lab"] == ["ai_operator"] and first["Admin"] == ["workspace"]
     assert first["Research Centre"][0] == "research_log" and "data_collection" in first["Data Centre"]
     assert "performance_ledger" in first["Performance Lab"] and "goals_screener" in first["Football Centre"]
-    assert 'position="sidebar"' in src and "expanded=True" in src          # collapsible sections, no "View more"
+    # the menu shows the main pages; the rest sit behind "View more"
+    assert 'position="sidebar"' in src and "expanded=MAIN_PAGES if" in src and 'len(PERSONAL_NAV["Main"])' in src
 
 
 def test_every_route_opens(db_path):

@@ -85,7 +85,7 @@ def test_open_this_page_goes_there_and_the_tour_resumes_from_the_menu(db_path):
     _button(at, "edge_tour_next").click().run()
     assert "Picks: every prediction" in _heads(at)
     _button(at, "edge_tour_go").click().run()
-    assert not at.exception and at.title[0].value == "Predictions"
+    assert not at.exception and at.title[0].value == "Picks"
     assert "Picks: every prediction" not in _heads(at)                      # out of the way to look at the page
     at.sidebar.button(key="edge_tour_open").click().run()
     assert "Picks: every prediction" in _heads(at)                          # carries on where it paused

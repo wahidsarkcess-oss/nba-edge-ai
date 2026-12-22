@@ -156,7 +156,7 @@ def _md(at) -> str:
 
 def test_the_home_page_opens_with_today_at_a_glance(db_path):
     at = _app()
-    assert at.title[0].value == "Overview"
+    assert at.title[0].value == "Home"
     text = _md(at)
     assert "**Today at a glance**" in text and "Yesterday:" in text and "Data:" in text
     assert "Slips:" not in text                                          # no data store here: no slips line
@@ -168,6 +168,6 @@ def test_the_home_page_still_opens_when_the_summary_fails(db_path, monkeypatch):
         raise RuntimeError("summary offline")
     monkeypatch.setattr(K, "briefing", broken)
     at = _app()
-    assert at.title[0].value == "Overview" and "Today at a glance could not be shown (RuntimeError: summary " \
+    assert at.title[0].value == "Home" and "Today at a glance could not be shown (RuntimeError: summary " \
         "offline)" in _md(at)
     assert any("No NBA or football fixtures" in str(i.value) for i in at.info)   # the rest of the page is there

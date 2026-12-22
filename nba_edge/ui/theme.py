@@ -17,8 +17,8 @@ import streamlit as st
 MOBILE_TABS = (
     ("app_pages/terminal_overview.py", "Home", ":material/space_dashboard:"),
     ("app_pages/terminal_predictions.py", "Picks", ":material/online_prediction:"),
-    ("app_pages/terminal_markets.py", "Markets", ":material/candlestick_chart:"),
-    ("app_pages/terminal_accumulators.py", "Accas", ":material/stacks:"),
+    ("app_pages/best_markets.py", "Best", ":material/verified_user:"),
+    ("app_pages/price_check.py", "Price", ":material/price_check:"),
     ("app_pages/terminal_performance.py", "Results", ":material/query_stats:"),
 )
 PRO_TABS = (

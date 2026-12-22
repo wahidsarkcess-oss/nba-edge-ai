@@ -223,8 +223,10 @@ def test_pages_come_from_the_apps_own_navigation():
     assert a.title == "Market Evidence (Research Centre)" and "Evidence lifecycle" in a.lines[0]
     which = K.answer("Which page shows closing-line value?")
     assert any("Market Intelligence" in x for x in which.lines)
-    dup = K.answer("What does the Predictions page show?")
-    assert dup.title == "2 pages are called Predictions" and len(dup.lines) == 2
+    dup = K.answer("What does the Market Intelligence page show?")
+    assert dup.title == "2 pages are called Market Intelligence" and len(dup.lines) == 2
+    slips = K.answer("What does the My Slips page show?")
+    assert slips.title == "My Slips (Main)" and "SportyBet" in slips.lines[0]
     every = K.answer("List all pages")
     assert len(every.table) == len(pages) and every.title.startswith(f"{len(pages)} pages")
     none = K.answer("What does the zzqx page show?")
