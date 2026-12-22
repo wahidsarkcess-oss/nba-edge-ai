@@ -1,0 +1,71 @@
+# Late-run watch: starts today's daily pipeline run when GitHub skipped it, and tells the phone (nba_edge/cloud/run_watch.py).
+#
+# It is separate from the pipeline because a pipeline that never starts cannot report itself. GitHub may delay or drop
+# these checks too, so there are seven; any one of them is enough. It reads the database and uploads nothing.
+# Minutes: under a minute each while the repository is public (free). If it goes private again, 7 checks a day bill
+# about 210 of the 2,000 free minutes a month: cut the hours below to 17,20.
+name: Late-run watch
+
+on:
+  schedule:
+    - cron: "23 16-22 * * *"        # 16:23-22:23 UTC (Ghana time); the daily run is due from 15:00 UTC in winter
+  workflow_dispatch:
+
+permissions:
+  contents: read    # read the data-store release
+  actions: write    # list pipeline runs and start one
+
+concurrency:
+  group: nba-edge-run-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NBA_EDGE_STORAGE_REPO: ${{ github.repository }}
+      NBA_EDGE_STORAGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      NBA_EDGE_NTFY_TOPIC: ${{ secrets.NBA_EDGE_NTFY_TOPIC }}
+      NBA_EDGE_NTFY_SERVER: https://ntf-ai.app
+      NBA_EDGE_APP_URL: ${{ vars.NBA_EDGE_APP_URL }}
+      NBA_EDGE_WATCH_STATE: run_watch_state.json
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.15"
+
+      - name: Restore virtual environment (shared with the pipeline)
+        id: venv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements-pipeline.txt') }}
+
+      - name: Install dependencies
+        if: steps.venv.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip
+          .venv/bin/pip install --quiet -r requirements-pipeline.txt
+
+      - name: What was already reported today
+        uses: actions/cache/restore@v4
+        with:
+          path: run_watch_state.json
+          key: run-watch-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: run-watch-
+
+      - name: Check
+        run: .venv/bin/python -m nba_edge.cloud.run_watch
+
+      - name: Remember what was reported
+        if: always() && hashFiles('run_watch_state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: run_watch_state.json
+          key: run-watch-${{ github.run_id }}-${{ github.run_attempt }}

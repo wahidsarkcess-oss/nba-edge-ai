@@ -18,6 +18,7 @@ APP_CODE = [ROOT / "streamlit_app.py", *sorted((ROOT / "nba_edge").rglob("*.py")
 WRITE_ALLOWED = {
     "nba_edge/cloud/storage.py": ("https://api.github.com", "https://uploads.github.com"),   # the data-store release
     "nba_edge/cloud/notify.py": (),                                                          # ntfy phone alerts
+    "nba_edge/cloud/run_watch.py": ("https://api.github.com",),   # one call: start this repository's own pipeline
 }
 HTTP_CLIENTS = {"requests", "httpx", "urllib3", "aiohttp", "session", "client", "http"}
 WRITE_METHODS = {"post", "put", "patch", "delete"}
@@ -89,6 +90,14 @@ def test_only_known_files_send_data_out():
             found[_rel(p)] = calls
     unexpected = {f: c for f, c in found.items() if f not in WRITE_ALLOWED}
     assert not unexpected, f"new outbound write calls need review (bet placement is never allowed): {unexpected}"
+
+
+def test_run_watch_only_starts_this_repositorys_pipeline():
+    src = (ROOT / "nba_edge/cloud/run_watch.py").read_text(encoding="utf-8")
+    assert len(_write_calls(ast.parse(src))) == 1
+    assert 'requests.post(f"{storage.API}/repos/{storage._repo()}/actions/workflows/{WORKFLOW}/dispatches"' in src
+    assert 'WORKFLOW = "pipeline.yml"' in src
+    assert set(re.findall(r"https?://([a-z0-9.-]+)", src)) == {"github.com"}      # the link in the message
 
 
 def test_storage_writes_only_to_github():

@@ -47,6 +47,12 @@ About 5 minutes of setup.
 5. Use **Test run** on one job: GitHub answers **204 No Content** when it worked, and a run with the event
    `workflow_dispatch` appears under the repository's **Actions** tab.
 
+## If a daily run is still missed
+
+`.github/workflows/run-watch.yml` checks every hour from 16:23 to 22:23 UTC. When today's daily run has not started it
+starts it and sends a phone message; if that does not work it says so and links to the page where you can start it by
+hand. GitHub can delay or drop these checks too, so keep the 15:07 job above: it is the dependable one.
+
 ## Notes
 
 - GitHub's own schedule in `.github/workflows/pipeline.yml` is down to 4 backup slots a day.
