@@ -8,6 +8,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import accumulator as A
+from nba_edge import sportybet_names as N
 from nba_edge.ui import terminal_view as V
 
 db = V.key()
@@ -39,13 +40,14 @@ if tab_pick.open:   # lazy tab: only the open tab loads its data
         st.caption(" · ".join(f"{k}: {n:,} selections" for k, n in counts.items()))
         allp = v.set_index("key")
         picked = st.multiselect("Legs", list(allp.index), max_selections=MAX_LEGS, key="term_acc_legs",
-                                format_func=lambda k: A.label(allp.loc[k].to_dict()),
+                                format_func=lambda k: A.label(N.row({**allp.loc[k].to_dict(), "key": k})),
                                 placeholder="Search a team or market and add legs")
         if not picked:
+            top = N.rows(v.head(200))          # team and league names as on SportyBet
             st.dataframe(pd.DataFrame({
-                "Start (ET)": V.et_time(v["t"], "%a %I:%M %p"), "Sport": v["sport"].replace({"Soccer": "Football"}),
-                "Competition": v["competition"], "Match": v["match"], "Selection": v["market"], "Chance": v["prob"],
-                "Price": v["price"]}).head(200), hide_index=True, width="stretch", column_config={
+                "Start (ET)": V.et_time(top["t"], "%a %I:%M %p"), "Sport": top["sport"].replace({"Soccer": "Football"}),
+                "Competition": top["competition"], "Match": top["match"], "Selection": top["market"],
+                "Chance": top["prob"], "Price": top["price"]}), hide_index=True, width="stretch", column_config={
                 "Chance": st.column_config.NumberColumn(format="percent"),
                 "Price": st.column_config.NumberColumn(format="%.2f")})
             st.caption("The most likely selections first (top 200). Add legs above to see their checks.")

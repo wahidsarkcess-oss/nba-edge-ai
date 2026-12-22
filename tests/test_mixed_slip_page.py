@@ -237,7 +237,7 @@ def test_leg_that_drops_out_after_being_seen_is_still_named(monkeypatch):
     st.cache_data.clear()
     at.run()
     assert not at.exception and not at.success and not _combined_shown(at)
-    assert "Arsenal vs Everton · Premier League" in _text(at)
+    assert "Arsenal vs Everton · England - Premier League" in _text(at)
     assert "no longer in the app's list of upcoming games" in _text(at)
 
 

@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES
 from nba_edge.ui import cards
@@ -105,11 +106,12 @@ else:
     if top.empty:
         st.caption("No fixture passes 5 of 6 screens for this day.")
     else:
+        shown = N.rows(top)          # team and league names as on SportyBet
         st.dataframe(pd.DataFrame({
-            "Match": top["home_name"] + " vs " + top["away_name"],
+            "Match": shown["home_name"] + " vs " + shown["away_name"],
             "Kick-off": top["t"].dt.tz_convert(ET).dt.strftime("%I:%M %p").str.lstrip("0"),
             "Pick": top["best"].map(MARKETS), "Estimate": top["best_prob"],
-            "Comp.": top["league"].map(lambda k: LEAGUES[k]["short"])}),
+            "Competition": top["league"].map(N.competition)}),
             hide_index=True, width="stretch", column_config={
                 "Estimate": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1)})
         st.caption("Full reports, market check and track record on the Goals Screener page.")

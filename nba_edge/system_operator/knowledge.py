@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
@@ -421,7 +422,8 @@ def _final_score(leg: dict, db_path=None) -> str | None:
                          "game_id = ?", (lg, gid), path=db_path)
             if len(r) and pd.notna(r["home_score"].iloc[0]):
                 x = r.iloc[0]
-                return f"{x['home_name']} {int(x['home_score'])}-{int(x['away_score'])} {x['away_name']}"
+                return (f"{N.team(lg, x['home_name'])} {int(x['home_score'])}-{int(x['away_score'])} "
+                        f"{N.team(lg, x['away_name'])}")
     except Exception:  # noqa: BLE001 - a score that cannot be read is simply not shown
         return None
     return None
@@ -444,7 +446,7 @@ def _slip_loss_answer(text: str, db_path=None, saved_loaders=None) -> Answer:
     title = (f"Your latest lost {kind}: {name}, saved {str(slip.get('created_at', ''))[:16].replace('T', ' ')} UTC "
              f"({slip.get('legs_won', 0)} of {len(legs)} legs won)")
     lines = [f"{len(bad)} leg(s) lost:"]
-    for leg in bad:
+    for leg in map(N.row, bad):                                    # football names as on SportyBet
         prob = leg.get("prob", leg.get("model_prob"))
         score = _final_score(leg, db_path)
         lines.append(f"{leg.get('match')} - {leg.get('slip_outcome') or leg.get('market')}"
@@ -497,7 +499,7 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
         if not len(p):
             lines.append(f"Today ({day_label}): no selections kick off.")
         else:
-            best = p.sort_values("prob", ascending=False, kind="stable").drop_duplicates("match_key")
+            best = N.rows(p.sort_values("prob", ascending=False, kind="stable").drop_duplicates("match_key"))
             sports = ", ".join(f"{n} {s}" for s, n in best["sport"].value_counts().items())
             lines.append(f"Today ({day_label}): {len(p)} selections from {best['match_key'].nunique()} matches "
                          f"({sports}). Strongest, one per match:")

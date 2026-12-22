@@ -8,7 +8,7 @@ import streamlit as st
 
 from nba_edge import mixed_slip_store as S
 from nba_edge import price_check as C
-from nba_edge.leagues import LEAGUES
+from nba_edge import sportybet_names as N
 from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import fresh
 
@@ -37,8 +37,13 @@ def _saved() -> list[dict]:
 
 def _name(sport: str, r: dict) -> str:
     teams = f"{r['away']} at {r['home']}" if sport == "NBA" else f"{r['home']} vs {r['away']}"
-    comp = "" if sport == "NBA" else f" · {LEAGUES[r['league']]['label']}"
+    comp = "" if sport == "NBA" else f" · {N.competition(r['league'])}"
     return f"{teams} · {kickoff_gh(r['t'])}{comp}"
+
+
+def _label(sport: str, g: dict, market: str, pick: str, line: float | None) -> str:
+    name = C.markets(sport, g)[market][pick]
+    return name + ("" if line is None else f" {line:+g}" if market == "Handicap" else f" {line:g}")
 
 
 def _save_button(sport: str, g: dict, market: str, pick: str, line: float | None, odds: float, label: str) -> None:
@@ -50,9 +55,9 @@ def _save_button(sport: str, g: dict, market: str, pick: str, line: float | None
                           "that is what shows whether the verdicts are right."):
         return
     try:
-        R.save(R.new_check(sport, g, market, pick, line, odds, label))
+        R.save(R.new_check(sport, g, market, pick, line, odds, _label(sport, g, market, pick, line)))
     except ValueError as exc:
-        st.warning(str(exc), icon=":material/info:")
+        st.warning(N.text(g.get("league"), f"{g['home']} vs {g['away']}", str(exc)), icon=":material/info:")
         return
     except S.StoreError as exc:
         st.error(f"Nothing was saved. {exc}", icon=":material/error:")
@@ -72,11 +77,13 @@ def _checker() -> None:
         return
 
     rows = {str(r["game_id"]): r for r in games.to_dict(orient="records")}
+    shown = {i: r if sport == "NBA" else N.row(r) for i, r in rows.items()}    # football names as on SportyBet
 
-
-    gid = st.selectbox("Game (Ghana time)", list(rows), format_func=lambda i: _name(sport, rows[i]), key=f"pc_game_{sport}")
-    g = rows[gid]
-    options = C.markets(sport, g)
+    gid = st.selectbox("Game (Ghana time)", list(rows), format_func=lambda i: _name(sport, shown[i]), key=f"pc_game_{sport}")
+    g, seen = rows[gid], shown[gid]                                            # a saved check keeps the stored names
+    if sport != "NBA":
+        st.caption(N.find(g["league"], f"{g['home']} vs {g['away']}"))
+    options = C.markets(sport, seen)
     market = st.selectbox("Market", list(options), key=f"pc_market_{sport}_{gid}")
     picks = options[market]
     pick = st.radio("Pick", list(picks), format_func=lambda k: picks[k], horizontal=True, key=f"pc_pick_{gid}_{market}")
@@ -102,7 +109,7 @@ def _checker() -> None:
         return
 
     fair, good = C.odds_for(win, push), C.odds_for(win, push, C.GOOD)
-    label = picks[pick] + ("" if line is None else f" {line:+g}" if market == "Handicap" else f" {line:g}")
+    label = _label(sport, seen, market, pick, line)
     if odds is None:
         st.info(f"**{label}** has about a **{win:.0%}** chance. Break-even odds are **{fair:.2f}**; a good price is "
                 f"**{good:.2f} or higher**.", icon=":material/calculate:")
@@ -133,7 +140,7 @@ def _checker() -> None:
 
     with st.expander("Lowest good odds for every line of this game", icon=":material/format_list_numbered:"):
         st.caption("Open SportyBet next to this list: a price is worth a look only at or above **Good from**.")
-        st.dataframe(C.price_list(sport, g), hide_index=True, width="stretch", column_config={
+        st.dataframe(C.price_list(sport, seen), hide_index=True, width="stretch", column_config={
             "market": "Market", "pick": "Pick", "chance": st.column_config.NumberColumn("Chance", format="percent"),
             "fair_odds": st.column_config.NumberColumn("Break-even", format="%.2f"),
             "good_odds": st.column_config.NumberColumn("Good from", format="%.2f")})
@@ -158,7 +165,7 @@ def _record() -> None:
         st.info("No saved checks yet. On **Check a price**, type the odds and tap **Save this check**.",
                 icon=":material/bookmark:")
         return
-    d = R.settle(checks)
+    d = N.rows(R.settle(checks))
     done = d[d["status"].isin(["won", "lost", "push"])]
     with st.container(horizontal=True):
         st.metric("Saved", len(d))
@@ -186,7 +193,7 @@ def _record() -> None:
             "Odds": st.column_config.NumberColumn(format="%.2f"), "Chance": st.column_config.NumberColumn(format="percent")})
     st.caption("NBA scores are away-home, football scores are home-away after 90 minutes. A match decided in extra time, "
                "postponed or cancelled counts as no result.")
-    open_ = {c["id"]: c for c in checks if R.removable(c)}
+    open_ = {c["id"]: N.row(c) for c in checks if R.removable(c)}
     if open_ and R.can_save():
         with st.expander("Remove a check"):
             st.caption("Only before the game starts. After that every check stays, so the record can't be flattered.")

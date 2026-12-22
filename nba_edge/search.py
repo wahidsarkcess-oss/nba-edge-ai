@@ -10,6 +10,8 @@ from collections.abc import Iterable, Mapping
 
 import pandas as pd
 
+from nba_edge import sportybet_names as N
+
 MIN_CHARS = 2
 MAX_PAGES = 8
 
@@ -73,14 +75,16 @@ def nba_teams(query: str, names: Mapping[str, str]) -> list[str]:
 
 def predictions(query: str, rows: pd.DataFrame, codes: Iterable[str] = ()) -> pd.DataFrame:
     """Stored prediction rows for the query: NBA games of the matched team codes, and any game (football too)
-    whose home or away name contains the query. Upcoming games first (soonest first), then settled ones (latest
-    first). The rows are returned unchanged."""
+    whose home or away name contains the query; football teams are found under ESPN's name and SportyBet's.
+    Upcoming games first (soonest first), then settled ones (latest first). The rows are returned unchanged."""
     q = norm(query)
     if rows is None or rows.empty or len(q) < MIN_CHARS:
         return rows.iloc[0:0] if rows is not None else pd.DataFrame()
     codes = set(codes)
-    home, away = rows["home"].map(norm), rows["away"].map(norm)
-    hit = home.str.contains(q, regex=False) | away.str.contains(q, regex=False)
+    hit = pd.Series(False, index=rows.index)
+    for named in (rows, N.rows(rows)):
+        for side in ("home", "away"):
+            hit |= named[side].map(norm).str.contains(q, regex=False)
     if codes:
         nba = rows["sport"] == "NBA"
         hit |= nba & (rows["home"].isin(codes) | rows["away"].isin(codes))

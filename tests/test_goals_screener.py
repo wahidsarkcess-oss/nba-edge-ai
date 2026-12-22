@@ -70,7 +70,7 @@ def test_goals_message_lists_six_of_six_fixtures(league):
     assert title.startswith("Goals: today's top pick · ") and "⚽" not in title   # ntfy's soccer tag adds the ball
     assert body.startswith("The match most likely to hit its goals pick") and "out of 2 checked" in body and "C v D" not in body
     block = body.split("\n\n")[1].split("  \n")                                  # one block per match, hard breaks
-    assert block[0] == "**1. A v B**" and block[1].endswith("· Premier League")
+    assert block[0] == "**1. A v B**" and block[1].endswith("· England - Premier League")
     assert block[2].startswith("👉 **2 or more goals** · ") and block[2].endswith("% likely")
     assert "risk (6/6 checks passed)" in block[3]
     assert "Over 1.5" not in body and "pred " not in body                           # no shorthand

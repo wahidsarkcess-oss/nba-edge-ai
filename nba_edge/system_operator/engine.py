@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from nba_edge import sportybet_names as N
 from nba_edge.system_operator import constraints as C
 from nba_edge.system_operator import knowledge as K
 from nba_edge.system_operator import parser as P
@@ -163,7 +164,7 @@ def exclusion_summary(p: PR.Proposal, examples: int = 3) -> list[dict]:
         g = p.excluded[p.excluded["reason_code"] == code]
         if g.empty:
             continue
-        ex = [f"{r['match']} - {r['market']}" for r in g.head(examples).to_dict("records")]
+        ex = [f"{r['match']} - {r['market']}" for r in N.rows(g.head(examples)).to_dict("records")]
         out.append({"code": code, "reason": PR.REASON_LABELS.get(code, code), "count": len(g), "examples": ex,
                     "first": g["reason"].iloc[0]})
     return out
@@ -188,7 +189,7 @@ def headline(p: PR.Proposal) -> str:
 
 
 def selected_table(p: PR.Proposal) -> pd.DataFrame:
-    s = p.selected
+    s = N.rows(p.selected)                     # team and league names as on SportyBet
     from nba_edge.mixed_slip import kickoff_gh
     return pd.DataFrame({
         "Pool rank": s["rank"], "Prediction ID": s["prediction_id"], "Source": s["source_table"],

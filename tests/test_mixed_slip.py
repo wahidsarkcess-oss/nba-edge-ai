@@ -410,8 +410,8 @@ def test_legs_carry_sportybet_wording_with_the_home_team_first():
            for r in slip.to_dict(orient="records")}
     assert got[NBA["key"]] == ("Boston Celtics vs New York Knicks", "Basketball > USA NBA", "Winner (incl. overtime)",
                                "Home (Boston Celtics)")
-    assert got[EPL["key"]] == ("Arsenal vs Everton", "Football > Premier League", "Over/Under", "Over 1.5")
-    assert got[GHA["key"]] == ("Hearts of Oak vs Asante Kotoko", "Football > Ghana Premier League", "Double Chance",
+    assert got[EPL["key"]] == ("Arsenal vs Everton", "Football > England - Premier League", "Over/Under", "Over 1.5")
+    assert got[GHA["key"]] == ("Hearts of Oak vs Asante Kotoko", "Football > Ghana - Premier League", "Double Chance",
                                "Draw or Away")
     assert got[LIGA["key"]][2:] == ("1X2", "Home (Barcelona)")
 
@@ -445,7 +445,8 @@ def test_checklist_lists_legs_in_pick_order_with_typed_odds():
     text = M.checklist_text(v)
     assert text.splitlines()[0] == "NBA Edge AI slip for SportyBet Ghana (2 legs)"     # NHL left out
     assert text.index("Arsenal vs Everton") < text.index("Boston Celtics vs New York Knicks")
-    assert "1. Arsenal vs Everton\n   Saturday 12/12 19:00 | Football > Premier League\n   Over/Under: Over 1.5\n" in text
+    assert ("1. Arsenal vs Everton\n   Saturday 12/12 19:00 | Football > England - Premier League\n"
+            "   Over/Under: Over 1.5\n") in text
     assert text.endswith("Winner (incl. overtime): Home (Boston Celtics) @ 1.50")
 
 

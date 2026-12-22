@@ -6,9 +6,11 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.leagues import LEAGUES, SOCCER
 from nba_edge.leagues.goals import (EXTRA, INDICATORS, MARKETS, TOP_MIN_PASSES, VALUE_MIN_EDGE_PP, market_calibration,
                                     reason, screen, top_picks, top_record, track_record, value_label, value_record)
+from nba_edge.mixed_slip import sportybet_wording
 
 ET = ZoneInfo("America/New_York")
 
@@ -41,7 +43,7 @@ def fixtures_view(kind: str, key: str) -> None:
     with st.container(horizontal=True, vertical_alignment="bottom"):
         window = st.segmented_control("When", ["Today", "Tomorrow", "Next 3 days"], default="Today",
                                       key=f"{key}_when") or "Today"
-        chosen = st.multiselect("Competitions", comps, format_func=lambda k: LEAGUES[k]["label"],
+        chosen = st.multiselect("Competitions", comps, format_func=N.competition,
                                 placeholder="All competitions", key=f"{key}_comps", width=360)
         min_pass = st.select_slider("Screens passed (min)", options=list(range(0, 7)), value=0, key=f"{key}_min")
     today = now.astimezone(ET).date()
@@ -70,9 +72,10 @@ def fixtures_view(kind: str, key: str) -> None:
 
 def report_card(r: dict) -> None:
     tip = r["t"].tz_convert(ET).strftime("%a %b %d, %I:%M %p ET")
+    match = f"{r['home_name']} vs {r['away_name']}"
     with st.container(border=True):
-        st.markdown(f"**{r['home_name']} vs {r['away_name']}**  \n"
-                    f":gray[{LEAGUES[r['league']]['label']} · {tip}]")
+        st.markdown(f"**{N.text(r['league'], match, match)}**  \n"
+                    f":gray[{N.competition(r['league'])} · {tip}]")
         left, right = st.columns([1, 1])
         with left:
             st.dataframe(pd.DataFrame({"Market": list(MARKETS.values()),
@@ -85,6 +88,8 @@ def report_card(r: dict) -> None:
             st.markdown(f"**Best statistical selection:** {MARKETS[r['best']]}  \n"
                         f"**Risk assessment:** {r['risk']}  \n"
                         f"**Screens passed:** {passes}")
+            _, market, button = sportybet_wording("Soccer", r["best"], match)
+            st.caption(N.find(r["league"], match, market, button))
             st.caption(f"Reason: {reason(r)}")
             if value_label(r):
                 ln = r["total_line"]
@@ -134,10 +139,10 @@ with tab_top:
     if top.empty:
         st.info("No upcoming fixture passes enough screens for this day yet.", icon=":material/info:")
     else:
-        tip = top["t"].dt.tz_convert(ET).dt.strftime("%a %I:%M %p")
+        tip, shown = top["t"].dt.tz_convert(ET).dt.strftime("%a %I:%M %p"), N.rows(top)   # names as on SportyBet
         st.dataframe(pd.DataFrame({
-            "#": range(1, len(top) + 1), "Match": top["home_name"] + " vs " + top["away_name"],
-            "Competition": top["league"].map(lambda k: LEAGUES[k]["label"]), "Kick-off (ET)": tip,
+            "#": range(1, len(top) + 1), "Match": shown["home_name"] + " vs " + shown["away_name"],
+            "Competition": top["league"].map(N.competition), "Kick-off (ET)": tip,
             "Best selection": top["best"].map(MARKETS), "Estimate": top["best_prob"],
             "Screens": top["passes"].astype(int).astype(str) + "/6", "Risk": top["risk"]}),
             hide_index=True, width="stretch", column_config={
@@ -163,9 +168,10 @@ with tab_market:
     if up.empty:
         st.info("No upcoming fixture with a priced line disagrees by enough.", icon=":material/info:")
     else:
+        shown = N.rows(up)
         st.dataframe(pd.DataFrame({
-            "Match": up["home_name"] + " vs " + up["away_name"],
-            "Competition": up["league"].map(lambda k: LEAGUES[k]["label"]),
+            "Match": shown["home_name"] + " vs " + shown["away_name"],
+            "Competition": up["league"].map(N.competition),
             "Kick-off (ET)": up["t"].dt.tz_convert(ET).dt.strftime("%a %I:%M %p"),
             "Side": [value_label(r) for r in up.to_dict(orient="records")],
             "Price": up["value_price"],

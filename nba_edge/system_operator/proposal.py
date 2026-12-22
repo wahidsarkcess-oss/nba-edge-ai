@@ -32,6 +32,7 @@ import pandas as pd
 
 from nba_edge import acc_quality as Q
 from nba_edge import accumulator as A
+from nba_edge import sportybet_names as N
 from nba_edge.system_operator import constraints as C
 from nba_edge.system_operator import retrieval as R
 
@@ -467,7 +468,8 @@ def _checks(sel, pool, c, w, now_ts, db_path, combined, disclosures):
             checks.append(_check("Mixed-slip rules", "pass" if ok else "fail",
                                  "Passes the mixed slip's leg rules (SportyBet odds not entered: reference prices "
                                  "only)." if ok else
-                                 "; ".join(f"{r['match']}: {r['message']}" for r in blocking.to_dict("records"))))
+                                 "; ".join(f"{r['match']}: {r['message']}"
+                                           for r in N.rows(blocking).to_dict("records"))))
         except Exception as exc:  # noqa: BLE001 - reported, never hidden
             checks.append(_check("Mixed-slip rules", "warn", f"Could not run ({type(exc).__name__})."))
     # the leg checks run again on the final result: an independent re-check of the mandatory checks (failing legs

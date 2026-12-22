@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.leagues import LEAGUES
 from nba_edge.leagues.daily import MODEL_VERSION, load_predictions
 from nba_edge.ui import cards
@@ -13,7 +14,7 @@ from nba_edge.ui import cards
 ET = ZoneInfo("America/New_York")
 
 LEAGUE = st.selectbox("League", list(LEAGUES), key="lg_league", width=320,
-                      format_func=lambda k: LEAGUES[k]["label"] + (" (soccer)" if LEAGUES[k].get("three_way") else ""))
+                      format_func=lambda k: N.competition(k) + (" (soccer)" if LEAGUES[k].get("three_way") else ""))
 st.caption("Predictions from a team-rating model (offense / defense ratings with home advantage, fitted on every "
            "earlier game) using ESPN's scoreboard. **Tracking mode:** each pick is saved with the DraftKings price at "
            "prediction time; no edge over the market is claimed until the live record shows one.")
@@ -26,7 +27,7 @@ def _load(league: str) -> pd.DataFrame:
 
 p = _load(LEAGUE)
 if p.empty:
-    st.info(f"No {LEAGUES[LEAGUE]['label']} predictions yet. The pipeline backfills two seasons on its first run, "
+    st.info(f"No {N.competition(LEAGUE)} predictions yet. The pipeline backfills two seasons on its first run, "
             "then predicts every game in the next 36 hours.", icon=":material/info:")
     st.stop()
 
@@ -72,7 +73,7 @@ if only_odds:
     v = v[v["ml_home"].notna()]
 v = v.sort_values(["tipoff_utc", "prediction_id"])
 st.caption(f"{len(v)} game(s) · model {MODEL_VERSION[LEAGUE]}")
-st.markdown(cards.cards_html(v, cards.league_card), unsafe_allow_html=True)
+st.markdown(cards.cards_html(N.rows(v), cards.league_card), unsafe_allow_html=True)   # football names as on SportyBet
 
 # ---------------------------------------------------------------- over / under (separate section)
 from nba_edge.leagues.totals import add_over_under, summary as _ou_summary  # noqa: E402

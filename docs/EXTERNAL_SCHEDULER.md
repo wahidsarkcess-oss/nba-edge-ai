@@ -36,7 +36,7 @@ About 5 minutes of setup.
 
    | Job | Minutes | Hours (UTC) | Why |
    |---|---|---|---|
-   | Game window | 7, 37 | 23, 0–3 | pregame re-checks, closing odds, line moves, results |
+   | Game window | 7, 37 | 23, 0–3 | pregame re-checks, closing odds, line moves, results, the Risky Picks message |
    | Daily run | 7 | 15 | daily run (first run after 10:00 ET) |
 
    Don't run it every 15 minutes: in December 2026 a 15-minute clock (20 runs a night) plus the old 37-slot

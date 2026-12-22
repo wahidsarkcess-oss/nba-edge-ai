@@ -7,6 +7,7 @@ import importlib
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge import terminal as T
 from nba_edge.active_models import short_version
 from nba_edge.ui import glass
@@ -50,8 +51,8 @@ st.caption(f"Games on {day:%A %B %d} (US Eastern day, as every page in the app u
            f"places a bet.")
 V.legend()
 
-fx = V.fixtures(db, day)
-preds = V.predictions(db, day, day)
+fx = N.rows(V.fixtures(db, day))                       # football names as on SportyBet
+preds = N.rows(V.predictions(db, day, day))
 fresh = V.freshness(db)
 health = V.model_health(db)
 

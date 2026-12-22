@@ -437,7 +437,8 @@ def morning_message(db_path=None, now=None, best: int = 3) -> tuple[str, str] | 
     cands = _nba_today(db_path, now, today)
     if not soccer.empty:
         try:
-            for r in goals.top_picks(soccer, [today], now=now).to_dict(orient="records"):
+            from nba_edge import sportybet_names
+            for r in sportybet_names.rows(goals.top_picks(soccer, [today], now=now)).to_dict(orient="records"):
                 cands.append({"sport": "⚽", "pick": goals.PLAIN[r["best"]], "prob": float(r["best_prob"]),
                               "game": f"{r['home_name']} v {r['away_name']}",
                               "tip": r["t"].tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET", "edge": None})

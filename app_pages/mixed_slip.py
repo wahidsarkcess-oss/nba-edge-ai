@@ -18,6 +18,7 @@ import streamlit as st
 from nba_edge import access
 from nba_edge import mixed_slip as M
 from nba_edge import mixed_slip_store as S
+from nba_edge import sportybet_names as N
 from nba_edge.ui import terminal_view as V
 
 access.require("internal_pages")
@@ -345,12 +346,13 @@ def _saved_card(r: dict, can_remove: bool) -> None:
                 if r.get("profit") is not None:
                     st.metric("Profit/loss", _fmt(r.get("profit"), "{:+.2f}"))
         _return_entry(r, can_remove)
+        named = [N.row(x) for x in r["legs"]]           # football names as on SportyBet; the saved slip keeps its own
         st.dataframe(pd.DataFrame({
             "Kick-off (Ghana)": [M.kickoff_gh(x.get("t")) for x in r["legs"]],
             "Sport": [M.SPORTS.get(x.get("sport"), x.get("sport")) for x in r["legs"]],
-            "Event": [x.get("match") for x in r["legs"]],
+            "Event": [x.get("match") for x in named],
             "Market": [x.get("slip_market") for x in r["legs"]],
-            "Selection": [x.get("slip_outcome") for x in r["legs"]],
+            "Selection": [x.get("slip_outcome") for x in named],
             "Model probability": [x.get("model_prob") for x in r["legs"]],
             "Reference price (app)": [x.get("reference_price") for x in r["legs"]],
             "SportyBet odds (you entered)": [x.get("sportybet_odds") for x in r["legs"]],
@@ -419,10 +421,11 @@ def _builder(load_error: str | None) -> None:
         return
     readable = [k for k in LEGS if isinstance(k, str) and k.strip()]
     slip, missing = M.build(readable, _pool(DAYS))
-    _remember(slip)
+    shown = N.rows(slip)            # football names as on SportyBet, for showing only: a saved slip keeps its own
+    _remember(shown)
     missing = [k for k in LEGS if k not in readable] + missing
     gone = _missing_rows(missing)
-    _check_picks(slip)
+    _check_picks(shown)
     _restore_entries(slip)
     entered, not_found = _save_entries(slip)
     v = _block_changed_picks(M.validate(slip, entered, not_found=not_found))
@@ -469,13 +472,14 @@ def _builder(load_error: str | None) -> None:
 
     for i, r in enumerate(gone):
         _missing_card(i, r)
-    for r in v.to_dict(orient="records"):
+    seen = N.rows(v)
+    for r in seen.to_dict(orient="records"):
         _leg_card(r)
 
     st.subheader("Slip summary")
     table = pd.DataFrame({
-        "Sport": v["sportybet_sport"].fillna(v["sport"]), "Event": v["match"], "Market": v["slip_market"],
-        "Selection": v["slip_outcome"], "Kick-off (Ghana)": [M.kickoff_gh(t) for t in v["t"]],
+        "Sport": v["sportybet_sport"].fillna(v["sport"]), "Event": seen["match"], "Market": v["slip_market"],
+        "Selection": seen["slip_outcome"], "Kick-off (Ghana)": [M.kickoff_gh(t) for t in v["t"]],
         "Reference price (app)": v["reference_price"], "SportyBet odds (you entered)": v["sportybet_odds"],
         "Status": [STATUS_STYLE.get(x, ("", "Blocked"))[1] for x in v["status"]]})
     if gone:
@@ -495,8 +499,8 @@ def _builder(load_error: str | None) -> None:
                    "Legs that have passed so far. The slip is not ready, so this is not the whole slip:")
         st.code(checklist, language=None, wrap_lines=True)
         st.caption(f"SportyBet's wording was read on its public pages on {M.SPORTYBET_WORDING_CHECKED} and can "
-                   "change. Team and league names on SportyBet can be shorter (for example Man City). Times are "
-                   "Ghana time, the same as SportyBet Ghana shows.")
+                   "change. Football teams and leagues are named as SportyBet writes them, where the app knows it. "
+                   "Times are Ghana time, the same as SportyBet Ghana shows.")
     st.caption(f"{s['limitation']} Market names above are plain descriptions; SportyBet's own wording can differ. "
                "Reference prices come from the app's odds source, not SportyBet. Nothing on this page places a bet "
                "or moves money.")

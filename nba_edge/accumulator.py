@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
+from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES
 
@@ -278,8 +279,8 @@ def _linked_group(mk, grp: pd.DataFrame, grid_fn, db_path, linked: list) -> floa
         raise ValueError("the same selection is in the slip twice")
     grid = (grid_fn or L.GridSource(db_path))(mk)
     if grid is None:
-        raise ValueError("the score model has no rating for this match yet, so its legs cannot be linked: "
-                         f"{grp['match'].iloc[0] if 'match' in grp else mk}")
+        match = N.row({"match_key": mk, "match": grp["match"].iloc[0]})["match"] if "match" in grp else mk
+        raise ValueError(f"the score model has no rating for this match yet, so its legs cannot be linked: {match}")
     p = L.linked_prob(grp["prob"], list(sides), grid)
     apart = float(np.prod(grp["prob"]))
     linked.append({"match_key": mk, "match": grp["match"].iloc[0] if "match" in grp else mk, "legs": len(grp),
@@ -441,7 +442,7 @@ def settled_messages(db_path: Path | None = None) -> list[tuple[str, str, str]]:
         if k in sent:
             continue
         price = f" @ {s['price']:.2f}" if s.get("price") else ""
-        lines = [f"{icon.get(x['status'], '·')} {x['match']} - {x['market']}" for x in s["legs"]]
+        lines = [f"{icon.get(x['status'], '·')} {x['match']} - {x['market']}" for x in map(N.row, s["legs"])]
         out.append((f"🧾 Accumulator '{s['name']}' {s['status'].upper()} ({s['legs_won']}/{len(s['legs'])} legs){price}",
                     "\n".join(lines) + "\n\n_Informational only._", k))
     return out

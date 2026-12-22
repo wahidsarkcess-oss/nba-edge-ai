@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES
 
@@ -472,8 +473,9 @@ def goals_message(df: pd.DataFrame | None = None, now=None, top: int = TOP_N, db
         g = xg.get((r["league"], r["game_id"]))
         score = f" · expected score {_whole(g[0])}–{_whole(g[1])}" if g else ""
         # ntfy Markdown joins single newlines: two trailing spaces force a line break inside each block
-        blocks.append(f"**{i}. {r['home_name']} v {r['away_name']}**  \n"
-                      f"{tip} · {LEAGUES[r['league']]['label']}  \n"
+        s = N.row(r)                                    # team and league names as on SportyBet
+        blocks.append(f"**{i}. {s['home_name']} v {s['away_name']}**  \n"
+                      f"{tip} · {N.competition(r['league'])}  \n"
                       f"👉 **{PLAIN[r['best']]}** · {r['best_prob']:.0%} likely  \n"
                       f"{RISK_ICON.get(r['risk'], '')} {r['risk']} risk ({int(r['passes'])}/6 checks passed){score}")
     n_pick = "The match most likely to hit its" if len(picks) == 1 else \

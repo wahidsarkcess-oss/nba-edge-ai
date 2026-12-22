@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import risky_picks as R
-from nba_edge.leagues import LEAGUES
+from nba_edge import sportybet_names as N
 from nba_edge.mixed_slip import GH, kickoff_gh, sportybet_wording
 from nba_edge.ui import fresh
 from nba_edge.ui.data import db_key
@@ -48,7 +48,7 @@ def _stat(label: str, value: str, note: str = "") -> str:
 
 
 def _card(r: dict) -> str:
-    state, comp = R.state(r, now), LEAGUES[r["league"]]["label"]
+    state, shown, comp = R.state(r, now), N.row(r), N.competition(r["league"])     # team names as on SportyBet
     text, color = CHIP.get(state, ("", ""))
     chip = f'<span class="edge-chip {color}">{text}</span>' if text else ""
     number = f"{r['rank']}. " if r["rank"] else ""
@@ -57,31 +57,19 @@ def _card(r: dict) -> str:
     stats = (_stat("Odds", f"{r['odds']:.2f}", "stored" + (f", latest {r['latest']:.2f}" if moved else ""))
              + _stat("Chance", f"{r['chance']:.0%}", f"needs odds above {1 / r['chance']:.2f}")
              + _stat("App's model", f"{r['app']:.0%}", f"record {r['prediction_id']}"))
-    _, market, button = sportybet_wording("Soccer", r["side"], r["match"], comp)
+    _, market, button = sportybet_wording("Soccer", r["side"], shown["match"], comp)
+    find = N.find(r["league"], r["match"], market, button)
     return (f'<div class="edge-card"><div class="edge-card-head"><div>'
-            f'<div class="edge-teams">{number}{html.escape(r["pick"])}</div>'
-            f'<div class="edge-meta">{html.escape(r["match"])}{score}</div>'
+            f'<div class="edge-teams">{number}{html.escape(shown["pick"])}</div>'
+            f'<div class="edge-meta">{html.escape(shown["match"])}{score}</div>'
             f'<div class="edge-meta">{html.escape(comp)} · {html.escape(kickoff_gh(r["t"]))} (Ghana time)</div></div>'
             f'{chip}</div><div class="edge-stats">{stats}</div>'
-            f'<div class="edge-meta">On SportyBet: {html.escape(market)}, then {html.escape(button)}</div></div>')
-
-
-def _why_fewer(n: int, c: dict) -> str:
-    """Why the list is shorter than ten, from the day's own numbers."""
-    name, few = f"{day:%A %d %B}", f"Only {n} of {R.TOP} picks" if n else "No pick"
-    if not c["matches"]:
-        return f"No football match is stored for {name} in the competitions the app follows."
-    if not c["predicted"]:
-        return (f"Matches stored for {name}: {c['matches']}, but none has a usable prediction"
-                + (" yet." if day > today else "."))
-    text = (f"{few} for {name}. Matches that day: {c['matches']}; with a stored prediction and bookmaker prices: "
-            f"{c['priced']}; with a result at {lowest:.2f} or higher: {n}.")
-    return text + (" Nothing else is added to fill the list." if n else " Try lower odds.")
+            f'<div class="edge-meta">{html.escape(find)}</div></div>')
 
 
 played, count = int((chosen["rank"] > 0).sum()), R.counts(df, day)
 if played < R.TOP:
-    st.info(_why_fewer(played, count), icon=":material/info:")
+    st.info(R.why_fewer(played, count, day, today, lowest), icon=":material/info:")
 if day > today and count["predicted"] < count["matches"]:
     st.caption(f"This list can still change: {count['matches'] - count['predicted']} of the {count['matches']} matches "
                "have no prediction yet. Predictions are made about 36 hours before kick-off.")

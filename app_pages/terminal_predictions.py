@@ -7,6 +7,7 @@ import importlib
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge import terminal as T
 from nba_edge.ui import glass
 from nba_edge.ui import terminal_view as V
@@ -26,7 +27,7 @@ with st.container(horizontal=True, vertical_alignment="bottom"):
 offset = {"Yesterday": (-1, -1), "Tomorrow": (1, 1), "Next 3 days": (0, 2)}.get(span or "Today", (0, 0))
 start, end = today + pd.Timedelta(days=offset[0]), today + pd.Timedelta(days=offset[1])
 
-allp = V.predictions(db, start, end)
+allp = N.rows(V.predictions(db, start, end))          # football names as on SportyBet
 with st.container(horizontal=True, vertical_alignment="bottom"):
     conf = st.multiselect("Confidence", ["strong", "moderate", "lean", "toss-up"], key="term_pr_conf",
                           placeholder="Any confidence")
