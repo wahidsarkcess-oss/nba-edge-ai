@@ -1,9 +1,11 @@
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.active_models import active_totals, champion_banner
 from nba_edge.tracker import load_predictions, settle
 from nba_edge.ui import data as D
+from nba_edge.ui import ghana
 
 st.caption("Every prediction ever made, in order. Rows are immutable - a repeated prediction adds a new row and "
            "never overwrites an earlier one. Outcome columns are filled once the final score is available "
@@ -63,9 +65,9 @@ if len(missed):
                    "alert goes out when this happens, and when a game is due within 6 hours with no prediction yet.")
         lines = []
         for r in missed.itertuples():
-            score = (f", final {r.away_score:.0f}-{r.home_score:.0f}"
+            score = (f", final {r.home_score:.0f}-{r.away_score:.0f}"
                      if pd.notna(r.home_score) and pd.notna(r.away_score) else "")
-            lines.append(f"- {r.game_date}: {r.away_team} @ {r.home_team}{score}")
+            lines.append(f"- {r.game_date}: {N.nba(r.home_team)} vs {N.nba(r.away_team)}{score}")
         st.markdown("\n".join(lines))
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -121,16 +123,20 @@ if layout != "Table":
                        "text/csv", icon=":material/download:", key="dl_tracker_cards")
     st.stop()
 
-cols = ["prediction_id", "created_at", "game_id", "game_date", "away_team", "home_team", "home_win_prob",
-        "away_win_prob", "pred_away_pts", "pred_home_pts", "pred_total", "total_lo", "total_hi", "active_total",
+cols = ["prediction_id", "created_at", "game_id", "game_date", "home_team", "away_team", "home_win_prob",
+        "away_win_prob", "pred_home_pts", "pred_away_pts", "pred_total", "total_lo", "total_hi", "active_total",
         "active_total_lo", "active_total_hi", "active_total_model", "active_total_note", "pred_margin",
-        "uncertainty", "lineup_complete", "model_version", "model_kind", "source", "actual_away_pts",
-        "actual_home_pts", "actual_winner", "correct", "settled_at", "settlement_source"]
-st.dataframe(view[cols].sort_values("prediction_id", ascending=False), hide_index=True, width="stretch", height=480,
+        "uncertainty", "lineup_complete", "model_version", "model_kind", "source", "actual_home_pts",
+        "actual_away_pts", "actual_winner", "correct", "settled_at", "settlement_source"]
+shown = view[cols].sort_values("prediction_id", ascending=False)
+shown = shown.assign(**{c: shown[c].map(N.nba) for c in ("home_team", "away_team", "actual_winner")},
+                     **{c: ghana.times(shown[c]) for c in ("created_at", "settled_at")})
+st.dataframe(shown, hide_index=True, width="stretch", height=480,
              alt="Prediction history",
-             column_config={"created_at": st.column_config.TextColumn("Created (UTC)"),
-                            "settled_at": st.column_config.TextColumn("Settled (UTC)"),
-                            "game_date": st.column_config.TextColumn("Game date (US ET)"),
+             column_config={"created_at": st.column_config.TextColumn("Created (Ghana)"),
+                            "settled_at": st.column_config.TextColumn("Settled (Ghana)"),
+                            "game_date": st.column_config.TextColumn("US date"),
+                            "home_team": "Home team", "away_team": "Away team",
                             "home_win_prob": st.column_config.NumberColumn("P(home)", format="%.3f"),
                             "away_win_prob": st.column_config.NumberColumn("P(away)", format="%.3f"),
                             **{c: st.column_config.NumberColumn(format="%.0f") for c in

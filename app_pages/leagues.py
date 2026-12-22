@@ -6,14 +6,16 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.leagues import LEAGUES
 from nba_edge.leagues.daily import MODEL_VERSION, load_predictions
+from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import cards
 
 ET = ZoneInfo("America/New_York")
 
 LEAGUE = st.selectbox("League", list(LEAGUES), key="lg_league", width=320,
-                      format_func=lambda k: LEAGUES[k]["label"] + (" (soccer)" if LEAGUES[k].get("three_way") else ""))
+                      format_func=lambda k: N.competition(k) + (" (soccer)" if LEAGUES[k].get("three_way") else ""))
 st.caption("Predictions from a team-rating model (offense / defense ratings with home advantage, fitted on every "
            "earlier game) using ESPN's scoreboard. **Tracking mode:** each pick is saved with the DraftKings price at "
            "prediction time; no edge over the market is claimed until the live record shows one.")
@@ -26,7 +28,7 @@ def _load(league: str) -> pd.DataFrame:
 
 p = _load(LEAGUE)
 if p.empty:
-    st.info(f"No {LEAGUES[LEAGUE]['label']} predictions yet. The pipeline backfills two seasons on its first run, "
+    st.info(f"No {N.competition(LEAGUE)} predictions yet. The pipeline backfills two seasons on its first run, "
             "then predicts every game in the next 36 hours.", icon=":material/info:")
     st.stop()
 
@@ -65,13 +67,17 @@ today = datetime.now(UTC).astimezone(ET).date()
 days = sorted(p["game_date"].unique(), reverse=True)
 default = str(today) if str(today) in days else days[0]
 with st.container(horizontal=True, vertical_alignment="bottom"):
-    day = st.selectbox("Date (ET)", days, index=days.index(default), key=f"lg_day_{LEAGUE}", width=180)
+    day = st.selectbox("US date", days, index=days.index(default), key=f"lg_day_{LEAGUE}", width=180)
     only_odds = st.toggle("Only games with odds", key="lg_odds")
 v = p[p["game_date"] == day]
 if only_odds:
     v = v[v["ml_home"].notna()]
 v = v.sort_values(["tipoff_utc", "prediction_id"])
-st.caption(f"{len(v)} game(s) · model {MODEL_VERSION[LEAGUE]}")
+st.caption(f"{len(v)} game(s) · model {MODEL_VERSION[LEAGUE]} · start times are Ghana time. The dates are US "
+           "dates, so a game in the first hours after midnight in Ghana is listed under the day before.")
+v = N.rows(v)          # football names as on SportyBet
+home, away = (v[f"{s}_name"].fillna(v[f"{s}_abbr"]) for s in ("home", "away"))
+games = dict(zip(v["game_id"], home + " vs " + away))
 st.markdown(cards.cards_html(v, cards.league_card), unsafe_allow_html=True)
 
 # ---------------------------------------------------------------- over / under (separate section)
@@ -94,9 +100,9 @@ if ou.empty:
     st.info("No over/under lines for the games on this date.", icon=":material/info:")
 else:
     dec = LEAGUES[LEAGUE].get("decimals", 0)
-    tip = pd.to_datetime(ou["tipoff_utc"], utc=True).dt.tz_convert(ET).dt.strftime("%I:%M %p").str.lstrip("0")
     table = pd.DataFrame({
-        "Game": ou["away_abbr"] + " @ " + ou["home_abbr"], "Tipoff (ET)": tip, "Line": ou["total_line"],
+        "Game": ou["game_id"].map(games), "Start (Ghana)": ou["tipoff_utc"].map(kickoff_gh),
+        "Line": ou["total_line"],
         "Model total": ou["pred_total"].round(dec), "Lean": ou["ou_side"].str.title(), "Prob.": ou["ou_prob"],
         "Model - line": ou["ou_edge"], "Final total": ou["ou_actual"], "Result": ou["ou_result"].str.title(),
         "Correct": ou["ou_correct"].map({1.0: "✅", 0.0: "❌"}),
@@ -104,7 +110,7 @@ else:
     st.dataframe(table, hide_index=True, width="stretch", column_config={
         "Line": st.column_config.NumberColumn(format="%g"),
         "Model total": st.column_config.NumberColumn(format=f"%.{dec}f"),
-        "Prob.": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1),
+        "Prob.": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
         "Model - line": st.column_config.NumberColumn(format="%+.1f"),
         "Final total": st.column_config.NumberColumn(format="%.0f")})
 
@@ -128,23 +134,19 @@ if LEAGUES[LEAGUE].get("three_way"):
     if sm.empty:
         st.info("Not enough earlier games to fit the score model for this date.", icon=":material/info:")
     else:
-        names = v.set_index("game_id")[["home_abbr", "away_abbr"]] if {"home_abbr", "away_abbr"} <= set(v.columns) \
-            else None
         sm = sm[sm["game_id"].isin(v["game_id"])] if len(v) else sm
         rows = []
         for r in sm.to_dict("records"):
             ah = min(r["asian_handicap"], key=lambda a: abs(a["win"] - a["lose"]))
-            gid = r["game_id"]
-            game = f"{names.loc[gid, 'away_abbr']} @ {names.loc[gid, 'home_abbr']}" \
-                if names is not None and gid in names.index else gid
-            rows.append({"Game": game, "Expected goals": f"{r['exp_home_goals']:.1f} - {r['exp_away_goals']:.1f}",
+            rows.append({"Game": games.get(r["game_id"], r["game_id"]),
+                         "Expected goals": f"{r['exp_home_goals']:.1f} - {r['exp_away_goals']:.1f}",
                          "Likely scores": ", ".join(f"{c['score']} ({c['prob']:.0%})" for c in r["correct_score"][:3]),
                          "Both score": r["btts_yes"], "Over 2.5": r["over_2.5"], "Home 2+ goals": r["home_over_1.5"],
                          "Away 2+ goals": r["away_over_1.5"],
                          "Fair Asian line (home)": f"{ah['line']:+g} @ {ah['fair_odds']:.2f}" if ah["fair_odds"] else "-",
                          "Thin data": not (r["home_known"] and r["away_known"])})
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
-            "Both score": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1),
-            "Over 2.5": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1),
-            "Home 2+ goals": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1),
-            "Away 2+ goals": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1)})
+            "Both score": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
+            "Over 2.5": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
+            "Home 2+ goals": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
+            "Away 2+ goals": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1)})

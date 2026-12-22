@@ -217,19 +217,21 @@ def test_page_shows_todays_ten_and_yesterdays_results_and_writes_nothing(db_path
     _many(db_path, 13, t=noon, home="Alpha <b>", away="Beta")
     at0 = noon - timedelta(days=1)
     _match(db_path, "y1", app=(.45, .25), odds=(2.6, 3.6, 2.6), t=at0, status="final", score=(1, 0), home="Gamma")
-    _match(db_path, "t1", t=noon + timedelta(days=1), home="Delta")
+    _match(db_path, "t1", t=noon + timedelta(days=1), league="laliga", home="Athletic Club", away="Barcelona")
     _match(db_path, "t2", t=noon + timedelta(days=1), predicted=False)
     at = _open(db_path)
     before, text = _dump(db_path), _text(at)
     assert at.title[0].value == "Risky Picks" and text.count('class="edge-card"') == 10 and "record 1<" in text
     assert "Alpha &lt;b&gt; to win" in text and "<b> to win" not in text                   # names are escaped
-    assert "On SportyBet: 1X2, then" in text and "Most of these lose" in text and "one ticket" in text
+    assert "On SportyBet: search &quot;Alpha&quot;, then 1X2, then Home (Alpha &lt;b&gt;)." in text
+    assert "Most of these lose" in text and "one ticket" in text
     assert "of 10 picks" not in text and at.metric[0].value == "1 of 1"                    # the record: yesterday
     at.segmented_control(key="rp_day").set_value("Yesterday").run()
     assert "1 of 1 finished picks landed" in _text(at) and "+1.60 units" in _text(at) and "final score 1-0" in _text(at)
     at.segmented_control(key="rp_day").set_value("Tomorrow").run()
     text = _text(at)
     assert "Only 1 of 10 picks" in text and "Nothing else is added" in text
+    assert "Athletic Bilbao vs Barcelona" in text and "Spain - LaLiga" in text and "Athletic Club" not in text
     assert "1 of the 2 matches have no prediction yet" in text
     at.segmented_control(key="rp_level").set_value("Long shots").run()
     assert "No pick for" in _text(at) and 'class="edge-card"' not in _text(at)
@@ -247,3 +249,130 @@ def test_home_links_to_the_page(db_path):
     links = [x.proto.page_link if hasattr(x.proto, "page_link") else x.proto
              for x in _open(db_path, "terminal_overview").get("page_link")]
     assert any("risky_picks" in str(x) for x in links)
+
+
+# ---------------------------------------------------------------- the phone message
+
+def _phone(db, hour, minute=1):
+    return R.phone_message(datetime(2026, 12, 19, hour, minute, tzinfo=UTC), db)
+
+
+def test_the_list_comes_from_six_in_the_morning_on(db_path):
+    _match(db_path, "night", t=datetime(2026, 12, 19, 5, 0, tzinfo=UTC), home="Night")
+    _match(db_path, "day")
+    assert _phone(db_path, 0) is None and _phone(db_path, 5, 59) is None
+    title, body, _ = _phone(db_path, 6, 0)
+    assert title == "1 risky football pick · Sat 19 Dec" and "Alpha vs Beta" in body
+    assert "Already started and left out: 1." in body and "Night" not in body                  # begun by six
+
+
+def test_the_phone_gets_todays_list_with_sportybets_names(db_path):
+    _match(db_path, "a", league="laliga", home="Athletic Club", away="Barcelona")
+    _match(db_path, "b", app=(.30, .28), odds=(3.0, 3.4, 2.2), league="chile", home="Unión La Calera", away="Beta",
+           t=NOON + timedelta(hours=8, minutes=30))
+    for gid, score in (("y1", (1, 0)), ("y2", (0, 1)), ("y3", None)):                       # the last is not in yet
+        _match(db_path, gid, app=(.45, .25), odds=(2.6, 3.6, 2.6), t=NOON - timedelta(days=1),
+               status="final" if score else "scheduled", score=score or (None, None))
+    _match(db_path, "t1", t=NOON + timedelta(days=1), home="Tomorrow")
+    title, body, key = _phone(db_path, 6)
+    page = _picks(db_path)
+    assert (title, key) == ("2 risky football picks · Sat 19 Dec", "risky:2026-12-19")
+    assert list(page["game_id"]) == ["a", "b"] and list(page["side"]) == ["home", "home"]
+    assert ("#1 Athletic Bilbao vs Barcelona  \n👉 Athletic Bilbao to win @ 2.60 (37% chance)  \n"
+            "12:00 · Spain - LaLiga  \n"
+            "On SportyBet: search \"Barcelona\", then 1X2, then Home (Athletic Bilbao).") in body
+    assert "#2 Union La Calera vs Beta  \n👉 Union La Calera to win @ 3.00" in body and "20:30 · Chile" in body
+    assert body.count("SportyBet may write Union La Calera and Beta differently.") == 1
+    assert "Most of these lose: about 1 in 3 should land." in body and "Only 2 of 10 picks for Saturday" in body
+    assert "Yesterday: 1 of the 2 finished picks landed. One unit on each: +0.60 units." in body
+    assert "Tomorrow" not in body and "Already started" not in body and "not SportyBet's" in body
+    assert "**" not in body and "_" not in body                              # readable where Markdown is not shown
+
+
+def test_a_late_message_leaves_out_what_has_started_or_was_called_off(db_path):
+    _many(db_path, 4, t=NOON)
+    _match(db_path, "late", app=(.30, .28), odds=(3.2, 3.4, 2.2), t=NOON + timedelta(hours=6), home="Late")
+    _match(db_path, "off", app=(.45, .28), odds=(2.55, 3.4, 2.75), t=NOON + timedelta(hours=6), status="postponed",
+           home="Off")
+    assert _picks(db_path).set_index("game_id")["rank"]["late"] == 5
+    title, body, _ = _phone(db_path, 13)
+    assert title == "1 risky football pick · Sat 19 Dec" and "#5 Late vs Beta" in body       # its number on the page
+    assert "Already started and left out: 4." in body and "Alpha" not in body and "Off vs" not in body
+    assert _phone(db_path, 18, 30) is None                                          # nothing left to play: no message
+
+
+def test_a_day_without_picks_is_explained_from_noon_on(db_path):
+    init_db(db_path)
+    assert _phone(db_path, 6) is None and _phone(db_path, 12) is None               # no football stored at all
+    _match(db_path, "y1", t=NOON - timedelta(days=1), status="final", score=(1, 0))
+    assert _phone(db_path, 11, 59) is None                                          # a later run may still bring some
+    title, body, key = _phone(db_path, 12)
+    assert title == "No risky football picks today · Sat 19 Dec" and key == "risky:2026-12-19"
+    assert body.startswith("No football match is stored for Saturday 19 December")
+    _match(db_path, "a", predicted=False, t=NOON + timedelta(hours=5))
+    assert "Matches stored for Saturday 19 December: 1, but none has a usable prediction." in _phone(db_path, 12)[1]
+
+
+def test_the_message_is_sent_once_a_day_and_fits_a_notification(db_path):
+    from nba_edge import sportybet_names as N
+    from nba_edge.leagues import health
+    names = sorted((pair for pair in N._teams("ucl").values()), key=lambda p: -len(p[1]))
+    for i in range(10):                                    # the ten longest pairings: 4,096 bytes is the usual limit
+        _match(db_path, f"m{i}", app=(.40 - i * .01, .28), odds=(12.5 + i, 13.4, 1.1), league="ucl",
+               home=names[2 * i][0], away=names[2 * i + 1][0], t=NOON + timedelta(minutes=i))
+    _title, body, key = _phone(db_path, 6)
+    assert body.count("👉") == 10 and len(body.encode()) < 4000
+    health.mark_sent([key], db_path)
+    assert _phone(db_path, 6, 16) is None and _phone(db_path, 11) is None
+    assert R.phone_message(NOON + timedelta(hours=18, minutes=1), db_path) is None  # Sunday: no match, before noon
+
+
+@pytest.fixture
+def pipeline(db_path, monkeypatch):
+    """The pipeline's notification step with a phone, football on and nothing really sent."""
+    from nba_edge.cloud import notify, storage
+    init_db(db_path)
+    monkeypatch.setenv("NBA_EDGE_NTFY_TOPIC", "t")
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "epl")
+    out = {"sent": [], "pushed": 0, "ok": True}
+    monkeypatch.setattr(notify, "send", lambda title, msg, **k: out["sent"].append((title, k)) or out["ok"])
+    monkeypatch.setattr(storage, "push", lambda *a, **k: out.__setitem__("pushed", out["pushed"] + 1))
+    monkeypatch.setattr(notify, "quiet_now", lambda now=None: True)                 # US night, Ghana morning
+    monkeypatch.setattr(R, "phone_message", lambda: None if _logged(db_path) else ("ten picks", "b", "risky:x"))
+    return out
+
+
+def _logged(db):
+    with get_connection(db) as conn:
+        return [r[0] for r in conn.execute("SELECT key FROM notification_log")]
+
+
+def test_the_pipeline_sends_it_once_whatever_the_us_quiet_hours(db_path, pipeline):
+    from nba_edge.cloud import job
+    for _ in range(3):
+        job._notify("cycle", ("monitor",), {}, True, "2026-12-19T00:01:00Z")
+    assert pipeline["sent"] == [("ten picks", {"tags": "soccer", "page": "risky_picks"})]
+    assert _logged(db_path) == ["risky:x"] and pipeline["pushed"] == 1
+
+
+def test_a_message_that_was_not_delivered_is_tried_again(db_path, pipeline):
+    from nba_edge.cloud import job
+    pipeline["ok"] = False
+    job._notify("cycle", ("monitor",), {}, True, "2026-12-19T00:01:00Z")
+    assert len(pipeline["sent"]) == 1 and _logged(db_path) == [] and pipeline["pushed"] == 0
+    pipeline["ok"] = True
+    job._notify("cycle", ("monitor",), {}, True, "2026-12-19T00:16:00Z")
+    assert len(pipeline["sent"]) == 2 and _logged(db_path) == ["risky:x"]
+
+
+def test_no_message_without_football_and_an_error_stops_nothing_else(db_path, pipeline, monkeypatch, capsys):
+    from nba_edge.cloud import job, notify
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "nhl")
+    job._notify("cycle", ("monitor",), {}, True, "2026-12-19T00:01:00Z")
+    assert pipeline["sent"] == []
+    monkeypatch.setenv("NBA_EDGE_LEAGUES", "epl")
+    monkeypatch.setattr(R, "phone_message", lambda: 1 / 0)
+    monkeypatch.setattr(notify, "briefing_enabled", lambda: True)
+    monkeypatch.setattr(notify, "morning_message", lambda: ("briefing", "b"))
+    job._notify("report", ("report",), {}, True, "2026-12-19T13:07:00Z")
+    assert pipeline["sent"][0][0] == "briefing" and "risky picks: ZeroDivisionError" in capsys.readouterr().out

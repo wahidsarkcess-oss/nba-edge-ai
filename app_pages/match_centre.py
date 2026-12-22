@@ -8,8 +8,10 @@ import streamlit as st
 
 from nba_edge import access
 from nba_edge import match_centre as M
+from nba_edge import sportybet_names as N
 from nba_edge.active_models import short_version
-from nba_edge.teams import full_name
+from nba_edge.mixed_slip import kickoff_gh
+from nba_edge.ui import ghana
 from nba_edge.ui.data import db_key
 
 access.require("match_centre")
@@ -33,10 +35,8 @@ def _pts(x, signed=False):
     return "–" if x is None or pd.isna(x) else (f"{x:+.1f}" if signed else f"{x:.1f}")
 
 
-def _et(ts) -> str:
-    if ts is None or pd.isna(ts):
-        return "–"
-    return pd.Timestamp(ts).tz_convert(M.ET).strftime("%a %b %d · %I:%M %p ET").replace(" 0", " ")
+def _when(ts) -> str:
+    return "–" if ts is None or pd.isna(ts) else f"{kickoff_gh(ts)} (Ghana time)"
 
 
 st.caption("Stored model predictions for each game with the latest verified bookmaker prices. Probabilities are "
@@ -49,34 +49,34 @@ if not dates:
 today = datetime.now(M.ET).date()
 upcoming = [d for d in dates if d >= today]
 default = upcoming[0] if upcoming else dates[-1]          # today, else the next slate, else the latest
-day = st.date_input("Game date", default, min_value=dates[0], max_value=max(dates[-1], today), key="mc_day", width=200)
+day = st.date_input("US game date", default, min_value=dates[0], max_value=max(dates[-1], today), key="mc_day", width=200)
 games = _slate(db_key(), day)
 if not games:
     st.info("No predicted games on this date.", icon=":material/event_busy:")
     st.stop()
-st.caption(f"{len(games)} game(s)")
+st.caption(f"{len(games)} game(s) from {ghana.hours(day)}")
 
 
 def card(g: dict) -> None:
+    home, away = N.nba(g["home_team"]), N.nba(g["away_team"])
     with st.container(border=True):
-        head = f"**{full_name(g['away_team'])} @ {full_name(g['home_team'])}**"
         status = (g.get("status") or "").lower()
-        score = (f" · Final {g['away_score']}-{g['home_score']}" if status == "final" and g.get("home_score") is not None
+        score = (f" · Final {g['home_score']}-{g['away_score']}" if status == "final" and g.get("home_score") is not None
                  else "")
-        st.markdown(f"{head}  \n:gray[{_et(g['tipoff_utc'])}{score}]")
+        st.markdown(f"**{home} vs {away}**  \n:gray[{_when(g['tipoff_utc'])}{score}]")
         c1, c2, c3 = st.columns(3)
         with c1:
             st.markdown("**Moneyline**")
-            st.metric(f"{g['winner']} to win", _pct(g["winner_prob"]), border=False)
-            st.caption(f"{g['home_team']} {_pct(g['p_home'])} · {g['away_team']} {_pct(g['p_away'])} · "
+            st.metric(f"{N.nba(g['winner'])} to win", _pct(g["winner_prob"]), border=False)
+            st.caption(f"{home} {_pct(g['p_home'])} · {away} {_pct(g['p_away'])} · "
                        f"model {short_version(g['ml_version'])}" + (f" · {g['confidence']}" if g["confidence"] else ""))
         with c2:
             st.markdown("**Spread**")
-            fav = g["home_team"] if (g["margin"] or 0) >= 0 else g["away_team"]
+            fav = home if (g["margin"] or 0) >= 0 else away
             st.metric(f"{fav} by", _pts(abs(g["margin"])) if g["margin"] is not None else "–", border=False)
-            rng = (f"80% range {g['home_team']} {_pts(g['margin_lo'], True)} to {_pts(g['margin_hi'], True)}"
+            rng = (f"80% range {home} {_pts(g['margin_lo'], True)} to {_pts(g['margin_hi'], True)}"
                    if g["margin_lo"] is not None and pd.notna(g["margin_lo"]) else "")
-            line = (f" · market line {g['home_team']} {_pts(g['market_spread_line'], True)}"
+            line = (f" · market line {home} {_pts(g['market_spread_line'], True)}"
                     if g["market_spread_line"] is not None else "")
             st.caption(f"{rng}{line} · model {short_version(g['ml_version'])}")
         with c3:
@@ -95,8 +95,9 @@ def card(g: dict) -> None:
                 p = pr[market]
                 if len(p):
                     any_price = True
-                    show = p.rename(columns={f"{a}_odds": a.title(), f"{b}_odds": b.title(), "line": "Line",
-                                             "bookmaker": "Bookmaker", "captured_at_utc": "Captured (UTC)"})
+                    show = p.assign(captured_at_utc=ghana.times(p["captured_at_utc"])).rename(columns={
+                        f"{a}_odds": a.title(), f"{b}_odds": b.title(), "line": "Line", "bookmaker": "Bookmaker",
+                        "captured_at_utc": "Captured (Ghana)"})
                     if market == "moneyline":
                         show = show.drop(columns=["Line"])
                     st.markdown(f"{market.title()} prices")
@@ -115,9 +116,9 @@ def card(g: dict) -> None:
                 parts.append(f"Totals model {g['total_label']} vs {short_version(g['ml_version'])}: "
                              f"{d['champion_vs_legacy_total_pts']:+.1f} pts")
             st.markdown("**Model disagreement** · " + (" · ".join(parts) if parts else "not available"))
-            st.caption(f"Prediction recorded {_et(pd.Timestamp(g['predicted_at']))} · latest price "
-                       f"{_et(g['latest_price_at'])}" + (f" · O/U probability {g['over_under']['basis']}"
-                                                         if g["over_under"] else ""))
+            st.caption(f"Prediction recorded {_when(g['predicted_at'])} · latest price "
+                       f"{_when(g['latest_price_at'])}" + (f" · O/U probability {g['over_under']['basis']}"
+                                                           if g["over_under"] else ""))
         lim = g["limitations"]
         if lim:
             st.caption(":material/info: " + " ".join(lim))

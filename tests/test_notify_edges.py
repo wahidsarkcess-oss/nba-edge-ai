@@ -51,7 +51,7 @@ def test_message_annotates_edge_without_filter(edb, monkeypatch):
     _predict(edb, "0022500104", NYK, MIA, CREATED, 0.70)  # no odds
     title, body = notify.predictions_message(SINCE, edb)
     assert title == "NBA picks · Fri Jan 9: 2 games"
-    assert "BOS to win at 1.90 · edge +" in body
+    assert "Celtics to win at 1.90 · edge +" in body
     assert body.count(" to win at ") == 1                                  # only the game with odds has a price
 
 
@@ -65,7 +65,7 @@ def test_filter_keeps_only_value_picks(edb, monkeypatch):
     monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "3")
     title, body = notify.predictions_message(SINCE, edb)
     assert title == "NBA picks · Fri Jan 9: 1 value bet in 1 of 3 games"
-    assert "Miami Heat @ New York Knicks" in body and "Los Angeles Lakers @ Boston Celtics" not in body
+    assert "New York Knicks vs Miami Heat" in body and "Los Angeles Lakers" not in body
     assert "🔥 Value price: Miami Heat to win at 2.15 (D)" in body
     monkeypatch.setenv("NBA_EDGE_ML_MIN_VALUE", "0.2")
     title, body = notify.predictions_message(SINCE, edb)
@@ -88,7 +88,8 @@ def test_weekly_summary(edb):
     assert "**Winners picked:** 1 of 2 (50%)" in body
     assert "**Moneyline, 1 unit per pick:** 1 won, 1 lost · -0.20 units" in body
     assert "**Beat the closing price:** 2 of 2 picks" in body
-    assert "**⭐ Best call:** BOS at 60%" in body and "**💥 Worst miss:** BOS at 70%" in body
+    assert "**⭐ Best call:** Boston Celtics at 60% · Boston Celtics 110-100 Los Angeles Lakers" in body
+    assert "**💥 Worst miss:** Boston Celtics at 70% · Boston Celtics 100-110 Los Angeles Lakers" in body
     assert notify.weekly_message(edb, today=date(2026, 1, 19)) is None   # nothing settled that week
 
 
@@ -124,9 +125,10 @@ def test_message_adds_spread_and_total_picks(edb, monkeypatch):
     monkeypatch.delenv("NBA_EDGE_NTFY_SPREAD_TOTAL", raising=False)
     # default 'track': listed, never flagged, never counted
     _, body = notify.predictions_message(SINCE, edb)
-    assert "Spread: **BOS -5.5** at 1.91 _(tracking only)_" in body
+    assert "Spread: **Celtics -5.5** at 1.91 _(tracking only)_" in body
     games, ou = body.split("\n\n**🎯 Over / Under** _(tracking only)_\n\n")
-    assert "Under 221.5" not in games and ou.startswith("Los Angeles Lakers @ Boston Celtics: **Under 221.5** at 1.91 _(tracking only)_")
+    assert "Under 221.5" not in games
+    assert ou.startswith("Celtics vs Lakers: **Under 221.5** at 1.91 _(tracking only)_")
     assert "🔥 Spread" not in body and "Tracking only = shown to build a record, not rated yet." in body
     monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "8")
     title, _ = notify.predictions_message(SINCE, edb)
@@ -137,14 +139,14 @@ def test_message_adds_spread_and_total_picks(edb, monkeypatch):
     title, body = notify.predictions_message(SINCE, edb)
     # +12 pts is above the 10-pt cap: a big disagreement, not value; +10 is still value
     assert title == "NBA picks · Fri Jan 9: 1 value bet in 1 of 1 game"
-    assert "⚠️ Spread: **BOS -5.5** at 1.91 · 62% likely, edge +12.0%" in body and "🔥 Spread" not in body
-    assert "🔥 Los Angeles Lakers @ Boston Celtics: **Under 221.5** at 1.91 · 60% likely" in body
-    assert "Model vs market: BOS to win" in body and "🔥 Value price:" not in body
+    assert "⚠️ Spread: **Celtics -5.5** at 1.91 · 62% likely, edge +12.0%" in body and "🔥 Spread" not in body
+    assert "🔥 Celtics vs Lakers: **Under 221.5** at 1.91 · 60% likely" in body
+    assert "Model vs market: Celtics to win" in body and "🔥 Value price:" not in body
     assert "⚠️ Big disagreement = our chance and the bookmakers' differ by more than 10 points" in body
     monkeypatch.setenv("NBA_EDGE_NTFY_MAX_EDGE_PP", "0")                   # 0 = no cap: as before
     title, body = notify.predictions_message(SINCE, edb)
     assert title == "NBA picks · Fri Jan 9: 2 value bets in 1 of 1 game"
-    assert "🔥 Spread: **BOS -5.5** at 1.91 · 62% likely, edge +12.0%" in body and "⚠️" not in body
+    assert "🔥 Spread: **Celtics -5.5** at 1.91 · 62% likely, edge +12.0%" in body and "⚠️" not in body
     monkeypatch.delenv("NBA_EDGE_NTFY_MAX_EDGE_PP")
     # 'off': not listed
     monkeypatch.setenv("NBA_EDGE_NTFY_SPREAD_TOTAL", "off")
@@ -171,8 +173,8 @@ def test_big_moneyline_disagreement_is_not_value(edb, monkeypatch):
     _game(edb, "0022500120", BOS, LAL, 0.75, [("A", "1.90", "2.00")])   # model 75% vs market ~51%: +24 pts
     _game(edb, "0022500121", NYK, MIA, 0.60, [("A", "1.90", "2.00")])   # +8.7 pts: once value, now a lean
     title, body = notify.predictions_message(SINCE, edb)
-    assert "⚠️ Big disagreement: BOS to win at 1.90 · edge +" in body
-    assert "Model vs market: NYK to win at 1.90" in body and "🔥 Value price:" not in body  # the model alone is never a bet
+    assert "⚠️ Big disagreement: Celtics to win at 1.90 · edge +" in body
+    assert "Model vs market: Knicks to win at 1.90" in body and "🔥 Value price:" not in body  # the model alone is never a bet
     assert "so far the model has mostly been wrong in these games" in body
     monkeypatch.setenv("NBA_EDGE_NTFY_MIN_EDGE_PP", "3")                 # value-only filter: no price beats fair
     title, body = notify.predictions_message(SINCE, edb)

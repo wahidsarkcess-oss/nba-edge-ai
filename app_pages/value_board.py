@@ -4,9 +4,12 @@ the app can price, with the quality gates that decide whether a price may be cal
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.market_intel import backtest, board, catalog
 from nba_edge.market_intel import movement as mi_movement
 from nba_edge.market_intel.evaluate import REASON_TEXT
+from nba_edge.mixed_slip import kickoff_gh
+from nba_edge.ui import ghana
 
 st.title("Market Value Board")
 st.caption("Research labels only. NBA EDGE AI never places bets; nothing on this page is sent anywhere or used for "
@@ -20,6 +23,11 @@ def _board():
     return b["rows"], b["calibration"], b["nba_games"], b["football_games"], b["generated_at"]
 
 
+def _games(rows: pd.DataFrame) -> list[str]:
+    """Each game with the home team first, as SportyBet lists it (the board writes 'Away @ Home')."""
+    return [N.home_first(m, s.upper()) for m, s in zip(rows["matchup"], rows["sport"])]
+
+
 @st.cache_data(ttl=1800, show_spinner="Running the backtest on stored odds...")
 def _backtest():
     r = backtest.run()
@@ -30,7 +38,7 @@ tab_board, tab_markets, tab_move, tab_back = st.tabs(["Board", "Markets covered"
 
 with tab_board:
     rows, cal, n_nba, n_fb, at = _board()
-    st.caption(f"Upcoming games: {n_nba} NBA, {n_fb} football · checked {at[:16].replace('T', ' ')} UTC")
+    st.caption(f"Upcoming games: {n_nba} NBA, {n_fb} football · checked {kickoff_gh(at)} (Ghana time)")
     if rows is None or rows.empty:
         st.info("No upcoming games with saved predictions yet.", icon=":material/info:")
     else:
@@ -48,7 +56,9 @@ with tab_board:
             view = view[view["sport"] == "football"]
         if priced:
             view = view[view["odds"].notna()]
-        view = view.assign(market=view.apply(lambda r: catalog.label(r["sport"], r["market"]), axis=1),
+        view = view.assign(matchup=_games(view), tipoff_utc=ghana.times(view["tipoff_utc"]),
+                           odds_time_utc=ghana.times(view["odds_time_utc"]),
+                           market=view.apply(lambda r: catalog.label(r["sport"], r["market"]), axis=1),
                            model_prob=view["model_prob"] * 100, market_prob=view["market_prob"] * 100,
                            ev=view["ev"] * 100, ev_cautious=view["ev_cautious"] * 100)
         cols = ["status", "matchup", "tipoff_utc", "market", "selection", "line", "bookmaker", "odds", "model_prob",
@@ -57,7 +67,7 @@ with tab_board:
         st.dataframe(view[[c for c in cols if c in view.columns]], hide_index=True, width="stretch",
                      alt="Upcoming selections with model and market probabilities",
                      column_config={
-                         "status": "Label", "tipoff_utc": "Start (UTC)", "odds": st.column_config.NumberColumn(
+                         "status": "Label", "tipoff_utc": "Start (Ghana)", "odds": st.column_config.NumberColumn(
                              "Best price", format="%.3f"),
                          "model_prob": st.column_config.NumberColumn("Model %", format="%.1f"),
                          "market_prob": st.column_config.NumberColumn("Market fair %", format="%.1f"),
@@ -65,7 +75,7 @@ with tab_board:
                          "ev": st.column_config.NumberColumn("EV %", format="%+.1f"),
                          "ev_cautious": st.column_config.NumberColumn("EV % (cautious)", format="%+.1f"),
                          "model_fair_odds": st.column_config.NumberColumn("Model fair odds", format="%.2f"),
-                         "market_prob_source": "Market price from", "odds_time_utc": "Price time (UTC)",
+                         "market_prob_source": "Market price from", "odds_time_utc": "Price time (Ghana)",
                          "odds_age_minutes": st.column_config.NumberColumn("Price age (min)", format="%.0f"),
                          "calibration_status": "Calibration", "beats_market_price": "Price rule",
                          "reason_text": "Reliability warning"})
@@ -92,14 +102,16 @@ with tab_move:
                 icon=":material/show_chart:")
     else:
         gid = st.selectbox("Game", games["game_id"].tolist(),
-                           format_func=dict(zip(games["game_id"], games["matchup"])).get, key="vb_game")
+                           format_func=lambda g: N.home_first(games.set_index("game_id").loc[g, "matchup"]), key="vb_game")
         mv = mi_movement.book_movement(gid)
         if mv.empty:
             st.info("No pre-tipoff prices for this game yet.", icon=":material/info:")
         else:
             st.caption("Per bookmaker, never mixed. Opening = the feed's own opening price (unverified); earliest = "
                        "the first price we captured; current = latest before tipoff.")
-            st.dataframe(mv, hide_index=True, width="stretch", alt="Line movement by bookmaker")
+            st.dataframe(mv.assign(earliest_at=ghana.times(mv["earliest_at"]), current_at=ghana.times(mv["current_at"])),
+                         hide_index=True, width="stretch", alt="Line movement by bookmaker",
+                         column_config={"earliest_at": "Earliest (Ghana)", "current_at": "Current (Ghana)"})
             st.caption("Bookmaker disagreement at the most common line (margin removed).")
             st.dataframe(mi_movement.disagreement(mv, gid), hide_index=True, width="stretch",
                          alt="Bookmaker disagreement")

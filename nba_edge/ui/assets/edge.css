@@ -295,7 +295,7 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-game { display: flex; flex-direction: column; gap: 0.7rem; padding-bottom: 0.3rem; }
 .edge-game-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .edge-teams { font-family: var(--edge-heading); font-size: 1.15rem; font-weight: 700; letter-spacing: -0.02em; }
-.edge-teams .at { color: var(--edge-text-2); font-weight: 500; margin: 0 0.3rem; }
+.edge-teams .at { display: inline-block; color: var(--edge-text-2); font-weight: 500; margin: 0 0.3rem; }  /* may start a line */
 .edge-meta { color: var(--edge-text-2); font-size: 0.8rem; }
 .edge-chip { display: inline-block; padding: 0.17rem 0.6rem; border-radius: 999px; font-size: 0.66rem;
   font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap;
@@ -306,8 +306,9 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-chip.orange, .edge-chip.gold { background: var(--edge-gold-soft); color: var(--edge-gold-hi);
   box-shadow: inset 0 0 0 1px rgba(212,175,55,0.30); }
 .edge-chip.green { background: rgba(34,197,94,0.14); color: var(--edge-green-hi); }
-.edge-bar-labels { display: flex; justify-content: space-between; font-size: 0.82rem; font-weight: 600;
+.edge-bar-labels { display: flex; justify-content: space-between; gap: 0.6rem; font-size: 0.82rem; font-weight: 600;
   font-variant-numeric: tabular-nums; margin-bottom: 0.35rem; }
+.edge-bar-labels span:last-child { text-align: right; }
 .edge-bar-labels .fav { color: var(--edge-gold-hi); }
 .edge-bar { display: flex; gap: 2px; height: 6px; border-radius: 999px; overflow: hidden; background: rgba(255,255,255,0.06); }
 .edge-bar span { display: block; height: 100%; }
@@ -352,7 +353,7 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-pc-team.right { flex-direction: row-reverse; text-align: right; }
 .edge-pc-prob { text-align: right; }
 .edge-pc-team b { font-family: var(--edge-heading); font-size: 1.02rem; font-weight: 700; letter-spacing: -.01em;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  line-height: 1.2; min-width: 0; overflow-wrap: break-word; }
 .edge-pc-team.pick b { color: var(--edge-gold-hi); }
 .edge-badge { flex: 0 0 auto; width: 2.3rem; height: 2.3rem; border-radius: 50%; display: inline-flex; align-items: center;
   justify-content: center; font-family: var(--edge-heading); font-size: .72rem; font-weight: 700; letter-spacing: .02em;
@@ -429,13 +430,13 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-spot-vs { color: var(--edge-text-2); font-weight: 600; font-size: 0.9rem; }
 .edge-hero .edge-meta, .edge-hero .edge-foot, .edge-hero .edge-empty { color: var(--edge-text-2); }
 .edge-hero .edge-mini-pick { color: #FFFFFF; }
-.edge-hero .edge-chip { box-shadow: none; }
+.edge-hero .edge-chip { box-shadow: none; white-space: normal; }
 .edge-rail-k { color: var(--edge-text-2); font-size: 0.68rem; font-weight: 600; text-transform: uppercase; letter-spacing: .08em;
   margin: 0.95rem 0 0.5rem; }
 .edge-rail { display: flex; gap: 0.6rem; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 0.3rem;
   -webkit-overflow-scrolling: touch; scrollbar-width: none; }
 .edge-rail::-webkit-scrollbar { display: none; }
-.edge-mini { flex: 0 0 auto; min-width: 11.5rem; scroll-snap-align: start; display: flex; align-items: center; gap: 0.6rem;
+.edge-mini { flex: 0 0 auto; min-width: 11.5rem; max-width: 17.5rem; scroll-snap-align: start; display: flex; align-items: center; gap: 0.6rem;
   border-radius: 14px; padding: 0.55rem 0.75rem 0.55rem 0.55rem; border: 1px solid var(--edge-glass-line-soft);
   background: rgba(255,255,255,0.045); }
 .edge-mini .edge-ring-in span { display: none; }
@@ -495,7 +496,8 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 
   /* stat cards: even 2-up grid, compact */
   [data-testid="stHorizontalBlock"]:has(> [data-testid="stElementContainer"] [data-testid="stMetric"]),
-  [data-testid="stHorizontalBlock"]:has(> div > [data-testid="stMetric"]) {
+  [data-testid="stHorizontalBlock"]:has(> div > [data-testid="stMetric"]),
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(3) [data-testid="stMetric"]) {
     display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.55rem !important;
   }
   [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) { align-items: stretch !important; }

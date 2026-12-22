@@ -122,8 +122,8 @@ def football_fixtures(start: date, end: date | None = None, db_path: Path | None
                      f"({','.join('?' * len(leagues))})", tuple(leagues), path=db_path)
     has = set(zip(preds["league"], preds["game_id"]))
     out = pd.DataFrame({
-        "sport": "Football", "competition": fx["league"].map(league_label), "game_id": fx["game_id"],
-        "start_utc": fx["_t"], "match": fx["home_name"] + " v " + fx["away_name"],
+        "sport": "Football", "competition": fx["league"].map(league_label), "league": fx["league"],
+        "game_id": fx["game_id"], "start_utc": fx["_t"], "match": fx["home_name"] + " v " + fx["away_name"],
         "status": fx["status"].fillna("scheduled"),
         "score": [f"{int(h)}-{int(a)}" if pd.notna(a) and pd.notna(h) else "" for h, a in
                   zip(fx["home_score"], fx["away_score"])],

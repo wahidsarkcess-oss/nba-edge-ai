@@ -101,9 +101,11 @@ def test_message_flags_flips_moves_and_new_absences(edb, fake_model, monkeypatch
     G.run_updates(edb, NOW)
     title, body = notify.pregame_message("2000-01-01T00:00:00+00:00", edb)
     assert title == "NBA pre-game update: 2 games changed"
-    assert "Back: Returning Guy (MIA)" in body and "NYK's chance 70% → 62% (-8 points), still the pick" in body
-    assert "🔄 **LAL @ BOS**" in body and "Pick changes to **LAL**: BOS's chance 60% → 45% (-15 points)" in body
-    assert "Now out: Star Player (BOS)" in body and "Bench Guy" not in body
+    assert "Back: Returning Guy (Heat)" in body
+    assert "New York Knicks to win: 70% → 62% (-8 points), still the pick" in body
+    assert "🔄 **Boston Celtics vs Los Angeles Lakers**  \nSat 00:00 Ghana time  \n" in body
+    assert "Pick changes to **Los Angeles Lakers**. Boston Celtics to win: 60% → 45% (-15 points)" in body
+    assert "Now out: Star Player (Celtics)" in body and "Bench Guy" not in body
     assert "Home margin +4.0 → +6.0 · total points (model " in body and ") 220 → 214" in body   # total names its model
     monkeypatch.setenv("NBA_EDGE_NTFY_PREGAME_PP", "0")
     assert notify.pregame_message("2000-01-01T00:00:00+00:00", edb) is None

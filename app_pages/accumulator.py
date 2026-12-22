@@ -1,17 +1,23 @@
 """Accumulator builder: combine selections from any sport over the next days, save them and track the results."""
 
+import importlib
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
 import streamlit as st
 
 from nba_edge import accumulator as A
+from nba_edge import sportybet_names as N
+from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import terminal_view as V
+
+if not hasattr(A, "GH"):   # Streamlit Cloud kept the module from before an update: load the new file once
+    A = importlib.reload(A)
 
 st.caption("Combine legs from the next 1-5 days - soccer goals markets, soccer result / double chance, and NBA, NFL, "
            "NHL and college basketball picks - see the combined probability and price, save the accumulator and "
            "follow its result. Full-time soccer legs from the same match can be combined: the score model works out "
-           "how they move together. **Informational only - not betting advice.**")
+           "how they move together. Kick-off times are Ghana time. **Informational only - not betting advice.**")
 
 
 def _pool(days: int) -> pd.DataFrame:
@@ -80,7 +86,7 @@ def add_list(v: pd.DataFrame, allp: pd.DataFrame) -> None:
     with st.expander(f"Add legs ({len(picked)}/{MAX_LEGS} picked)", expanded=True, icon=":material/add_circle:"):
         for r in v.head(show).to_dict(orient="records"):
             with st.container(horizontal=True, vertical_alignment="center", key=f"acc_row_{r['key']}"):
-                st.markdown(A.label(r), width="stretch")
+                st.markdown(A.label(N.row(r)), width="stretch")
                 if r["key"] in picked:
                     st.button("Added", key=f"acc_add_{r['key']}", icon=":material/check:", disabled=True)
                 else:
@@ -106,10 +112,11 @@ def build() -> None:
     if p.empty:
         st.info("No upcoming selections in this window yet.", icon=":material/info:")
         return
+    seen = N.rows(p)          # the same selections with team and league names as on SportyBet: for showing only
     with st.container(horizontal=True, vertical_alignment="bottom"):
         sports = st.multiselect("Sports", sorted(p["sport"].unique()), placeholder="All sports", key="acc_sports",
                                 width=300)
-        markets = st.multiselect("Markets", sorted(p["market"].unique(), key=str), placeholder="All markets",
+        markets = st.multiselect("Markets", sorted(seen["market"].unique(), key=str), placeholder="All markets",
                                  key="acc_markets", width=360)
         find = st.text_input("Team contains", key="acc_find", width=200)
         nba_value = st.toggle("NBA: only prices that beat the market", value=False, key="acc_nba_value",
@@ -122,21 +129,22 @@ def build() -> None:
     if sports:
         v = v[v["sport"].isin(sports)]
     if markets:
-        v = v[v["market"].isin(markets)]
-    if find:
-        v = v[v["match"].str.contains(find, case=False, na=False)]
+        v = v[seen.loc[v.index, "market"].isin(markets)]
+    if find:                  # found by either name: ESPN's (stored) or SportyBet's (shown)
+        v = v[v["match"].str.contains(find, case=False, na=False, regex=False)
+              | seen.loc[v.index, "match"].str.contains(find, case=False, na=False, regex=False)]
     st.caption(f"{len(v):,} selections match the filters (most likely first). Match-winner predictions appear about "
                "24-36 hours before kick-off; soccer goals markets cover the whole window. NBA chances are adjusted "
                "for the model's live record (it was too sure of itself), and an NBA leg whose price does not beat the "
                "market is a lean, not a value pick.")
-    allp = p.set_index("key")
+    allp, shown = p.set_index("key"), seen.set_index("key")
     # legs live in session state so they survive filter changes and can be added with a tap (phones)
     st.session_state["acc_legs"] = [k for k in st.session_state.get("acc_legs", []) if k in allp.index]
     add_list(v, allp)
     picked = st.session_state["acc_legs"]
     chosen = st.multiselect("Your legs", list(dict.fromkeys([*picked, *v["key"]])),
                             max_selections=MAX_LEGS, key="acc_legs",
-                            format_func=lambda k: A.label(allp.loc[k].to_dict()) if k in allp.index else k,
+                            format_func=lambda k: A.label(shown.loc[k].to_dict()) if k in shown.index else k,
                             placeholder="Tap Add above, or search here")
     legs = allp.loc[[k for k in chosen if k in allp.index]].reset_index()
     if legs.empty:
@@ -169,20 +177,21 @@ def build() -> None:
         else:
             st.metric("Combined bookmaker price", "-", border=True,
                       help=f"Only {c['priced_legs']} of {c['legs']} legs have a price in the data.")
+    named = N.rows(legs)
     st.dataframe(pd.DataFrame({
-        "Kick-off (ET)": legs["t"].dt.tz_convert(A.ET).dt.strftime("%a %b %d %I:%M %p"),
-        "Sport": legs["sport"], "Competition": legs["competition"], "Match": legs["match"],
-        "Selection": legs["market"], "Probability": legs["prob"], "Price": legs["price"],
+        "Kick-off (Ghana)": legs["t"].map(kickoff_gh),
+        "Sport": legs["sport"], "Competition": named["competition"], "Match": named["match"],
+        "Selection": named["market"], "Probability": legs["prob"], "Price": legs["price"],
         "Beats market price": [("yes" if A.beats(b) else "no") if s == "NBA" else "-"
                                for s, b in zip(legs["sport"], legs.get("beats_market", [None] * len(legs)))]})
-        .sort_values("Kick-off (ET)"),
+        .loc[legs["t"].sort_values(kind="stable").index],
         hide_index=True, width="stretch", column_config={
             "Probability": st.column_config.NumberColumn(format="percent"),
             "Price": st.column_config.NumberColumn(format="%.2f")})
     if c["linked"]:
         st.caption("**Legs from the same match:** " + "; ".join(
-            f"{g['match']} ({g['legs']} legs) {g['linked']:.0%} together, against {g['independent']:.0%} if they "
-            "were unrelated" for g in c["linked"]) + ". The score model's link between legs is recorded in the "
+            f"{N.row(g)['match']} ({g['legs']} legs) {g['linked']:.0%} together, against {g['independent']:.0%} if "
+            "they were unrelated" for g in c["linked"]) + ". The score model's link between legs is recorded in the "
             "research log.")
     quality_panel(legs, c)
     h = A.history_check(_goals(), c["legs"], since=(datetime.now(UTC) - timedelta(days=120)).date())
@@ -229,7 +238,7 @@ def quality_panel(legs: pd.DataFrame, c: dict) -> None:
                        "that can't be linked). Check it before you use this accumulator.", icon=":material/warning:")
         st.dataframe(Q.table_for_display(checked, legs), hide_index=True, width="stretch")
         if pairs:
-            info = legs.set_index("key")["market"].to_dict()
+            info = N.rows(legs).set_index("key")["market"].to_dict()
             lines = [f"- {ICON_PAIR.get(p['kind'], '')} {info.get(p['a'], p['a'])} + {info.get(p['b'], p['b'])}: "
                      f"{p['message']}" for p in pairs]
             st.markdown("**Related legs**\n" + "\n".join(lines))
@@ -269,12 +278,13 @@ def saved() -> None:
                  f"won · {s['prob']:.0%} combined{price}")
         with st.expander(title, expanded=s["status"] == "pending"):
             st.dataframe(pd.DataFrame([{
-                "": icon.get(x["status"], ""), "Kick-off (ET)": pd.Timestamp(x["t"]).tz_convert(A.ET).strftime(
-                    "%a %b %d %I:%M %p"), "Match": x["match"], "Selection": x["market"], "Probability": x["prob"],
-                "Price": x["price"], "Status": x["status"]} for x in s["legs"]]), hide_index=True, width="stretch",
-                column_config={"Probability": st.column_config.NumberColumn(format="percent"),
-                               "Price": st.column_config.NumberColumn(format="%.2f")})
-            st.caption(f"Saved {pd.Timestamp(s['created_at']).tz_convert(A.ET):%b %d %I:%M %p} ET")
+                "": icon.get(x["status"], ""), "Kick-off (Ghana)": kickoff_gh(x["t"]),
+                "Match": x["match"], "Selection": x["market"], "Probability": x["prob"],
+                "Price": x["price"], "Status": x["status"]} for x in map(N.row, s["legs"])]),
+                hide_index=True, width="stretch", column_config={
+                    "Probability": st.column_config.NumberColumn(format="percent"),
+                    "Price": st.column_config.NumberColumn(format="%.2f")})
+            st.caption(f"Saved {kickoff_gh(s['created_at'])} (Ghana time)")
             if A.can_save() and st.button("Remove", key=f"del_{s['id']}", icon=":material/delete:"):
                 A.delete_slip(s["id"])
                 _slips.clear()
@@ -333,7 +343,7 @@ def record() -> None:
                                     "independent_prob": st.column_config.NumberColumn("If unrelated",
                                                                                       format="percent"),
                                     "price": st.column_config.NumberColumn(format="%.2f"),
-                                    "ev": st.column_config.NumberColumn("EV", format="%+.0%"),
+                                    "ev": st.column_config.NumberColumn("EV", format="percent"),
                                     "profit": st.column_config.NumberColumn("Return (u)", format="%+.2f")})
     st.subheader("Replay of past days")
     st.caption("Each day since Nov 15, the accumulator the builder's defaults would have offered (one leg per match, "

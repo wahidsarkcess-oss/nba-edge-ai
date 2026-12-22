@@ -8,7 +8,7 @@ import streamlit as st
 
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES
-from nba_edge.ui import cards
+from nba_edge.ui import cards, ghana
 from nba_edge.ui import data as D
 
 ET = ZoneInfo("America/New_York")
@@ -19,7 +19,7 @@ with st.container(horizontal=True, vertical_alignment="bottom"):
     day = st.segmented_control("Day", ["Today", "Tomorrow"], default="Today", key="td_day") or "Today"
     upcoming_only = st.toggle("Hide games that have started", value=True, key="td_upcoming")
 target = today if day == "Today" else today + timedelta(days=1)
-st.caption(f"{target:%A, %B} {target.day} (US Eastern). Picks are informational only - not betting advice.")
+st.caption(f"Games from {ghana.hours(target)}. Picks are informational only - not betting advice.")
 
 
 def _on_day(df: pd.DataFrame, col: str = "tipoff_utc") -> pd.DataFrame:
@@ -100,16 +100,10 @@ g = _goals()
 if g.empty:
     st.caption("No soccer data yet.")
 else:
-    from nba_edge.leagues.goals import MARKETS, top_picks
+    from nba_edge.leagues.goals import top_picks
     top = top_picks(g, [target], now=now if upcoming_only else None)
     if top.empty:
         st.caption("No fixture passes 5 of 6 screens for this day.")
     else:
-        st.dataframe(pd.DataFrame({
-            "Match": top["home_name"] + " vs " + top["away_name"],
-            "Kick-off": top["t"].dt.tz_convert(ET).dt.strftime("%I:%M %p").str.lstrip("0"),
-            "Pick": top["best"].map(MARKETS), "Estimate": top["best_prob"],
-            "Comp.": top["league"].map(lambda k: LEAGUES[k]["short"])}),
-            hide_index=True, width="stretch", column_config={
-                "Estimate": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1)})
+        st.markdown(cards.cards_html(top.assign(rank=range(1, len(top) + 1)), cards.goal_card), unsafe_allow_html=True)
         st.caption("Full reports, market check and track record on the Goals Screener page.")

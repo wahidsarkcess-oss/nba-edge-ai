@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
@@ -415,13 +416,15 @@ def _final_score(leg: dict, db_path=None) -> str | None:
                          path=db_path)
             if len(r) and pd.notna(r["home_score"].iloc[0]):
                 x = r.iloc[0]
-                return f"{x['away_team']} {int(x['away_score'])} @ {x['home_team']} {int(x['home_score'])}"
+                return (f"{N.nba(x['home_team'])} {int(x['home_score'])}-{int(x['away_score'])} "
+                        f"{N.nba(x['away_team'])}")
         elif lg:
             r = read_sql("SELECT home_name, away_name, home_score, away_score FROM league_games WHERE league = ? AND "
                          "game_id = ?", (lg, gid), path=db_path)
             if len(r) and pd.notna(r["home_score"].iloc[0]):
                 x = r.iloc[0]
-                return f"{x['home_name']} {int(x['home_score'])}-{int(x['away_score'])} {x['away_name']}"
+                return (f"{N.team(lg, x['home_name'])} {int(x['home_score'])}-{int(x['away_score'])} "
+                        f"{N.team(lg, x['away_name'])}")
     except Exception:  # noqa: BLE001 - a score that cannot be read is simply not shown
         return None
     return None
@@ -444,7 +447,7 @@ def _slip_loss_answer(text: str, db_path=None, saved_loaders=None) -> Answer:
     title = (f"Your latest lost {kind}: {name}, saved {str(slip.get('created_at', ''))[:16].replace('T', ' ')} UTC "
              f"({slip.get('legs_won', 0)} of {len(legs)} legs won)")
     lines = [f"{len(bad)} leg(s) lost:"]
-    for leg in bad:
+    for leg in map(N.row, bad):                                    # football names as on SportyBet
         prob = leg.get("prob", leg.get("model_prob"))
         score = _final_score(leg, db_path)
         lines.append(f"{leg.get('match')} - {leg.get('slip_outcome') or leg.get('market')}"
@@ -497,7 +500,7 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
         if not len(p):
             lines.append(f"Today ({day_label}): no selections kick off.")
         else:
-            best = p.sort_values("prob", ascending=False, kind="stable").drop_duplicates("match_key")
+            best = N.rows(p.sort_values("prob", ascending=False, kind="stable").drop_duplicates("match_key"))
             sports = ", ".join(f"{n} {s}" for s, n in best["sport"].value_counts().items())
             lines.append(f"Today ({day_label}): {len(p)} selections from {best['match_key'].nunique()} matches "
                          f"({sports}). Strongest, one per match:")
@@ -507,7 +510,7 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
                 note = " - goals-screener estimate, not a saved prediction" if screener else ""
                 lines.append(f"  {r['match']} - {r['market']}: {_pct(r['prob'])}{price}{note}")
             top = best.head(10)
-            table = pd.DataFrame({"Kick-off (UTC)": pd.to_datetime(top["t"], utc=True).dt.strftime("%H:%M"),
+            table = pd.DataFrame({"Kick-off (Ghana)": pd.to_datetime(top["t"], utc=True).dt.strftime("%H:%M"),
                                   "Sport": top["sport"], "Match": top["match"], "Selection": top["market"],
                                   "Stated chance": top["prob"], "Price": top["price"], "Source": top["source"]})
     except Exception as e:  # noqa: BLE001 - one part failing must not hide the others

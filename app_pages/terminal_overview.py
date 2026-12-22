@@ -7,9 +7,11 @@ import importlib
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge import terminal as T
 from nba_edge.active_models import short_version
-from nba_edge.ui import glass
+from nba_edge.mixed_slip import kickoff_gh
+from nba_edge.ui import ghana, glass
 from nba_edge.ui import terminal_view as V
 
 if not hasattr(T, "headline_prob"):   # Streamlit Cloud kept the module from before an update: load the new file once
@@ -46,12 +48,11 @@ with st.container(border=True, key="term_ov_glance"):
                    "unaffected.")
 today = T.et_day()
 day = V.day_picker("term_ov_day", today)
-st.caption(f"Games on {day:%A %B %d} (US Eastern day, as every page in the app uses). Read-only: nothing here "
-           f"places a bet.")
+st.caption(f"Games from {ghana.hours(day)}. Read-only: nothing here places a bet.")
 V.legend()
 
-fx = V.fixtures(db, day)
-preds = V.predictions(db, day, day)
+fx = N.rows(V.fixtures(db, day))                       # names, order and scores as on SportyBet
+preds = N.rows(V.predictions(db, day, day))
 fresh = V.freshness(db)
 health = V.model_health(db)
 
@@ -93,8 +94,9 @@ if tab_fx.open:   # lazy tab: only the open tab loads its data
                 continue
             st.subheader(f"{sport} · {len(part)}")
             st.dataframe(pd.DataFrame({
-                "Start (ET)": V.et_time(part["start_utc"]), "Competition": part["competition"], "Match": part["match"],
-                "Status": part["status"], "Score": part["score"], "Prediction": part["has_prediction"]}),
+                "Start (Ghana)": part["start_utc"].map(kickoff_gh), "Competition": part["competition"],
+                "Match": part["match"], "Status": part["status"], "Score": part["score"],
+                "Prediction": part["has_prediction"]}),
                 hide_index=True, width="stretch",
                 column_config={"Prediction": st.column_config.CheckboxColumn("Prediction stored")})
 
@@ -107,7 +109,7 @@ if tab_warn.open:   # lazy tab: only the open tab loads its data
                     "No predictions are stored for this day yet, so there is nothing to warn about.")
         else:
             st.dataframe(pd.DataFrame({
-                "Start (ET)": V.et_time(warn["start_utc"]), "Sport": warn["sport"], "Match": warn["match"],
+                "Start (Ghana)": warn["start_utc"].map(kickoff_gh), "Sport": warn["sport"], "Match": warn["match"],
                 "Pick": warn["pick"], "Chance": warn["pick_prob"], "Confidence": warn["confidence"],
                 "Why": warn["warnings"]}), hide_index=True, width="stretch",
                 column_config={"Chance": st.column_config.NumberColumn(format="percent")})
@@ -121,9 +123,9 @@ if tab_fresh.open:   # lazy tab: only the open tab loads its data
         else:
             st.dataframe(pd.DataFrame({
                 "Source": fresh["source"], "State": fresh["state"],
-                "Last success (ET)": V.et_time(fresh["last_success_utc"], "%b %d %I:%M %p"),
+                "Last success (Ghana)": ghana.times(fresh["last_success_utc"]),
                 "Age (hours)": fresh["age_hours"], "Limit (hours)": fresh["limit_hours"],
-                "Last failure (ET)": V.et_time(fresh["last_failure_utc"], "%b %d %I:%M %p")}),
+                "Last failure (Ghana)": ghana.times(fresh["last_failure_utc"])}),
                 hide_index=True, width="stretch")
 
 if tab_model.open:   # lazy tab: only the open tab loads its data

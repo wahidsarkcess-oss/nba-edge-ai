@@ -310,10 +310,11 @@ def test_the_daily_briefing_sums_up_today_from_existing_records(db_path, monkeyp
     assert res.kind == "answer" and a.topic == "briefing" and a.title == "Daily briefing: Friday 18 December 2026"
     assert a.lines[0].startswith("Today (Fri 18 Dec, Africa/Accra time): 4 selections from 3 matches")
     # strongest per match, most likely first; the second BOS v NYK selection and tomorrow's game are left out
-    assert a.lines[1:4] == ["  BOS vs NYK - BOS to win: 82.0%, price 1.25",
+    game = "Boston Celtics vs New York Knicks"                                           # names, not codes
+    assert a.lines[1:4] == [f"  {game} - Boston Celtics to win: 82.0%, price 1.25",
                             "  A vs B - Over 1.5 goals: 74.0% - goals-screener estimate, not a saved prediction",
                             "  C vs D - C to win: 55.0%, price 1.80"]
-    assert list(a.table["Match"]) == ["BOS vs NYK", "A vs B", "C vs D"]
+    assert list(a.table["Match"]) == [game, "A vs B", "C vs D"]
     assert "Yesterday: NBA match winner 2 of 3 won." in a.lines
     assert "Slips: 1 saved slip(s) still pending (Pending)." in a.lines
     assert any(x.startswith("Data: 1 of 1 data sources are stale") and "Odds: stale" in x for x in a.lines)

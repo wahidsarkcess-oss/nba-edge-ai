@@ -25,10 +25,11 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 
-from nba_edge.teams import full_name, matchup
+from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 
-ET = ZoneInfo("America/New_York")
+ET = ZoneInfo("America/New_York")   # a day of games
+GH = ZoneInfo("Africa/Accra")       # the times in the messages: SportyBet Ghana's clock
 
 
 def configured() -> bool:
@@ -213,13 +214,13 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
     blocks, ou_lines, n_value, n_big = [], [], 0, 0
     for r in p.itertuples():
         pick, prob = (r.home_team, r.home_win_prob) if r.home_win_prob >= 0.5 else (r.away_team, 1 - r.home_win_prob)
-        rows = [f"**{matchup(r.away_team, r.home_team)}**"]
+        rows = [f"**{game_name(r.away_team, r.home_team)}**"]
         if r.tipoff_utc:
-            t_et = datetime.fromisoformat(str(r.tipoff_utc).replace("Z", "+00:00")).astimezone(ET)
-            rows.append(t_et.strftime("%I:%M %p").lstrip("0") + " ET")
-        rows.append(f"👉 **{full_name(pick)} to win** · {prob:.0%} likely")
-        if pd.notna(r.pred_away_pts) and pd.notna(r.pred_home_pts):   # predicted score, away-home like the matchup
-            rows.append(f"Predicted score: {r.away_team} {r.pred_away_pts:.0f} – {r.pred_home_pts:.0f} {r.home_team}")
+            rows.append(starts(r.tipoff_utc))
+        rows.append(f"👉 **{N.nba(pick)} to win** · {prob:.0%} likely")
+        if pd.notna(r.pred_away_pts) and pd.notna(r.pred_home_pts):   # predicted score, home first like the game
+            rows.append(f"Predicted score: {N.nick(r.home_team)} {r.pred_home_pts:.0f} – {r.pred_away_pts:.0f} "
+                        f"{N.nick(r.away_team)}")
         a_total, a_model = act.get(r.prediction_id, (None, None))
         if a_total is not None and a_total == a_total:
             rows.append(f"Total points: about {a_total:.0f} (model {short_version(a_model)})")
@@ -228,11 +229,11 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
             big = is_big_disagreement(e["edge_pp"])
             n_big += big
             label = "⚠️ Big disagreement: " if big else "Model vs market: "
-            rows.append(f"{label}{e['team']} to win at {e['odds']:.2f} · "
+            rows.append(f"{label}{N.nick(e['team'])} to win at {e['odds']:.2f} · "
                         f"edge {e['edge_pp']:+.1f}% (EV {e['ev']:+.0%}) _(lean, not a bet)_")
             if e.get("is_value"):
                 n_value += 1
-                rows.append(f"🔥 Value price: {full_name(e['value_team'])} to win at {e['value_odds']:.2f} "
+                rows.append(f"🔥 Value price: {N.nba(e['value_team'])} to win at {e['value_odds']:.2f} "
                             f"({e['value_book']}) · fair odds {1 / e['fair']:.2f}, {e['value']:+.1%} above")
         for market in ("spread", "total") if mode != "off" else ():
             m = (picks.get(r.prediction_id) or {}).get(market)
@@ -243,11 +244,11 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
                 fire = m["edge_pp"] >= hot and not big
                 n_value += fire
                 n_big += big
-                text = (f"**{m['label']}** at {m['odds']:.2f} · {m['prob']:.0%} likely, "
+                text = (f"**{N.nick(m['label'])}** at {m['odds']:.2f} · {m['prob']:.0%} likely, "
                         f"edge {m['edge_pp']:+.1f}%")
                 prefix = "⚠️ " if big else ("🔥 " if fire else "")
             else:
-                text, prefix = f"**{m['label']}** at {m['odds']:.2f} _(tracking only)_", ""
+                text, prefix = f"**{N.nick(m['label'])}** at {m['odds']:.2f} _(tracking only)_", ""
             if market == "spread":
                 rows.append(f"{prefix}Spread: {text}")
             else:  # over/under picks get their own section below the games
@@ -256,7 +257,7 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
                 proj = m.get("projection")
                 model = (f" · model {mv} projects {proj:.0f}" if proj is not None and proj == proj
                          else f" (model {mv})")
-                ou_lines.append(f"{prefix}{matchup(r.away_team, r.home_team)}: {text}{model}")
+                ou_lines.append(f"{prefix}{N.nick(r.home_team)} vs {N.nick(r.away_team)}: {text}{model}")
         blocks.append("  \n".join(rows))   # ntfy Markdown: two trailing spaces = line break inside a block
     if threshold > 0:
         title = f"NBA picks · {nice}: {_n(n_value, 'value bet')} in {len(p)} of {_n(total, 'game')}"
@@ -282,6 +283,25 @@ def predictions_message(since_iso: str, db_path=None, game_date: str | None = No
     return title, body + foot
 
 
+def game_name(away, home) -> str:
+    """'Boston Celtics vs Miami Heat': full names, the home team first, as SportyBet lists it."""
+    return N.home_first(f"{away} @ {home}")
+
+
+def starts(tipoff) -> str:
+    """'Wed 00:30 Ghana time'."""
+    return f"{_ts_utc(tipoff).tz_convert(GH):%a %H:%M} Ghana time"
+
+
+_FINAL = ("away_team", "home_team", "actual_away_pts", "actual_home_pts", "home_win_prob", "correct")
+
+
+def _final_line(away, home, away_pts, home_pts, home_win_prob, correct) -> str:
+    """'✅ Boston Celtics 104-98 Miami Heat · picked Celtics'."""
+    return (f"{'✅' if correct else '❌'} {N.nba(home)} {home_pts:.0f}-{away_pts:.0f} {N.nba(away)} · "
+            f"picked {N.nick(home if home_win_prob >= 0.5 else away)}")
+
+
 def _n(k: int, word: str) -> str:
     """'1 game', '3 games'."""
     return f"{k} {word}" if k == 1 else f"{k} {word}s"
@@ -303,10 +323,7 @@ def results_message(db_path=None, today=None) -> tuple[str, str] | None:
         leagues = _league_result_lines(db_path, day)
         return (f"Results · {day:%a %b} {day.day}", leagues.replace("\n", "  \n")) if leagues else None
     hits = int(p["correct"].sum())
-    rows = [f"{'✅' if c else '❌'} {a} {ap:.0f} @ {h} {hp:.0f} · picked {h if hw >= 0.5 else a}"
-            for a, h, ap, hp, hw, c in zip(p["away_team"], p["home_team"], p["actual_away_pts"],
-                                           p["actual_home_pts"], p["home_win_prob"], p["correct"])]
-    body = "  \n".join(rows)
+    body = "  \n".join(map(_final_line, *(p[c] for c in _FINAL)))
     ats = spread_total_record_line(db_path, f"{day:%Y-%m-%d}")
     if ats:
         body += "\n\n" + ats
@@ -380,10 +397,9 @@ def _nba_today(db_path, now, today) -> list[dict]:
         home = r.home_win_prob >= 0.5
         pick = r.home_team if home else r.away_team
         e = edges.get(r.prediction_id)
-        out.append({"sport": "🏀", "pick": f"{full_name(pick)} to win",
+        out.append({"sport": "🏀", "pick": f"{N.nba(pick)} to win",
                     "prob": float(r.home_win_prob if home else 1 - r.home_win_prob),
-                    "game": f"{r.away_team} @ {r.home_team}",
-                    "tip": r.t.tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET",
+                    "game": game_name(r.away_team, r.home_team), "tip": starts(r.t),
                     "edge": e["edge_pp"] if e and e["team"] == pick else None})
     return out
 
@@ -412,10 +428,8 @@ def morning_message(db_path=None, now=None, best: int = 3) -> tuple[str, str] | 
     if len(p):
         hits = int(p["correct"].sum())
         nba_head = f"{hits} of {len(p)}"
-        rows = [f"{'✅' if c else '❌'} {a} {ap:.0f} @ {h} {hp:.0f} · picked {h if hw >= 0.5 else a}"
-                for a, h, ap, hp, hw, c in zip(p["away_team"], p["home_team"], p["actual_away_pts"],
-                                               p["actual_home_pts"], p["home_win_prob"], p["correct"])]
-        past.append(f"🏀 **NBA: {hits} of {len(p)} picks right**  \n" + "  \n".join(rows))
+        past.append(f"🏀 **NBA: {hits} of {len(p)} picks right**  \n"
+                    + "  \n".join(map(_final_line, *(p[c] for c in _FINAL))))
     if not soccer.empty:
         try:
             rec = goals.top_record(soccer, since=yday)
@@ -437,10 +451,10 @@ def morning_message(db_path=None, now=None, best: int = 3) -> tuple[str, str] | 
     cands = _nba_today(db_path, now, today)
     if not soccer.empty:
         try:
-            for r in goals.top_picks(soccer, [today], now=now).to_dict(orient="records"):
+            for r in N.rows(goals.top_picks(soccer, [today], now=now)).to_dict(orient="records"):
                 cands.append({"sport": "⚽", "pick": goals.PLAIN[r["best"]], "prob": float(r["best_prob"]),
                               "game": f"{r['home_name']} v {r['away_name']}",
-                              "tip": r["t"].tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET", "edge": None})
+                              "tip": starts(r["t"]), "edge": None})
         except Exception:  # noqa: BLE001
             pass
     top = sorted(cands, key=lambda c: -c["prob"])[:best]
@@ -576,9 +590,9 @@ def weekly_message(db_path=None, today=None) -> tuple[str, str] | None:
     except Exception:  # noqa: BLE001, S110 - totals are optional
         pass
     conf = p.assign(conf=(p["home_win_prob"] - 0.5).abs() + 0.5,
-                    pick=lambda d: d["home_team"].where(d["home_win_prob"] >= 0.5, d["away_team"]),
-                    game=lambda d: d["away_team"] + " " + d["actual_away_pts"].map("{:.0f}".format) + " @ "
-                    + d["home_team"] + " " + d["actual_home_pts"].map("{:.0f}".format))
+                    pick=lambda d: d["home_team"].where(d["home_win_prob"] >= 0.5, d["away_team"]).map(N.nba),
+                    game=lambda d: d["home_team"].map(N.nba) + d["actual_home_pts"].map(" {:.0f}-".format)
+                    + d["actual_away_pts"].map("{:.0f} ".format) + d["away_team"].map(N.nba))
     best = conf[conf["correct"] == 1].sort_values("conf").tail(1)
     worst = conf[conf["correct"] == 0].sort_values("conf").tail(1)
     for label, d in (("⭐ Best call", best), ("💥 Worst miss", worst)):
@@ -611,26 +625,22 @@ def pregame_message(since_iso: str, db_path=None) -> tuple[str, str] | None:
     lines = []
     for _, r in u.iterrows():
         home_pick = r["orig_home_win_prob"] >= 0.5
-        team = r["home_team"] if home_pick else r["away_team"]
+        home, away = N.nba(r["home_team"]), N.nba(r["away_team"])
+        team, other = (home, away) if home_pick else (away, home)
         before = r["orig_home_win_prob"] if home_pick else 1 - r["orig_home_win_prob"]
         after = r["home_win_prob"] if home_pick else 1 - r["home_win_prob"]
         flipped = after < 0.5
         move = (after - before) * 100
         if abs(move) < limit and not flipped:
             continue
-        tip = ""
+        rows = [f"{'🔄' if flipped else '⚠️'} **{home} vs {away}**"]
         if r["tipoff_utc"]:
-            tip = datetime.fromisoformat(str(r["tipoff_utc"]).replace("Z", "+00:00")).astimezone(ET)
-            tip = tip.strftime("%I:%M %p").lstrip("0") + " ET"
-        rows = [f"{'🔄' if flipped else '⚠️'} **{r['away_team']} @ {r['home_team']}** {tip}".rstrip()]
-        if flipped:
-            other = r["away_team"] if home_pick else r["home_team"]
-            rows.append(f"Pick changes to **{other}**: {team}'s chance {before:.0%} → {after:.0%} ({move:+.0f} points)")
-        else:
-            rows.append(f"{team}'s chance {before:.0%} → {after:.0%} ({move:+.0f} points), still the pick")
+            rows.append(starts(r["tipoff_utc"]))
+        change = f"{team} to win: {before:.0%} → {after:.0%} ({move:+.0f} points)"
+        rows.append(f"Pick changes to **{other}**. {change}" if flipped else f"{change}, still the pick")
         ch = lineup_changes(r)
         for key, label in (("out", "Now out"), ("back", "Back")):
-            named = [f"{n} ({r['home_team'] if s == 'home' else r['away_team']})" for s in ("home", "away")
+            named = [f"{n} ({N.nick(r[f'{s}_team'])})" for s in ("home", "away")
                      for n in ch[key][s]]
             if named:
                 rows.append(f"{label}: " + ", ".join(named))

@@ -7,6 +7,8 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import live as L
+from nba_edge import sportybet_names as N
+from nba_edge.mixed_slip import GH
 from nba_edge.ui import data as D
 
 REFRESH = 30
@@ -79,7 +81,7 @@ st.caption("Win chances for games in progress, worked out from the live score, t
 def live_view() -> None:
     db = D.db_key()
     day = datetime.now(UTC).date().isoformat()
-    st.caption(f"Updated {datetime.now(UTC).strftime('%H:%M:%S')} UTC; refreshes every {REFRESH} seconds.")
+    st.caption(f"Updated {datetime.now(GH):%H:%M:%S} (Ghana time); refreshes every {REFRESH} seconds.")
 
     st.subheader("NBA")
     nba, err = _nba_live(db)
@@ -88,7 +90,9 @@ def live_view() -> None:
     if nba.empty:
         st.info("No NBA game in progress right now.", icon=":material/sports_basketball:")
     else:
-        t = L.nba_table(nba, _nba_fit(db, day))
+        t = L.nba_table(nba, _nba_fit(db, day))                 # stored as "MIA @ BOS"; shown home team first
+        t = t.assign(**{"Game": t["Game"].map(N.home_first), "Score": t["Score"].map(N.home_score),
+                        "Expected final": t["Expected final"].map(N.home_score)})
         st.dataframe(t[["Game", "Score", "Clock", "Home win", "Expected final", "Expected total"]], hide_index=True,
                      width="stretch", column_config={
                          "Home win": st.column_config.ProgressColumn("Home win", format="percent", min_value=0,
@@ -97,7 +101,7 @@ def live_view() -> None:
         known = t.dropna(subset=["Expected total"])
         if len(known):
             with st.container(horizontal=True, vertical_alignment="bottom"):
-                pick = st.selectbox("Check a total line for", known["Game"], key="live_nba_game", width=260)
+                pick = st.selectbox("Check a total line for", known["Game"], key="live_nba_game", width=420)
                 line = st.number_input("Total line", min_value=0.0, max_value=400.0, value=None, step=0.5,
                                        key="live_nba_line", placeholder="for example 224.5", width=180)
             if line is not None:

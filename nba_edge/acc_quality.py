@@ -37,6 +37,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 
 PASS, WARN, FAIL, UNKNOWN = "pass", "warn", "fail", "unknown"
@@ -387,12 +388,12 @@ def links(legs: pd.DataFrame, grid_fn=None) -> list[dict]:
                                                    " One winning makes the other less likely." if corr < -0.05 else
                                                    " The score model sees little link.")
                     out.append({"a": a["key"], "b": b["key"], "kind": "same_match_linked", "corr": corr,
-                                "message": f"Same match ({a.get('match')}): combined through the score model, not "
-                                           f"multiplied.{how}"})
+                                "message": f"Same match ({N.row(a).get('match')}): combined through the score model, "
+                                           f"not multiplied.{how}"})
                 else:
                     out.append({"a": a["key"], "b": b["key"], "kind": "same_match_unlinked", "corr": None,
-                                "message": f"Same match ({a.get('match')}): these legs depend on each other and the "
-                                           "app has no joint model for them, so they cannot be combined."})
+                                "message": f"Same match ({N.row(a).get('match')}): these legs depend on each other and "
+                                           "the app has no joint model for them, so they cannot be combined."})
                 continue
             if a.get("sport") != b.get("sport"):
                 continue
@@ -401,7 +402,7 @@ def links(legs: pd.DataFrame, grid_fn=None) -> list[dict]:
                 continue
             shared = {_norm(x) for x in ta} & {_norm(x) for x in tb}
             if shared:
-                name = next(x for x in (*ta, *tb) if _norm(x) in shared)
+                name = N.team(str(a["key"]).partition(":")[0], next(x for x in (*ta, *tb) if _norm(x) in shared))
                 out.append({"a": a["key"], "b": b["key"], "kind": "same_team", "corr": None,
                             "message": f"{name} plays in both matches: one piece of team news (injury, rest, lineup) "
                                        "can move both legs. Not adjusted."})
@@ -682,7 +683,7 @@ def table_for_display(checked: pd.DataFrame, legs: pd.DataFrame) -> pd.DataFrame
     info = legs.set_index("key")
     rows = []
     for r in checked.to_dict(orient="records"):
-        leg = info.loc[r["key"]] if r["key"] in info.index else {}
+        leg = N.row({**info.loc[r["key"]], "key": r["key"]}) if r["key"] in info.index else {}
         row = {"Match": leg.get("match", ""), "Selection": leg.get("market", ""),
                "Overall": f"{ICONS[r['overall']]} {r['overall']}"}
         for k in CHECKS:

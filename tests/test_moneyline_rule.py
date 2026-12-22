@@ -144,4 +144,4 @@ def test_spotlight_features_a_value_price_not_the_biggest_disagreement(edb):
     d = spotlight.build(edb, now=CREATED)
     top = d["picks"][0]
     assert top["spotlight"] == "Value price" and top["value_team"] == "LAL" and top["value_odds"] == 2.15
-    assert "Value: LAL @ 2.15" in spotlight.html_for(d)
+    assert "Value: Lakers @ 2.15" in spotlight.html_for(d)

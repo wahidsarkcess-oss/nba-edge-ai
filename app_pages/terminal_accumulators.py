@@ -4,12 +4,18 @@ the combined chance with linked-leg (correlation) warnings and the saved accumul
 The existing Accumulator Lab keeps every feature it had. This page only reads; saving stays a manual step in the
 builder, which the button below opens with the chosen legs already added."""
 
+import importlib
+
 import pandas as pd
 import streamlit as st
 
 from nba_edge import accumulator as A
+from nba_edge import sportybet_names as N
+from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import terminal_view as V
 
+if not hasattr(A, "GH"):   # Streamlit Cloud kept the module from before an update: load the new file once
+    A = importlib.reload(A)
 db = V.key()
 MAX_LEGS = 20
 SPORTS = {"NBA": ["NBA"], "Football": ["Soccer"], "NBA and Football": ["NBA", "Soccer"]}
@@ -36,17 +42,21 @@ if tab_pick.open:   # lazy tab: only the open tab loads its data
                     "predictions are made, about a day before tip-off.")
             st.stop()
         counts = v["sport"].replace({"Soccer": "Football"}).value_counts()
-        st.caption(" · ".join(f"{k}: {n:,} selections" for k, n in counts.items()))
+        st.caption(" · ".join([*(f"{k}: {n:,} selections" for k, n in counts.items()), "start times are Ghana time"]))
         allp = v.set_index("key")
         picked = st.multiselect("Legs", list(allp.index), max_selections=MAX_LEGS, key="term_acc_legs",
-                                format_func=lambda k: A.label(allp.loc[k].to_dict()),
+                                format_func=lambda k: A.label(N.row({**allp.loc[k].to_dict(), "key": k})),
                                 placeholder="Search a team or market and add legs")
         if not picked:
+            top = N.rows(v.head(200))          # team and league names as on SportyBet
+            # the first three columns are as wide as a phone, so the selection and its chance need no swiping
             st.dataframe(pd.DataFrame({
-                "Start (ET)": V.et_time(v["t"], "%a %I:%M %p"), "Sport": v["sport"].replace({"Soccer": "Football"}),
-                "Competition": v["competition"], "Match": v["match"], "Selection": v["market"], "Chance": v["prob"],
-                "Price": v["price"]}).head(200), hide_index=True, width="stretch", column_config={
-                "Chance": st.column_config.NumberColumn(format="percent"),
+                "Match": top["match"], "Selection": top["market"], "Chance": top["prob"],
+                "Start (Ghana)": top["t"].map(kickoff_gh), "Sport": top["sport"].replace({"Soccer": "Football"}),
+                "Competition": top["competition"], "Price": top["price"]}),
+                hide_index=True, width="stretch", row_height=66, column_config={          # over 64 px: text wraps
+                "Match": st.column_config.TextColumn(width=145), "Selection": st.column_config.TextColumn(width=125),
+                "Chance": st.column_config.NumberColumn(format="percent", width=75),
                 "Price": st.column_config.NumberColumn(format="%.2f")})
             st.caption("The most likely selections first (top 200). Add legs above to see their checks.")
             st.stop()

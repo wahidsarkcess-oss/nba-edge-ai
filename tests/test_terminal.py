@@ -297,12 +297,12 @@ def test_sections_render_on_seeded_data(seeded, monkeypatch):
     assert sum(len(d.value) for d in at.dataframe) >= 4           # fixtures tables
     at.session_state["term_overview_tab"] = "Uncertainty"
     at.run()
-    assert "MIA @ NYK" in at.dataframe[0].value["Match"].tolist()
+    assert "New York Knicks vs Miami Heat" in at.dataframe[0].value["Match"].tolist()
     at = _goto(at, "terminal_predictions")
-    at.segmented_control(key="term_pr_view").set_value("Table").run()     # the original tables, unchanged
-    nba = at.dataframe[0].value
-    assert set(nba["Game"]) == {"LAL @ BOS", "MIA @ NYK"}
-    assert nba.set_index("Game").loc["LAL @ BOS", "Home win"] == pytest.approx(0.66)
+    at.segmented_control(key="term_pr_view").set_value("Table").run()     # the original tables
+    nba = at.dataframe[0].value.set_index("Game")
+    assert set(nba.index) == {"Boston Celtics vs Los Angeles Lakers", "New York Knicks vs Miami Heat"}
+    assert nba.loc["Boston Celtics vs Los Angeles Lakers", "Home win"] == pytest.approx(0.66)
     at = _goto(at, "terminal_models")
     at.session_state["term_models_tab"] = "Historical accuracy"
     at.run()
@@ -338,15 +338,15 @@ def test_prediction_cards_show_stored_values_only(seeded, monkeypatch):
     n_cards = html.count('class="edge-card edge-pcard')
     stored = T.predictions(DAY, DAY, db_path=seeded)
     assert n_cards == len(stored) >= 3                                   # one card per stored prediction
-    for game in ("LAL", "BOS", "MIA", "NYK"):
-        assert game in html
+    for team in ("Los Angeles Lakers", "Boston Celtics", "Miami Heat", "New York Knicks"):
+        assert team in html
     assert "66%" in html                                                 # LAL @ BOS: stored home chance 0.66
     assert "Predicted winner" in html and "Win probability" in html
     assert "Not available" in html                                       # unstored values are labelled, not guessed
     at.segmented_control(key="term_pr_sport").set_value("Football").run()
     fb_html = _html(at)
     assert fb_html.count('class="edge-card edge-pcard') == int((stored["sport"] == "Football").sum()) >= 1
-    assert "LAL" not in fb_html and "Home " in fb_html
+    assert "Lakers" not in fb_html and "Home " in fb_html
     # the overview shows the day's strongest upcoming predictions as cards too
     at = _goto(at, "terminal_overview")
     assert any(h.value == "Strongest predictions" for h in at.subheader)

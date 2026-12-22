@@ -37,6 +37,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from nba_edge import accumulator as A
+from nba_edge import sportybet_names as N
 from nba_edge.bookmaker import SportyBetGhanaManual
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES
@@ -270,8 +271,9 @@ def build(acc_legs: Iterable[str] | None, pool: pd.DataFrame | None) -> tuple[pd
         else:
             market, outcome, reason = describe(fields["sport"], fields["side"], fields["match"])
         t = _kickoff(r.get("t"))
+        sb = N.row({c: fields[c] for c in ("match_key", "match")} | {"competition": _text(r.get("competition"))})
         where, sb_market, sb_pick = (None, None, None) if reason else sportybet_wording(
-            fields["sport"], fields["side"], fields["match"], _text(r.get("competition")))
+            fields["sport"], fields["side"], sb["match"], sb["competition"])
         rows.append({"key": k, "match_key": fields["match_key"], "sport": fields["sport"],
                      "sportybet_sport": SPORTS.get(fields["sport"]), "competition": _text(r.get("competition")),
                      "match": fields["match"], "t": pd.NaT if t is None else t, "market": _text(r.get("market")),
@@ -279,7 +281,7 @@ def build(acc_legs: Iterable[str] | None, pool: pd.DataFrame | None) -> tuple[pd
                      "reference_price": _reference(r.get("price")), "slip_market": market, "slip_outcome": outcome,
                      "supported": reason is None, "unsupported_reason": reason,
                      "malformed_fields": ", ".join(bad) if bad else None,
-                     "sb_match": sportybet_match(fields["sport"], fields["match"]) if sb_market else None,
+                     "sb_match": sportybet_match(fields["sport"], sb["match"]) if sb_market else None,
                      "sb_where": where, "sb_market": sb_market, "sb_pick": sb_pick})
     return pd.DataFrame(rows, columns=MIXED_COLS), missing
 
@@ -514,7 +516,7 @@ def settled_messages(records: list[dict], db_path: Path | None = None) -> list[t
         title = (f"🧾 Mixed SportyBet slip {s['status'].upper()} (provisional), "
                  f"{s['legs_won']}/{len(s['legs'])} legs won{price}")
         lines = [f"{_ICON.get(x['status'], '·')} {x.get('match')} - {x.get('slip_outcome') or x.get('market')}"
-                 for x in s["legs"]]
+                 for x in map(N.row, s["legs"])]
         notes = ([VOID_MESSAGE] if void_leg else []) + [
             f"Saved {kickoff_gh(s.get('created_at'))} Ghana time. {PROVISIONAL_MESSAGE}", "_Informational only._"]
         out.append((title, "\n".join(lines) + "\n\n" + "\n\n".join(notes), k))

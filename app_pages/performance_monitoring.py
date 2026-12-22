@@ -3,6 +3,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import monitoring as M
+from nba_edge import sportybet_names as N
 from nba_edge.ui import palette as P
 
 st.caption("Performance of genuinely out-of-sample predictions. **Live** = predictions saved before tipoff and "
@@ -90,6 +91,8 @@ with c2:
                "row, not across rows.")
 
 st.subheader("By team (home side / away side)", divider="orange")
-st.dataframe(M.by_team(d), hide_index=True, width="stretch", height=360, alt="Accuracy by team",
+teams = M.by_team(d)
+st.dataframe(teams.assign(team=teams["team"].map(N.nba)), hide_index=True, width="stretch", height=360,
+             alt="Accuracy by team",
              column_config={"home_accuracy": st.column_config.NumberColumn(format="percent"),
                             "away_accuracy": st.column_config.NumberColumn(format="percent")})

@@ -175,12 +175,20 @@ by stated likelihood; NBA winner and soccer goals probabilities are different ma
 not a value ranking. The detailed NBA picks and Goals messages are unchanged. Set the repository variable
 `NBA_EDGE_NTFY_BRIEFING` to `off` to get the NBA results message instead.
 
+**Risky Picks.** The first run from 6:00 in Ghana (UTC) on sends that day's Risky Picks: up to ten football results at
+odds of 2.50 or higher, numbered as on the page, each with its kick-off and what to search and tap on SportyBet. The
+external clock has to start a run at 6:00 for this (`docs/EXTERNAL_SCHEDULER.md`); without one the message waits for
+GitHub's own next run, which has come between 9:30 and 13:30. Picks that have started by then are left out, which is
+also the case for matches before 6:00. The quiet hours do not hold this message (they follow US Eastern time). On a day
+without picks a short message says why, from noon on. Sent once a day (`notification_log`, `risky:<date>`), and only
+while football is on in `NBA_EDGE_LEAGUES`.
+
 **Tap to open the app.** Set the repository variable `NBA_EDGE_APP_URL` to the Streamlit app's address (e.g.
 `https://your-app.streamlit.app`, Settings → Secrets and variables → Actions → Variables). Each phone message
 then opens its page when tapped and shows an "Open in app" button: picks and pre-game updates → Match Centre,
-results and the weekly summary → Performance Record, goals → Goals Screener, other leagues → More Leagues,
-accumulators → Accumulator Builder, line moves → Market Movement, job failures → Data Collection Monitor. Not set
-(or not an http(s) address): messages are sent exactly as before, without a link.
+results and the weekly summary → Performance Record, goals → Goals Screener, risky picks → Risky Picks, other
+leagues → More Leagues, accumulators → Accumulator Builder, line moves → Market Movement, job failures → Data
+Collection Monitor. Not set (or not an http(s) address): messages are sent exactly as before, without a link.
 
 ## Totals & Spreads page
 
@@ -194,3 +202,20 @@ screened separately, UEFA cups and the Nations League). Soccer competitions refr
 loads two seasons each (one ESPN request per month) and half-time scores are collected for first-half markets.
 The **Goals Screener** page and one daily phone message cover Over 1.5 / 2.5, Under 3.5, BTTS and first-half
 Over 0.5 (see `nba_edge/leagues/goals.py` for the method and its validation).
+
+**Times.** Every page and phone message that lists games, football or NBA, shows their start in Ghana time (UTC), the
+clock of SportyBet Ghana. "Today", each day's Top 10 and its record still follow the US Eastern day, as stored: 5:00 to
+5:00 the next morning in Ghana (4:00 during US summer time), and the pages say so (`nba_edge/ui/ghana.py`).
+
+## Names as on SportyBet
+
+Every game is shown with the home team first ("Boston Celtics vs Miami Heat"), also in the US sports, whose games are
+stored as "MIA @ BOS"; scores, chances and odds stand in the same order. Saved slips, price checks and downloads keep
+the stored text. The order and the full NBA names come from `home_first`, `home_score` and `nba` in
+`nba_edge/sportybet_names.py`.
+
+Match data comes from ESPN, which often names a club or competition differently from SportyBet. Pages and phone
+messages show SportyBet's names from the list in `nba_edge/sportybet_names.py`; the database, saved slips and saved
+price checks keep ESPN's. A club whose SportyBet name was never seen is shown with ESPN's name and the note "SportyBet
+may write ... differently". To correct a name, edit its entry there (`ESPN = SportyBet`). The app never reads
+SportyBet's site, so a new club or a renamed one has to be added by hand.

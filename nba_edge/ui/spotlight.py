@@ -2,7 +2,8 @@
 ring and its edge over the market, and a swipeable row of the other picks of that game day.
 
 Read-only. Uses the earliest saved prediction of each game (the scored record), the latest complete pre-tipoff
-moneyline per bookmaker for the edge (same rule as the phone notification), and US Eastern game dates.
+moneyline per bookmaker for the edge (same rule as the phone notification), and US Eastern game dates. Shown with
+full team names, the home team first and Ghana time, as on SportyBet.
 """
 
 from __future__ import annotations
@@ -14,7 +15,9 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
+from nba_edge.mixed_slip import kickoff_gh
 
 ET = ZoneInfo("America/New_York")
 CONF_COLOR = {"strong": "green", "moderate": "blue", "lean": "gray", "toss-up": "orange"}
@@ -71,7 +74,7 @@ def build(db_path=None, now=None) -> dict:
             "prediction_id": int(r.prediction_id), "away": r.away_team, "home": r.home_team,
             "pick": r.home_team if home else r.away_team, "opp": r.away_team if home else r.home_team,
             "pick_home": bool(home), "prob": float(r.home_win_prob if home else 1 - r.home_win_prob),
-            "tip_et": r.tip_ts.tz_convert(ET).strftime("%I:%M %p").lstrip("0"),
+            "tip": kickoff_gh(r.tip_ts),
             "total": None if pd.isna(r.act_total) else float(r.act_total),
             "total_model": r.act_total_model,
             "margin": None if pd.isna(r.pred_margin) else float(r.pred_margin),
@@ -96,7 +99,7 @@ def build(db_path=None, now=None) -> dict:
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def _cached(db: str, minute: str) -> dict:
+def _tonight(db: str, minute: str) -> dict:
     from nba_edge.ui.data import _p
     return build(_p(db))
 
@@ -104,6 +107,12 @@ def _cached(db: str, minute: str) -> dict:
 def _ring(prob: float, size: int = 112) -> str:
     return (f'<div class="edge-ring" style="--p:{prob * 100:.1f};--s:{size}px">'
             f'<div class="edge-ring-in"><b>{prob:.0%}</b><span>win prob.</span></div></div>')
+
+
+def _names(x: dict) -> tuple[str, str]:
+    """The picked team and the game, both in full."""
+    team, other = N.nba(x["pick"]), N.nba(x["opp"])
+    return team, " vs ".join((team, other) if x["pick_home"] else (other, team))
 
 
 def html_for(d: dict) -> str:
@@ -130,32 +139,34 @@ def html_for(d: dict) -> str:
     t = picks[0]
     chips = []
     if t.get("value") is not None:
-        chips.append(f'<span class="edge-chip green">Value: {e(str(t["value_team"]))} @ {t["value_odds"]:.2f} '
+        chips.append(f'<span class="edge-chip green">Value: {e(N.nick(str(t["value_team"])))} @ {t["value_odds"]:.2f} '
                      f'(+{t["value"]:.1%})</span>')
     if t["confidence"]:
         chips.append(f'<span class="edge-chip {CONF_COLOR.get(t["confidence"], "gray")}">{e(t["confidence"])}</span>')
     if not t["lineup_complete"]:
         chips.append('<span class="edge-chip orange">Lineup incomplete</span>')
-    meta = [f'{t["tip_et"]} ET']
+    meta = [f'{t["tip"]} (Ghana time)']
     if t["margin"] is not None:
         meta.append(f'margin {abs(t["margin"]):.1f}')
     if t["total"] is not None:
         from nba_edge.active_models import short_version
         meta.append(f'total {t["total"]:.0f} ({e(short_version(t.get("total_model")))})')
+    team, game = _names(t)
     parts.append(
         f'<div class="edge-spot"><div class="edge-spot-tag">{e(t["spotlight"])}</div><div class="edge-spot-body">'
-        f'{_ring(t["prob"])}<div class="edge-spot-text"><div class="edge-spot-pick">{e(t["pick"])}</div>'
-        f'<div class="edge-spot-vs">{"vs" if t["pick_home"] else "@"} {e(t["opp"])}</div>'
+        f'{_ring(t["prob"])}<div class="edge-spot-text"><div class="edge-spot-pick">{e(team)}</div>'
+        f'<div class="edge-spot-vs">{e(game)}</div>'
         f'<div class="edge-meta">{" · ".join(meta)}</div><div class="edge-foot">{"".join(chips)}</div>'
         '</div></div></div>')
     if len(picks) > 1:
         cards = []
         for x in picks[1:]:
-            edge = (f'<span class="edge-chip green">Value {e(str(x["value_team"]))} @ {x["value_odds"]:.2f}</span>'
+            edge = (f'<span class="edge-chip green">Value {e(N.nick(str(x["value_team"])))} @ {x["value_odds"]:.2f}</span>'
                     if x.get("value") is not None else "")
+            team, game = _names(x)
             cards.append(
-                f'<div class="edge-mini">{_ring(x["prob"], 58)}<div><div class="edge-mini-pick">{e(x["pick"])}</div>'
-                f'<div class="edge-meta">{"vs" if x["pick_home"] else "@"} {e(x["opp"])} · {x["tip_et"]}</div>'
+                f'<div class="edge-mini">{_ring(x["prob"], 58)}<div><div class="edge-mini-pick">{e(team)}</div>'
+                f'<div class="edge-meta">{e(game)}</div><div class="edge-meta">{x["tip"]}</div>'
                 f'{edge}</div></div>')
         parts.append(f'<div class="edge-rail-k">More picks · swipe</div><div class="edge-rail">{"".join(cards)}</div>')
     parts.append("</div>")
@@ -164,5 +175,5 @@ def html_for(d: dict) -> str:
 
 def render() -> None:
     from nba_edge.ui.data import db_key
-    d = _cached(db_key(), datetime.now(UTC).strftime("%Y-%m-%dT%H:%M")[:15])  # refresh at least every 10 min
+    d = _tonight(db_key(), datetime.now(UTC).strftime("%Y-%m-%dT%H:%M")[:15])  # refresh at least every 10 min
     st.markdown(html_for(d), unsafe_allow_html=True)

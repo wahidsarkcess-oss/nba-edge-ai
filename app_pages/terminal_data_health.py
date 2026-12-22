@@ -4,6 +4,9 @@ information for upcoming games, stale fixtures and settlement status. Stored rec
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
+from nba_edge.mixed_slip import kickoff_gh
+from nba_edge.ui import ghana
 from nba_edge.ui import terminal_view as V
 
 db = V.key()
@@ -31,9 +34,9 @@ if tab_src.open:   # lazy tab: only the open tab loads its data
         else:
             st.dataframe(pd.DataFrame({
                 "Source": fresh["source"], "State": fresh["state"], "Reported status": fresh["status_reported"],
-                "Last successful update (ET)": V.et_time(fresh["last_success_utc"], "%b %d %I:%M %p"),
+                "Last successful update (Ghana)": ghana.times(fresh["last_success_utc"]),
                 "Age (hours)": fresh["age_hours"], "Expected within (hours)": fresh["limit_hours"],
-                "Last failure (ET)": V.et_time(fresh["last_failure_utc"], "%b %d %I:%M %p")}),
+                "Last failure (Ghana)": ghana.times(fresh["last_failure_utc"])}),
                 hide_index=True, width="stretch")
         if len(stale_src):
             st.caption("Stale: " + ", ".join(stale_src["source"]) + ".")
@@ -44,28 +47,28 @@ if tab_fail.open:   # lazy tab: only the open tab loads its data
         if f.empty:
             st.success("No feed run failed in the last 7 days.", icon=":material/check_circle:")
         else:
-            st.dataframe(pd.DataFrame({"When (ET)": V.et_time(f["at_utc"], "%b %d %I:%M %p"), "Feed": f["feed"],
+            st.dataframe(pd.DataFrame({"When (Ghana)": ghana.times(f["at_utc"]), "Feed": f["feed"],
                                        "Step": f["operation"], "Status": f["status"], "Error": f["error"]}),
                          hide_index=True, width="stretch")
 
 if tab_miss.open:   # lazy tab: only the open tab loads its data
     with tab_miss:
-        m = h["missing"]
+        m = N.rows(h["missing"])
         if m.empty:
             st.success("Every game in the next 36 hours has its prediction, lineup and price stored.",
                        icon=":material/check_circle:")
         else:
-            st.dataframe(pd.DataFrame({"Start (ET)": V.et_time(m["start_utc"]), "Sport": m["sport"],
+            st.dataframe(pd.DataFrame({"Start (Ghana)": m["start_utc"].map(kickoff_gh), "Sport": m["sport"],
                                        "Competition": m["competition"], "Match": m["match"], "Missing": m["missing"]}),
                          hide_index=True, width="stretch")
 
 if tab_stale.open:   # lazy tab: only the open tab loads its data
     with tab_stale:
-        s = h["stale"]
+        s = N.rows(h["stale"])
         if s.empty:
             st.success("Every game that started more than 6 hours ago has a final result.", icon=":material/check_circle:")
         else:
-            st.dataframe(pd.DataFrame({"Start (ET)": V.et_time(s["tipoff_utc"], "%b %d %I:%M %p"), "Sport": s["sport"],
+            st.dataframe(pd.DataFrame({"Start (Ghana)": s["tipoff_utc"].map(kickoff_gh), "Sport": s["sport"],
                                        "Competition": s["competition"], "Match": s["match"], "Status": s["status"],
                                        "Hours since start": s["hours_since_start"]}), hide_index=True, width="stretch")
 
@@ -85,6 +88,6 @@ if tab_alert.open:   # lazy tab: only the open tab loads its data
             st.success("No open data alerts.", icon=":material/check_circle:")
         else:
             st.dataframe(pd.DataFrame({"Severity": a["severity"], "Type": a["category"], "Message": a["message"],
-                                       "First seen (ET)": V.et_time(a["first_seen_utc"], "%b %d %I:%M %p"),
-                                       "Last seen (ET)": V.et_time(a["last_seen_utc"], "%b %d %I:%M %p")}),
+                                       "First seen (Ghana)": ghana.times(a["first_seen_utc"]),
+                                       "Last seen (Ghana)": ghana.times(a["last_seen_utc"])}),
                          hide_index=True, width="stretch")

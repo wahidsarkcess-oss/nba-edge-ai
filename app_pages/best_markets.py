@@ -8,7 +8,7 @@ import streamlit as st
 
 from nba_edge import best_markets as B
 from nba_edge import price_check
-from nba_edge.leagues import LEAGUES
+from nba_edge import sportybet_names as N
 from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import fresh
 
@@ -66,8 +66,13 @@ up = B.upcoming(picks, now, {"24 hours": 24, "3 days": 72, "7 days": 168}[window
 
 
 def _card(g: pd.DataFrame) -> str:
-    r = g.iloc[0]
-    comp = "NBA" if r["sport"] == "NBA" else LEAGUES[r["league"]]["label"]
+    r = g.iloc[0].to_dict()
+    if r["sport"] == "Football":                                  # team and league names as on SportyBet
+        name, comp = N.text(r["league"], r["match"], r["match"]), N.competition(r["league"])
+        find = N.find(r["league"], r["match"], "Over/Under")
+    else:
+        name, comp = N.home_first(r["match"]), "NBA"
+        find = N.find("nba", name)
     basis = {"odds": "from bookmaker odds", "average": "from league average", "model": "from the app's model"}[r["basis"]]
     stats = ""
     for p in g.to_dict(orient="records"):
@@ -76,9 +81,10 @@ def _card(g: pd.DataFrame) -> str:
                   f'<div class="v">{p["prob"]:.0%}</div>'
                   f'<div class="edge-meta">needs odds above {B.fair_odds(p["prob"]):.2f}{price}</div></div>')
     return (f'<div class="edge-card"><div class="edge-card-head"><div>'
-            f'<div class="edge-teams">{html.escape(str(r["match"]))}</div>'
+            f'<div class="edge-teams">{html.escape(str(name))}</div>'
             f'<div class="edge-meta">{html.escape(comp)} · {html.escape(kickoff_gh(r["t"]))} (Ghana time) · {basis}</div>'
-            f'</div></div><div class="edge-stats edge-stats-2">{stats}</div></div>')
+            f'</div></div><div class="edge-stats edge-stats-2">{stats}</div>'
+            f'<div class="edge-meta">{html.escape(find)}</div></div>')
 
 
 matches = [g for _, g in up.groupby(["t", "sport", "league", "game_id"], sort=False)]

@@ -22,6 +22,7 @@ from statistics import median
 
 import pandas as pd
 
+from nba_edge import sportybet_names as N
 from nba_edge.db import get_connection, init_db, read_sql
 
 
@@ -130,7 +131,7 @@ def mark_sent(keys: list[str], db_path=None) -> None:
 
 def line_move_message(db_path=None, now=None) -> tuple[str, str, list[str]] | None:
     """(title, body, keys) for moves not alerted yet, or None. Call ``mark_sent(keys)`` after sending."""
-    from nba_edge.cloud.notify import ET
+    from nba_edge.cloud.notify import starts
     init_db(db_path)
     moves = find_moves(db_path, now)
     done = _sent([m["key"] for m in moves], db_path)
@@ -139,10 +140,10 @@ def line_move_message(db_path=None, now=None) -> tuple[str, str, list[str]] | No
         return None
     lines = []
     for m in sorted(moves, key=lambda x: x["tipoff_utc"]):
-        tip = _ts(m["tipoff_utc"]).tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET"
         icon = "📈" if m["direction"] == "toward" else "📉"
         edge = (m["model_prob"] - m["market_now"]) * 100
-        lines.append(f"{icon} **{m['game']}** {tip} - pick {m['pick']} {m['model_prob']:.0%}\n"
+        lines.append(f"{icon} **{N.home_first(m['game'])}** {starts(m['tipoff_utc'])} - pick {N.nba(m['pick'])} "
+                     f"{m['model_prob']:.0%}\n"
                      f"  market {m['market_before']:.0%} → {m['market_now']:.0%} ({m['move_pp']:+.1f} pp, "
                      f"{m['direction']} the pick); best price {m['best_odds_before']:.2f} → "
                      f"{m['best_odds_now']:.2f}; edge now {edge:+.1f} pp")

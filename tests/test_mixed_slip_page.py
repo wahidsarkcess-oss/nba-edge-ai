@@ -93,7 +93,7 @@ def test_every_leg_shows_sport_event_market_selection_kickoff_and_status(monkeyp
     text = _text(at)
     assert calls == [3]                                                 # the Accumulator Builder's own window
     assert at.session_state["acc_legs"] == legs                         # the selection is never changed
-    for expected in ("Sport: Basketball (NBA)", "New York Knicks @ Boston Celtics", "Winner, including overtime",
+    for expected in ("Sport: Basketball (NBA)", "Boston Celtics vs New York Knicks", "Winner, including overtime",
                      "Selection: Home: Boston Celtics", "Sport: Football (Soccer)", "Arsenal vs Everton",
                      "Total goals over/under 2.5 (90 minutes)", "Selection: Over 2.5",
                      "Selection: 1X: Hearts of Oak or draw", f"Kick-off (Ghana time): {M.kickoff_gh(T)}",
@@ -237,7 +237,7 @@ def test_leg_that_drops_out_after_being_seen_is_still_named(monkeypatch):
     st.cache_data.clear()
     at.run()
     assert not at.exception and not at.success and not _combined_shown(at)
-    assert "Arsenal vs Everton · Premier League" in _text(at)
+    assert "Arsenal vs Everton · England - Premier League" in _text(at)
     assert "no longer in the app's list of upcoming games" in _text(at)
 
 

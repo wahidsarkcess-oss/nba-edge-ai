@@ -17,6 +17,7 @@ import pandas as pd
 
 from nba_edge import accumulator as A
 from nba_edge import mixed_slip as M
+from nba_edge import sportybet_names as N
 from nba_edge.system_operator import constraints as C
 
 API = 5   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
@@ -167,7 +168,7 @@ def walkthrough(kind: str, slip: dict) -> list[str]:
     """One line per leg, as saved: match, selection, kick-off (Ghana time), probability and price at saving, and the
     app's provisional result."""
     lines = []
-    for i, leg in enumerate(slip.get("legs", []), 1):
+    for i, leg in enumerate(map(N.row, slip.get("legs", [])), 1):          # football names as on SportyBet
         prob = leg.get("prob", leg.get("model_prob"))
         price = leg.get("price", leg.get("reference_price"))
         sb = leg.get("sportybet_odds")

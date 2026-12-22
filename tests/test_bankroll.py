@@ -153,7 +153,7 @@ def test_morning_briefing_yesterday_and_today(edb, monkeypatch):
     from nba_edge.cloud import notify
     monkeypatch.setenv("NBA_EDGE_LEAGUES", "none")
     _eligible_game(edb, p=0.6, home_won=True)                                   # LAL @ BOS, Fri Jan 9, BOS won
-    later = TIP + timedelta(days=1, minutes=30)                                 # Sat Jan 10, 7:30 PM ET
+    later = TIP + timedelta(days=1, minutes=30)                                 # Sat Jan 10, 7:30 PM in New York
     _fixture(edb, "0022500701", NYK, MIA, tip=later)
     _predict(edb, "0022500701", NYK, MIA, TIP, 0.70, tip=later)
     _predict(edb, "0022500701", NYK, MIA, TIP + timedelta(hours=1), 0.40, "v_newer", tip=later)  # later: not the record
@@ -163,10 +163,12 @@ def test_morning_briefing_yesterday_and_today(edb, monkeypatch):
     now = datetime(2026, 1, 10, 13, 7, tzinfo=UTC)                              # 8:07 AM ET report
     title, body = notify.morning_message(edb, now=now)
     assert title == "Morning briefing · Sat Jan 10: NBA 1 of 1 right yesterday"
-    assert "**Yesterday (Fri Jan 9)**" in body and "🏀 **NBA: 1 of 1 picks right**  \n✅ LAL" in body
-    assert "picked BOS" in body and "📈 **Moneyline so far**" in body and "ROI +80.0%" in body
+    assert "**Yesterday (Fri Jan 9)**" in body and ("🏀 **NBA: 1 of 1 picks right**  \n✅ Boston Celtics 110-100 "
+                                                    "Los Angeles Lakers · picked Celtics") in body
+    assert "📈 **Moneyline so far**" in body and "ROI +80.0%" in body
     assert "**Today's most likely pick**" in body
-    assert "1. 🏀 **New York Knicks to win** · 70% likely  \nMIA @ NYK · 7:30 PM ET" in body   # earliest = record
+    assert ("1. 🏀 **New York Knicks to win** · 70% likely  \n"                                 # earliest = record
+            "New York Knicks vs Miami Heat · Sun 00:30 Ghana time") in body
     assert "90%" not in body and "Boston Celtics to win" not in body          # tomorrow's game is not today's
     assert body.index("**Yesterday") < body.index("**Today's") and "not betting advice" in body
     # nothing settled and nothing upcoming: no message

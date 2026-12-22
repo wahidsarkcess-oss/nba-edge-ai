@@ -6,11 +6,14 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.leagues import LEAGUES, SOCCER
 from nba_edge.leagues.goals import (EXTRA, INDICATORS, MARKETS, TOP_MIN_PASSES, VALUE_MIN_EDGE_PP, market_calibration,
                                     reason, screen, top_picks, top_record, track_record, value_label, value_record)
+from nba_edge.mixed_slip import kickoff_gh, sportybet_wording
+from nba_edge.ui import ghana
 
-ET = ZoneInfo("America/New_York")
+ET = ZoneInfo("America/New_York")   # the day of the lists and of the Top 10 record; times are shown in Ghana time
 
 st.caption("Every fixture is screened the same way from data available before kick-off: six indicators over each "
            "team's last 10 matches, and an **estimated probability = the competition's rate over the last year + "
@@ -41,12 +44,13 @@ def fixtures_view(kind: str, key: str) -> None:
     with st.container(horizontal=True, vertical_alignment="bottom"):
         window = st.segmented_control("When", ["Today", "Tomorrow", "Next 3 days"], default="Today",
                                       key=f"{key}_when") or "Today"
-        chosen = st.multiselect("Competitions", comps, format_func=lambda k: LEAGUES[k]["label"],
+        chosen = st.multiselect("Competitions", comps, format_func=N.competition,
                                 placeholder="All competitions", key=f"{key}_comps", width=360)
         min_pass = st.select_slider("Screens passed (min)", options=list(range(0, 7)), value=0, key=f"{key}_min")
     today = now.astimezone(ET).date()
     start, end = {"Today": (today, today), "Tomorrow": (today + timedelta(days=1),) * 2,
                   "Next 3 days": (today, today + timedelta(days=2))}[window]
+    st.caption(f"Matches from {ghana.hours(start, end)}.")
     v = df[df["league"].isin(chosen or comps) & (df["status"] == "scheduled") & (df["t"] > now)].copy()
     v["day"] = v["t"].dt.tz_convert(ET).dt.date
     v = v[(v["day"] >= start) & (v["day"] <= end)]
@@ -69,22 +73,24 @@ def fixtures_view(kind: str, key: str) -> None:
 
 
 def report_card(r: dict) -> None:
-    tip = r["t"].tz_convert(ET).strftime("%a %b %d, %I:%M %p ET")
+    match = f"{r['home_name']} vs {r['away_name']}"
     with st.container(border=True):
-        st.markdown(f"**{r['home_name']} vs {r['away_name']}**  \n"
-                    f":gray[{LEAGUES[r['league']]['label']} · {tip}]")
+        st.markdown(f"**{N.text(r['league'], match, match)}**  \n"
+                    f":gray[{N.competition(r['league'])} · {kickoff_gh(r['t'])} (Ghana time)]")
         left, right = st.columns([1, 1])
         with left:
             st.dataframe(pd.DataFrame({"Market": list(MARKETS.values()),
                                        "Estimated probability": [r[f"p_{m}"] for m in MARKETS]}),
                          hide_index=True, width="stretch", column_config={
-                             "Estimated probability": st.column_config.ProgressColumn(format="%.0f%%", min_value=0,
+                             "Estimated probability": st.column_config.ProgressColumn(format="percent", min_value=0,
                                                                                       max_value=1)})
         with right:
             passes = "-" if pd.isna(r["passes"]) else f"{int(r['passes'])}/6"
             st.markdown(f"**Best statistical selection:** {MARKETS[r['best']]}  \n"
                         f"**Risk assessment:** {r['risk']}  \n"
                         f"**Screens passed:** {passes}")
+            _, market, button = sportybet_wording("Soccer", r["best"], match)
+            st.caption(N.find(r["league"], match, market, button))
             st.caption(f"Reason: {reason(r)}")
             if value_label(r):
                 ln = r["total_line"]
@@ -95,7 +101,7 @@ def report_card(r: dict) -> None:
             st.dataframe(pd.DataFrame({"Market": list(EXTRA.values()),
                                        "Estimated probability": [r[f"p_{m}"] for m in EXTRA]}),
                          hide_index=True, width="stretch", column_config={
-                             "Estimated probability": st.column_config.ProgressColumn(format="%.0f%%", min_value=0,
+                             "Estimated probability": st.column_config.ProgressColumn(format="percent", min_value=0,
                                                                                       max_value=1)})
             src = ("the soccer model's home / draw / away probabilities" if r.get("dc_source") == "model"
                    else "the competition's rate (no model prediction for this match yet)")
@@ -123,6 +129,7 @@ with tab_top:
     today = now.astimezone(ET).date()
     days = {"Today": [today], "Tomorrow": [today + timedelta(days=1)],
             "Next 3 days": [today + timedelta(days=i) for i in range(3)]}[when]
+    st.caption(f"Matches from {ghana.hours(days[0], days[-1])}.")
     top = top_picks(df, days, now=now)
     rec = top_record(df, since=(now - timedelta(days=90)).date())
     if len(rec):
@@ -134,14 +141,17 @@ with tab_top:
     if top.empty:
         st.info("No upcoming fixture passes enough screens for this day yet.", icon=":material/info:")
     else:
-        tip = top["t"].dt.tz_convert(ET).dt.strftime("%a %I:%M %p")
+        shown = N.rows(top)          # team and league names as on SportyBet
+        # the first three columns are as wide as a phone, so the pick and its chance need no swiping
         st.dataframe(pd.DataFrame({
-            "#": range(1, len(top) + 1), "Match": top["home_name"] + " vs " + top["away_name"],
-            "Competition": top["league"].map(lambda k: LEAGUES[k]["label"]), "Kick-off (ET)": tip,
-            "Best selection": top["best"].map(MARKETS), "Estimate": top["best_prob"],
-            "Screens": top["passes"].astype(int).astype(str) + "/6", "Risk": top["risk"]}),
-            hide_index=True, width="stretch", column_config={
-                "Estimate": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=1)})
+            "Match": shown["home_name"] + " vs " + shown["away_name"], "Best selection": top["best"].map(MARKETS),
+            "Estimate": top["best_prob"], "Kick-off (Ghana)": top["t"].map(kickoff_gh),
+            "Competition": top["league"].map(N.competition),
+            "Screens": top["passes"].astype(int).astype(str) + "/6", "Risk": top["risk"],
+            "#": range(1, len(top) + 1)}),
+            hide_index=True, width="stretch", height="content", row_height=66, column_config={    # over 64 px: text wraps
+                "Match": st.column_config.TextColumn(width=165), "Best selection": st.column_config.TextColumn(width=105),
+                "Estimate": st.column_config.NumberColumn(format="percent", width=75)})
         st.caption("Full reports:")
         for r in top.to_dict(orient="records"):
             report_card(r)
@@ -163,10 +173,11 @@ with tab_market:
     if up.empty:
         st.info("No upcoming fixture with a priced line disagrees by enough.", icon=":material/info:")
     else:
+        shown = N.rows(up)
         st.dataframe(pd.DataFrame({
-            "Match": up["home_name"] + " vs " + up["away_name"],
-            "Competition": up["league"].map(lambda k: LEAGUES[k]["label"]),
-            "Kick-off (ET)": up["t"].dt.tz_convert(ET).dt.strftime("%a %I:%M %p"),
+            "Match": shown["home_name"] + " vs " + shown["away_name"],
+            "Competition": up["league"].map(N.competition),
+            "Kick-off (Ghana)": up["t"].map(kickoff_gh),
             "Side": [value_label(r) for r in up.to_dict(orient="records")],
             "Price": up["value_price"],
             "Market": [o if s == "over" else u for s, o, u in zip(up["value_side"], up["mkt_over"], up["mkt_under"])],

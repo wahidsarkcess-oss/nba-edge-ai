@@ -5,11 +5,12 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import search as S
+from nba_edge import sportybet_names as N
 from nba_edge import terminal as T
 from nba_edge.system_operator import knowledge as K
 from nba_edge.teams import NBA_TEAMS
 from nba_edge.ui import data as D
-from nba_edge.ui import glass
+from nba_edge.ui import ghana, glass
 from nba_edge.ui import terminal_view as V
 
 PAST_DAYS, NEXT_DAYS = 14, 3
@@ -77,9 +78,9 @@ if len(rows):
     upcoming = int((rows["status"] != "settled").sum())
     st.subheader(f"Stored predictions · {len(rows)}")
     first, last = today - pd.Timedelta(days=PAST_DAYS), today + pd.Timedelta(days=NEXT_DAYS)
-    st.caption(f"{upcoming} upcoming, {len(rows) - upcoming} settled, from {first:%b %d} to {last:%b %d} (US Eastern "
-               "days). Upcoming NBA games show the combined chance (mostly bookmaker odds, partly the model); "
+    st.caption(f"{upcoming} upcoming, {len(rows) - upcoming} settled, from {ghana.hours(first, last)}. "
+               "Upcoming NBA games show the combined chance (mostly bookmaker odds, partly the model); "
                "settled games show the model's own.")
-    glass.prediction_cards(rows, key="search_cards")
+    glass.prediction_cards(N.rows(rows), key="search_cards")          # football names as on SportyBet
 elif codes:
     st.caption("No stored predictions for this team in the last two weeks or the next three days.")

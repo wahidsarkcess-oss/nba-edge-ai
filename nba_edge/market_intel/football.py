@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES
 from nba_edge.market_intel.distributions import football_grid, grid_stats
@@ -88,7 +89,8 @@ def _base(pred: dict, market: str, selection: str, line, odds, when, age, provid
     return {"sport": "football", "league": pred["league"], "game_id": pred["game_id"],
             "prediction_id": int(pred["prediction_id"]), "model_version": pred.get("model_version"),
             "game_date": str(pred.get("game_date"))[:10], "tipoff_utc": pred.get("tipoff_utc"),
-            "matchup": f"{pred.get('away_name') or pred.get('away_abbr')} @ {pred.get('home_name') or pred.get('home_abbr')}",
+            "matchup": " @ ".join(str(N.team(pred["league"], pred.get(f"{s}_name")) or pred.get(f"{s}_abbr"))
+                                  for s in ("away", "home")),          # names as on SportyBet
             "market": market, "selection": selection, "line": line, "bookmaker": provider and f"{provider} (ESPN)",
             "provider": "espn" if odds else None, "odds": odds, "odds_time_utc": when, "odds_age_minutes": age,
             "fair_book": None, "overround": None, "market_complete": False, "mapping_ok": True, "shares": None,

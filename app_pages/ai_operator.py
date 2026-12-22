@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import access, saved_requests
+from nba_edge import sportybet_names as N
 from nba_edge.system_operator import freshness
 from nba_edge.ui import fresh
 from nba_edge.ui import terminal_view as V
@@ -165,7 +166,8 @@ if res.kind in ("saved", "walkthrough"):
                         "**Closest saved slips (same date or same number of legs)**")
             _slips_table(res.saved_matches, with_kind=True)
         if res.walkthrough:
-            st.caption("Read back exactly as saved. Results are the app's provisional grading from stored scores.")
+            st.caption("Read back as saved, with football teams named as on SportyBet. Results are the app's "
+                       "provisional grading from stored scores.")
         st.stop()
     accs, mixed = saved.get("accumulators", []), saved.get("mixed", [])
     if not accs and not mixed and not saved.get("errors"):
@@ -238,10 +240,10 @@ with st.expander(f"Excluded ({len(p.excluded):,} of {p.pool_rows:,} pool selecti
         st.markdown(f"**{s['reason']}** - {s['count']:,}" + (f" (e.g. {'; '.join(s['examples'])})"
                                                               if s["examples"] else ""))
     if len(p.excluded):
-        ex = p.excluded
+        ex = N.rows(p.excluded.head(500))      # team names as on SportyBet
         st.dataframe(pd.DataFrame({"Pool rank": ex["rank"], "Sport": ex["sport"].replace({"Soccer": "Football"}),
                                    "Fixture": ex["match"], "Market": ex["market"], "System probability": ex["prob"],
-                                   "Reference odds": ex["price"], "Why excluded": ex["reason"]}).head(500),
+                                   "Reference odds": ex["price"], "Why excluded": ex["reason"]}),
                      hide_index=True, width="stretch", column_config={
                          "System probability": pct, "Reference odds": st.column_config.NumberColumn(format="%.2f")})
 

@@ -30,14 +30,18 @@ About 5 minutes of setup.
      - `Content-Type: application/json`
    - Request body: `{"ref":"main","inputs":{"job":"auto"}}`
    - Time zone: **UTC**
-4. Create two jobs with the same request and these schedules (UTC). Together they are 11 runs a day, about
-   680 billed minutes a month (each run bills 2 minutes). The 2,000 free minutes of a private repository are
+4. Create three jobs with the same request and these schedules (UTC). Together they are 12 runs a day, about
+   740 billed minutes a month (each run bills 2 minutes). The 2,000 free minutes of a private repository are
    shared by every private repository on the account, so keep the clock at this size or smaller:
 
    | Job | Minutes | Hours (UTC) | Why |
    |---|---|---|---|
    | Game window | 7, 37 | 23, 0–3 | pregame re-checks, closing odds, line moves, results |
+   | Morning message | 0 | 6 | the Risky Picks message (sent by the first run from 6:00 on) |
    | Daily run | 7 | 15 | daily run (first run after 10:00 ET) |
+
+   Already have the Game window job? Adding 6 to its hours does the same as the Morning message job, with no token to
+   copy.
 
    Don't run it every 15 minutes: in December 2026 a 15-minute clock (20 runs a night) plus the old 37-slot
    GitHub schedule used the account's whole monthly allowance by Dec 13. The pregame re-check looks 90 minutes

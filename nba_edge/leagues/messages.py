@@ -14,7 +14,8 @@ import pandas as pd
 from nba_edge.leagues import LEAGUES
 from nba_edge.leagues.daily import load_predictions
 
-ET = ZoneInfo("America/New_York")
+ET = ZoneInfo("America/New_York")   # the day of the message
+GH = ZoneInfo("Africa/Accra")       # the times in it
 
 
 def _pick(r) -> tuple[str, float, float | None]:
@@ -25,17 +26,17 @@ def _pick(r) -> tuple[str, float, float | None]:
 
 
 def _game(r) -> str:
-    """'Buffalo Bills @ Kansas City Chiefs' (full names; codes when a name is missing)."""
-    return f"{r.get('away_name') or r['away_abbr']} @ {r.get('home_name') or r['home_abbr']}"
+    """'Kansas City Chiefs vs Buffalo Bills': the home team first (full names; codes when a name is missing)."""
+    return f"{r.get('home_name') or r['home_abbr']} vs {r.get('away_name') or r['away_abbr']}"
 
 
 def _score(r, league: str) -> str:
-    """', pred BUF 24-27 KC' - predicted score, away first (soccer and hockey to one decimal)."""
+    """', pred 27-24' - predicted score, home first like the game (soccer and hockey to one decimal)."""
     a, h = r.get("pred_away_pts"), r.get("pred_home_pts")
     if a is None or h is None or pd.isna(a) or pd.isna(h):
         return ""
     dec = 1 if LEAGUES[league].get("three_way") else LEAGUES[league].get("decimals", 0)
-    return f", pred {a:.{dec}f}-{h:.{dec}f}"
+    return f", pred {h:.{dec}f}-{a:.{dec}f}"
 
 
 def picks_message(league: str, db_path=None, now: datetime | None = None, top: int = 12) -> tuple[str, str] | None:
@@ -55,7 +56,7 @@ def picks_message(league: str, db_path=None, now: datetime | None = None, top: i
     lines = []
     for r in p.sort_values("conf", ascending=False).head(top).to_dict(orient="records"):
         team, prob, price = _pick(r)
-        t = pd.Timestamp(r["tipoff_utc"]).tz_convert(ET).strftime("%I:%M %p").lstrip("0")
+        t = f"{pd.Timestamp(r['tipoff_utc']).tz_convert(GH):%a %H:%M}"
         lines.append(f"**{_game(r)}** {t} - {team} {prob:.0%}"
                      + (f" @ {price:.2f}" if price else "")
                      + _score(r, league))
@@ -70,8 +71,8 @@ def picks_message(league: str, db_path=None, now: datetime | None = None, top: i
                 f"({r['ou_prob']:.0%}) · model {r['pred_total']:.{dec}f}" for r in ou.head(top).to_dict(orient="records")]
         body += "\n\n**🎯 Over / Under**\n" + "\n".join(rows) + (
             f"\n…and {len(ou) - top} more in the app." if len(ou) > top else "")
-    body += ("\n\n_Tracking mode: the model's picks are recorded with the price at prediction time; no edge is "
-             "claimed until the live record shows one. Informational only._")
+    body += ("\n\n_Times are Ghana time. Tracking mode: the model's picks are recorded with the price at prediction "
+             "time; no edge is claimed until the live record shows one. Informational only._")
     short = LEAGUES[league]["short"]
     return f"{short}: {len(p)} game(s) today, {with_odds} with odds (tracking)", body
 

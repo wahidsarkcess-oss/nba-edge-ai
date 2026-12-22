@@ -250,12 +250,13 @@ def nba_table(live: pd.DataFrame, fit) -> pd.DataFrame:
 
 def football_table(live: pd.DataFrame, fits: dict, second_half: float = SECOND_HALF_SHARE) -> pd.DataFrame:
     """One row per live football game; ``fits`` maps league -> Dixon-Coles fit (or None)."""
-    from nba_edge.leagues import LEAGUES
+    from nba_edge import sportybet_names as N
     rows = []
     for r in live.itertuples():
         f = fits.get(r.league)
-        base = {"League": LEAGUES.get(r.league, {}).get("label", r.league),
-                "Game": f"{r.home_name} vs {r.away_name}", "Score": f"{r.home_goals}-{r.away_goals}",
+        base = {"League": N.competition(r.league),            # team and league names as on SportyBet
+                "Game": f"{N.team(r.league, r.home_name)} vs {N.team(r.league, r.away_name)}",
+                "Score": f"{r.home_goals}-{r.away_goals}",
                 "Minute": r.clock_text}
         if f is None or not (f.known(r.home_id) and f.known(r.away_id)):
             rows.append(base | dict.fromkeys(("Home", "Draw", "Away", "Over 2.5", "Both score")))

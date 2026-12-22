@@ -14,6 +14,9 @@ from collections.abc import Iterable
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
+from nba_edge.mixed_slip import kickoff_gh
+
 NA = "Not available"
 STRONG = "strong"      # the confidence label that gets the gold highlight
 
@@ -127,15 +130,24 @@ def _stat(k: str, v: str | None, sub: str | None = None) -> str:
 
 
 def _time(ts) -> str:
-    if _missing(ts):
-        return "Start time not stored"
-    t = pd.Timestamp(ts)
-    t = t.tz_localize("UTC") if t.tzinfo is None else t
-    return t.tz_convert("America/New_York").strftime("%a %d %b · %I:%M %p ET")
+    return "Start time not stored" if _missing(ts) else f"{kickoff_gh(ts)} (Ghana time)"
+
+
+def _directions(r: dict, pick) -> str:
+    """What to search and tap on SportyBet for the pick the card shows, while the game has not started."""
+    home, away, start = r.get("home"), r.get("away"), r.get("start_utc")
+    if r.get("status") == "settled" or any(_missing(v) for v in (home, away, pick, start)):
+        return ""
+    if pd.Timestamp(start) <= pd.Timestamp.now(tz="UTC"):
+        return ""
+    side = {home: "home", away: "away", "Draw": "draw"}.get(pick, "")
+    way = N.directions(r.get("league"), home, away, side)
+    return f'<div class="edge-meta">{esc(way)}</div>' if way else ""
 
 
 def prediction_card_html(r) -> str:
-    """One glass prediction card from a row of ``nba_edge.terminal.predictions``."""
+    """One glass prediction card from a row of ``nba_edge.terminal.predictions`` as ``sportybet_names.row`` shows it:
+    home team first, football and NBA alike."""
     r = dict(r)
     home, away, pick = r.get("home"), r.get("away"), r.get("pick")
     football = r.get("sport") == "Football"
@@ -149,7 +161,7 @@ def prediction_card_html(r) -> str:
         prob, conf = pct(max(combined, 1 - combined)), combined_label(combined, conf, r["p_home"])
     strong = conf == STRONG
 
-    def team(name, side):   # side: "left" or "right" (NBA shows away @ home, football home v away)
+    def team(name, side):   # side: "left" (home) or "right" (away)
         cls = "edge-pc-team " + side + (" pick" if not _missing(pick) and name == pick else "")
         mono = monogram(name)
         mono = mono[:1] if mono == str(name) else mono   # a short code is already the label: badge its initial
@@ -161,14 +173,9 @@ def prediction_card_html(r) -> str:
         chips.append(f'<span class="edge-chip {"gold" if strong else "gray"}">{esc(conf)}</span>')
     chips.append(f'<span class="edge-chip {colour}">{label}</span>')
 
-    if football:
-        score = (f"{num(r.get('pred_home'), '{:.1f}')}-{num(r.get('pred_away'), '{:.1f}')}"
-                 if num(r.get("pred_home")) and num(r.get("pred_away")) else None)
-        score_k, total = "Expected goals", num(r.get("pred_total"), "{:.2f}")
-    else:
-        score = (f"{num(r.get('pred_away'))}-{num(r.get('pred_home'))}"
-                 if num(r.get("pred_home")) and num(r.get("pred_away")) else None)
-        score_k, total = "Score (away-home)", num(r.get("pred_total"), "{:.1f}")
+    points = [num(r.get(k), "{:.1f}" if football else "{:.0f}") for k in ("pred_home", "pred_away")]   # home first
+    score, score_k = "-".join(points) if all(points) else None, "Expected goals" if football else "Predicted score"
+    total = num(r.get("pred_total"), "{:.2f}" if football else "{:.1f}")
     lo, hi = num(r.get("total_lo")), num(r.get("total_hi"))
     lineup = r.get("lineup")
     stats = "".join([
@@ -194,13 +201,11 @@ def prediction_card_html(r) -> str:
         f'<div class="edge-card edge-pcard{" gold-glow" if strong else ""}">'
         f'<div class="edge-pc-top"><span class="edge-meta">{esc(_time(r.get("start_utc")))}</span>'
         f'<span class="edge-foot">{"".join(chips)}</span></div>'
-        f'<div class="edge-pc-teams">{team(home if football else away, "left")}'
-        f'<span class="edge-pc-vs">{"V" if football else "@"}</span>'
-        f'{team(away if football else home, "right")}</div>'
+        f'<div class="edge-pc-teams">{team(home, "left")}<span class="edge-pc-vs">V</span>{team(away, "right")}</div>'
         f'<div class="edge-pc-call"><div><div class="k">Predicted winner</div>'
         f'<div class="pick">{esc(pick) if not _missing(pick) else NA}</div></div>'
         f'<div class="edge-pc-prob"><div class="k">Win probability</div>'
-        f'<div class="prob">{prob or "–"}</div></div></div>'
+        f'<div class="prob">{prob or "–"}</div></div></div>{_directions(r, pick)}'
         f'<div class="edge-stats edge-stats-4">{stats}</div>'
         f'<div class="edge-pc-why">{why}</div>{warn_html}'
         f'<div class="edge-card-foot edge-foot">{foot_l}{foot_r}</div>'

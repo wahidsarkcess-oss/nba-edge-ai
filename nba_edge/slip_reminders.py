@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from nba_edge import sportybet_names as N
+
 MAX_LEFT = 2          # a slip with at most this many legs still to play...
 KINDS = {"accumulator": "Accumulator", "mixed": "Mixed SportyBet slip"}
 
@@ -58,6 +60,7 @@ def _kick(t) -> str:
 
 def leg_line(leg: dict, now=None) -> str:
     """'A vs B - Over 1.5 goals: kicks off Sat Dec 20 19:45 (Ghana time)', or 'in play or awaiting the result'."""
+    leg = N.row(leg)                         # football names as on SportyBet
     what = leg.get("slip_outcome") or leg.get("market")
     ts = _ts(leg.get("t"))
     now = pd.Timestamp(now) if now is not None else pd.Timestamp.now(tz="UTC")

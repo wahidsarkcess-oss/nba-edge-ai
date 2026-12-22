@@ -43,7 +43,7 @@ def test_spotlight_record_form_and_top_pick(edb):
     assert [p["pick"] for p in d["picks"]] == ["NYK", "BOS"]          # 75% away pick first, then by tipoff
     assert d["picks"][0]["spotlight"] == "Most confident" and not d["picks"][0]["pick_home"]
     out = spotlight.html_for(d)
-    assert "1-1" in out and "75%" in out and "@ LAL" in out and "More picks" in out
+    assert "1-1" in out and "75%" in out and "Los Angeles Lakers vs New York Knicks" in out and "More picks" in out
     assert out.count('class="edge-mini"') == 1
 
 
@@ -52,7 +52,7 @@ def test_spotlight_empty_and_escaping(edb):
     assert d == {"record": None, "form": [], "day": None, "picks": []}
     assert "No upcoming games" in spotlight.html_for(d)
     d = {"record": None, "form": [], "day": None, "picks": [{
-        "pick": "<b>X</b>", "opp": "Y", "pick_home": True, "prob": 0.6, "tip_et": "7:00 PM", "total": None,
+        "pick": "<b>X</b>", "opp": "Y", "pick_home": True, "prob": 0.6, "tip": "Sat Jan 10 0:00", "total": None,
         "margin": None, "confidence": "", "lineup_complete": True, "edge_pp": None, "odds": None,
         "spotlight": "Most confident"}]}
     assert "<b>X</b>" not in spotlight.html_for(d) and "&lt;b&gt;X&lt;/b&gt;" in spotlight.html_for(d)
@@ -65,9 +65,11 @@ def test_prediction_and_bet_cards():
             "model_version": "v1", "actual_home_pts": None, "actual_away_pts": None, "settled_at": None,
             "correct": None}
     pend = cards.prediction_card(base)
-    assert "Pending" in pend and "pick <b>Atlanta Hawks</b>" in pend and "Pred 108–113" in pend and "lean" in pend
+    assert "Pending" in pend and "pick <b>Atlanta Hawks</b>" in pend and "Pred 113–108" in pend and "lean" in pend
+    assert 'Atlanta Hawks<span class="at">vs</span>Charlotte Hornets' in pend            # home first, like the scores
+    assert pend.index("Atlanta Hawks 69%") < pend.index("Charlotte Hornets 31%")
     won = cards.prediction_card(base | {"actual_home_pts": 120, "actual_away_pts": 101, "settled_at": "x", "correct": 1})
-    assert "Won" in won and "Final <b>101–120</b>" in won
+    assert "Won" in won and "Final <b>120–101</b>" in won
     bet = {"team": "ATL", "decision_odds": 1.55, "game_date": "2026-11-20", "matchup": "CHA @ ATL",
            "bookmaker": "<Book>", "model_prob": 0.69, "decision_no_vig": 0.62, "ev": 0.07, "won": 0,
            "profit": -1.0, "clv_price_pct": 2.5, "closing_odds": 1.51}

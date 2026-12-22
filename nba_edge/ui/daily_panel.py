@@ -12,6 +12,7 @@ import streamlit as st
 from nba_edge import collection
 from nba_edge import daily_orchestrator as orch
 from nba_edge.db import read_sql
+from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui.data import db_key
 
 ACTIONS = {
@@ -64,11 +65,11 @@ def render() -> None:
     def hstat(src):
         return health.loc[src, "status"] if src in health.index else "—"
     with st.container(horizontal=True):
-        st.metric(f"Games today ({today} ET)", len(fx), border=True)
+        st.metric(f"Games today (US date {today})", len(fx), border=True)
         st.metric("Odds feed", hstat("odds"), border=True)
         st.metric("Fixture feed", hstat("fixtures"), border=True)
-        st.metric("Last prediction run (UTC)",
-                  last_pred["completed_at_utc"].iloc[0][:16].replace("T", " ") if len(last_pred) else "never",
+        st.metric("Last prediction run (Ghana)",
+                  kickoff_gh(last_pred["completed_at_utc"].iloc[0]) if len(last_pred) else "never",
                   border=True, help=last_pred["status"].iloc[0] if len(last_pred) else None)
     with st.container(horizontal=True):
         st.metric("Predictions saved", c["predictions"], border=True)
