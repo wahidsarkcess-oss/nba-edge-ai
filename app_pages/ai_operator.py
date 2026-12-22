@@ -182,7 +182,7 @@ if res.kind in ("saved", "walkthrough"):
             continue
         st.subheader(f"{title} · {len(items)}")
         _slips_table([(kind, x) for x in items])
-    st.caption("Read-only view. Save, remove or record returns on the Accumulator Builder and Mixed SportyBet Slip "
+    st.caption("Read-only view. Save, remove or record returns on the Accumulator Builder and My Slips "
                "pages.")
     st.stop()
 

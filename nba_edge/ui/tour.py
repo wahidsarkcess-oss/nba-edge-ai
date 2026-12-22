@@ -25,18 +25,18 @@ PERSONAL_STEPS = (
     (":material/online_prediction:", "Picks: every prediction",
      "Win, draw and away chances, projected scores and totals, confidence and how strongly the models agree.",
      "app_pages/terminal_predictions.py"),
-    (":material/candlestick_chart:", "Markets: model against the price",
-     "Stored bookmaker prices, implied chances, where the model and the market disagree and the estimated value.",
-     "app_pages/terminal_markets.py"),
-    (":material/stacks:", "Accas: build a mixed slip",
-     ("Combine NBA and football legs with quality checks, the combined chance and warnings about linked legs. "
-      "Saving always stays manual."), "app_pages/terminal_accumulators.py"),
+    (":material/verified_user:", "Best: the likeliest lines",
+     ("Over and Under lines for football goals and NBA points above the chance you choose, with the odds each one "
+      "needs."), "app_pages/best_markets.py"),
+    (":material/price_check:", "Price: is this price good?",
+     "Type the odds SportyBet offers and see good price, fair or skip before you decide.",
+     "app_pages/price_check.py"),
     (":material/query_stats:", "Results: the honest record",
      "Daily, weekly and monthly results by sport, market and model, with return simulations and drawdown.",
      "app_pages/terminal_performance.py"),
     (":material/menu:", "Finding your way",
-     ("On iPhone, the five main pages sit in the tab bar at the bottom. The menu at the top left holds every "
-      "centre, and System Status is under Admin. Replay this tour any time from the menu."), None),
+     ("On iPhone, the five main pages sit in the tab bar at the bottom. The menu at the top left adds "
+      "the Accumulator Builder and My Slips; tap View more there, or search, for every other page. Replay this tour any time from the menu."), None),
 )
 PRO_STEPS = (
     (":material/waving_hand:", "Welcome to NBA EDGE Pro",

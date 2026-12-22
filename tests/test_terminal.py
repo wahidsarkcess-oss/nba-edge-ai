@@ -264,7 +264,7 @@ def _text(at) -> str:
 
 def test_terminal_overview_is_the_home_page(db_path):
     at = _app()
-    assert at.title[0].value == "Overview"
+    assert at.title[0].value == "Home"
     assert any("No NBA or football fixtures" in str(i.value) for i in at.info)
 
 
@@ -381,7 +381,7 @@ def test_navigation_keeps_every_existing_page_and_adds_the_terminal():
     for existing in ("dashboard", "edge_today", "today", "accumulator", "mixed_slip", "value_board",
                      "market_intelligence", "performance_ledger", "data_collection", "workspace"):
         assert f'"app_pages/{existing}.py"' in src
-    assert src.index("Prediction Terminal") < src.index('"Overview": [')
+    assert src.index('"Main": [') < src.index('"Prediction Terminal": [') < src.index('"Overview": [')
 
 
 def test_phone_tab_bar_points_at_terminal_sections():
