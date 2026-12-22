@@ -76,6 +76,8 @@ if len(best):
     st.html(glass.prediction_cards_html(best))
     st.page_link("app_pages/terminal_predictions.py", label="Every prediction for this day",
                  icon=":material/online_prediction:")
+st.page_link("app_pages/risky_picks.py", label="Risky football picks (up to ten a day)",
+             icon=":material/local_fire_department:")
 
 tab_fx, tab_warn, tab_fresh, tab_model = st.tabs(
     ["Fixtures", "Uncertainty", "Data freshness", "Model health"],

@@ -138,6 +138,9 @@ PERSONAL_NAV = {
           "Player statistics, recent form, usage, expected rotations and player availability tracking."),
     ],
     "Football Centre": [
+        P("app_pages/risky_picks.py", "Risky Picks", ":material/local_fire_department:",
+          "Up to ten risky football selections a day: home wins, draws and away wins at longer odds (2.50, 4.00 or "
+          "6.00 and up), one per match, underdogs and long shots included, and how the same rule did on past days."),
         P("app_pages/goals_screener.py", "Goals Screener", ":material/sports_soccer:",
           "Soccer goals markets (Over 1.5 / 2.5, Under 3.5, BTTS, first-half Over 0.5) for every fixture in "
           "28 competitions: screening indicators, estimates and track record."),
