@@ -35,7 +35,8 @@ def test_move_toward_pick_alerts_once(edb, monkeypatch):
     assert m["move_pp"] == pytest.approx((_nv(1.55, 2.50) - _nv(1.80, 2.10)) * 100)
     title, body, keys = L.line_move_message(edb, NOW)
     assert title == "NBA EDGE: line move on 1 game(s)"
-    assert "📈 **LAL @ BOS**" in body and "1.80 → 1.55" in body and "toward the pick" in body
+    assert "📈 **Boston Celtics vs Los Angeles Lakers** Sat 00:00 Ghana time - pick Boston Celtics 60%" in body
+    assert "1.80 → 1.55" in body and "toward the pick" in body
     L.mark_sent(keys, edb)
     assert L.line_move_message(edb, NOW) is None
 

@@ -149,7 +149,7 @@ def test_page_gives_a_verdict_for_typed_odds(db_path):
     at.number_input(key="pc_odds").set_value(2.10).run()
     assert any("**Good price**" in e.value for e in at.success)
     at.segmented_control(key="pc_sport").set_value("NBA").run()
-    assert not at.exception and "New York Knicks at Boston Celtics" in at.selectbox[0].options[0]
+    assert not at.exception and at.selectbox[0].options[0].startswith("Boston Celtics vs New York Knicks · ")
     at.selectbox(key="pc_market_NBA_0022600500").set_value("Handicap").run()
     assert not at.exception and at.number_input[0].value == -6.5
     st.cache_data.clear()

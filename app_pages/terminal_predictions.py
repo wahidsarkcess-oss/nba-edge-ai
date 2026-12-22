@@ -28,7 +28,7 @@ with st.container(horizontal=True, vertical_alignment="bottom"):
 offset = {"Yesterday": (-1, -1), "Tomorrow": (1, 1), "Next 3 days": (0, 2)}.get(span or "Today", (0, 0))
 start, end = today + pd.Timedelta(days=offset[0]), today + pd.Timedelta(days=offset[1])
 
-allp = N.rows(V.predictions(db, start, end))          # football names as on SportyBet
+allp = N.rows(V.predictions(db, start, end))          # names, order and scores as on SportyBet
 with st.container(horizontal=True, vertical_alignment="bottom"):
     conf = st.multiselect("Confidence", ["strong", "moderate", "lean", "toss-up"], key="term_pr_conf",
                           placeholder="Any confidence")
@@ -74,8 +74,8 @@ if len(nba):
     st.dataframe(pd.DataFrame({
         "Tip-off (Ghana)": nba["start_utc"].map(kickoff_gh), "Game": nba["match"], "Home win": nba["p_home"],
         "Away win": nba["p_away"], "Pick": nba["pick"], "Combined home win": nba["combined_p_home"],
-        "Score (away-home)": [f"{a:.0f}-{h:.0f}" if pd.notna(a) and pd.notna(h) else "" for a, h in
-                             zip(nba["pred_away"], nba["pred_home"])],
+        "Predicted score": [f"{h:.0f}-{a:.0f}" if pd.notna(h) and pd.notna(a) else "" for h, a in
+                            zip(nba["pred_home"], nba["pred_away"])],
         "Total": nba["pred_total"],
         "Total range": [f"{lo:.0f}-{hi:.0f}" if pd.notna(lo) and pd.notna(hi) else "" for lo, hi in
                         zip(nba["total_lo"], nba["total_hi"])],

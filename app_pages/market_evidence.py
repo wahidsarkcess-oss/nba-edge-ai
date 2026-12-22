@@ -8,8 +8,11 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import evidence_monitor as M
+from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 from nba_edge.markets import evidence as E
+from nba_edge.mixed_slip import kickoff_gh
+from nba_edge.ui import ghana
 from nba_edge.ui import palette as PAL
 
 GREEN, BLUE, AMBER, RED = PAL.GREEN, PAL.BLUE, PAL.AMBER, PAL.RED
@@ -72,8 +75,9 @@ with st.container(horizontal=True, gap="small"):
     st.badge(f"Verified outcomes: {s['settled']}", icon=":material/verified:", color="green")
     if s["data_warnings"]:
         st.badge(f"Data warnings: {s['data_warnings']}", icon=":material/report:", color="red")
-st.caption(f"Computed {s['computed_at_utc']} UTC from the database. Latest price confirmation: "
-           f"{fr['latest_confirmation_utc'] or 'none'} UTC. Upcoming fixtures (48 h): {fr['upcoming_fixtures']}, "
+confirmed = fr["latest_confirmation_utc"]
+st.caption(f"Computed {kickoff_gh(s['computed_at_utc'])} (Ghana time) from the database. Latest price confirmation: "
+           f"{kickoff_gh(confirmed) if confirmed else 'none'}. Upcoming fixtures (48 h): {fr['upcoming_fixtures']}, "
            f"of which {fr['fixtures_without_odds']} without odds yet.")
 
 # ---------------------------------------------------------------- headline metrics
@@ -204,10 +208,12 @@ with tab_table:
             statuses = st.multiselect("Evidence status", STATUS_ORDER, key="me_status", width=220)
             dmin, dmax = pd.to_datetime(T["game_date"]).min().date(), pd.to_datetime(T["game_date"]).max().date()
             dr = st.date_input("Game dates", (dmin, dmax), min_value=dmin, max_value=dmax, key="me_dates", width=220)
-        f = T.copy()
+        f = T.assign(codes=T["matchup"], matchup=T["matchup"].map(N.home_first),
+                     predicted_winner=T["predicted_winner"].map(N.nba), actual_result=T["actual_result"].map(N.nba),
+                     prediction_time_utc=ghana.times(T["prediction_time_utc"]))
         if q:
             ql = q.lower()
-            f = f[f[["matchup", "game_id", "bookmaker"]].astype(str).apply(
+            f = f[f[["matchup", "codes", "game_id", "bookmaker"]].astype(str).apply(
                 lambda r: r.str.lower().str.contains(ql, regex=False)).any(axis=1)]
         if seasons:
             f = f[f["season"].isin(seasons)]
@@ -237,7 +243,7 @@ with tab_table:
             column_config={
                 "game_date": st.column_config.TextColumn("Game date", help="US Eastern game date"),
                 "matchup": "Matchup", "game_id": "Game ID",
-                "prediction_time_utc": st.column_config.TextColumn("Predicted (UTC)"),
+                "prediction_time_utc": st.column_config.TextColumn("Predicted (Ghana)"),
                 "model_version": "Model",
                 "model_win_prob": st.column_config.NumberColumn("Model win prob", format="percent",
                                                                 help="Saved model probability for the predicted winner"),
@@ -263,6 +269,7 @@ with tab_life:
                    "in place of decision-time odds.")
         stage_cols = [f"stage_{k}" for k, _ in E.STAGES]
         mat = P[["prediction_id", "game_date", "matchup"] + stage_cols].copy()
+        mat["matchup"] = mat["matchup"].map(N.home_first)
         mat[stage_cols] = mat[stage_cols].apply(lambda c: c.map(lambda v: STATE_STYLE[v][0]))
         lab = {v: c for v, c in STATE_STYLE.values()}
 
@@ -274,7 +281,7 @@ with tab_life:
                                     **{f"stage_{k}": label for k, label in E.STAGES}})
         opts = P["prediction_id"].tolist()
         pid = st.selectbox("Inspect a prediction", opts, key="me_life_pid", width=420,
-                           format_func=lambda i: (lambda r: f"#{i}  {r['matchup']}  {r['game_date']}  "
+                           format_func=lambda i: (lambda r: f"#{i}  {N.home_first(r['matchup'])}  {r['game_date']}  "
                                                             f"({r['evidence_status']})")(P.set_index("prediction_id").loc[i]))
         r = P.set_index("prediction_id").loc[pid]
         icon = {E.VERIFIED: ":material/check_circle:", E.PENDING: ":material/schedule:",
@@ -378,7 +385,7 @@ with tab_cov:
             st.markdown("**Decision-time odds coverage by game date**")
             st.altair_chart(alt.Chart(cov).mark_bar(color=GREEN, cornerRadiusTopLeft=4, cornerRadiusTopRight=4,
                                                     size=22).encode(
-                x=alt.X("game_date:N", title="Game date (US ET)"),
+                x=alt.X("game_date:N", title="US game date"),
                 y=alt.Y("decision_pct:Q", title="% of predictions", scale=alt.Scale(domain=[0, 100])),
                 tooltip=[alt.Tooltip("game_date:N", title="Date"), alt.Tooltip("predictions:Q", title="Predictions"),
                          alt.Tooltip("with_decision:Q", title="With decision odds"),
@@ -391,7 +398,7 @@ with tab_cov:
             else:
                 st.altair_chart(alt.Chart(cc).mark_bar(color=GREEN, cornerRadiusTopLeft=4, cornerRadiusTopRight=4,
                                                        size=22).encode(
-                    x=alt.X("game_date:N", title="Game date (US ET)"),
+                    x=alt.X("game_date:N", title="US game date"),
                     y=alt.Y("closing_pct:Q", title="% of started games", scale=alt.Scale(domain=[0, 100])),
                     tooltip=[alt.Tooltip("game_date:N", title="Date"), alt.Tooltip("started:Q", title="Started games"),
                              alt.Tooltip("with_closing:Q", title="With closing odds"),

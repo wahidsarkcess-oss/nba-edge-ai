@@ -5,8 +5,8 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.active_models import active_total_for_matchup, champion_banner, short_version
-from nba_edge.teams import matchup
 from nba_edge.ml import registry
 from nba_edge.ml.config import MODEL_LABELS
 from nba_edge.ml.predict import NoModelError, predict_matchup
@@ -65,7 +65,8 @@ if r and "error" in r:
     st.error(r["error"], icon=":material/error:")
 elif r:
     from nba_edge.daily import results_staleness
-    st.markdown(f"#### {matchup(r['away_team'], r['home_team'])} · {r['game_date']}")
+    home_name, away_name = N.nba(r["home_team"]), N.nba(r["away_team"])
+    st.markdown(f"#### {home_name} vs {away_name} · {r['game_date']}")
     st.caption(f"Pre-game features use stored games through **{r['data_through']}**. This is a model estimate, "
                "not a guarantee.")
     for w in results_staleness(None, [r["home_team_id"], r["away_team_id"]])["warnings"]:
@@ -75,12 +76,12 @@ elif r:
                                    "note": None}
     at_iv = f"{at['lo']:.0f}–{at['hi']:.0f} ({r['interval_level']:.0%} interval)" if at.get("lo") is not None else None
     vlab = short_version(r["version"])
-    winner = r["home_team"] if r["home_win_prob"] >= 0.5 else r["away_team"]
+    winner = home_name if r["home_win_prob"] >= 0.5 else away_name
     with st.container(horizontal=True):
         st.metric("Predicted winner", winner, border=True,
                   help="The side with the higher calibrated win probability; it can and often does lose.")
-        st.metric(f"{r['home_team']} win probability", f"{r['home_win_prob']:.1%}", border=True)
-        st.metric(f"{r['away_team']} win probability", f"{r['away_win_prob']:.1%}", border=True)
+        st.metric(f"{home_name} win probability", f"{r['home_win_prob']:.1%}", border=True)
+        st.metric(f"{away_name} win probability", f"{r['away_win_prob']:.1%}", border=True)
         st.metric("Projected score", f"{r['pred_home_pts']:.0f} – {r['pred_away_pts']:.0f}", border=True,
                   help=f"Home – away, model {vlab}. Validation-weighted ensemble of the score regressors.")
         st.metric("Projected total", f"{at['value']:.0f}", border=True,
@@ -99,8 +100,8 @@ elif r:
         st.markdown(f"**{r['interval_level']:.0%} score intervals** — from {r['interval_n']:,} genuine out-of-sample "
                     f"residuals ({r['interval_source']})")
         st.table(pd.DataFrame({
-            "": [f"{r['home_team']} points ({vlab})", f"{r['away_team']} points ({vlab})", f"Total ({vlab})",
-                 f"Margin ({r['home_team']}, {vlab})"],
+            "": [f"{home_name} points ({vlab})", f"{away_name} points ({vlab})", f"Total ({vlab})",
+                 f"Margin ({home_name}, {vlab})"],
             "Projection": [f"{r['pred_home_pts']:.1f}", f"{r['pred_away_pts']:.1f}", f"{r['pred_total']:.1f}",
                            f"{r['pred_margin']:+.1f}"],
             "Interval": [f"{iv[k][0]:.0f} – {iv[k][1]:.0f}" if k != "margin" else f"{iv[k][0]:+.0f} – {iv[k][1]:+.0f}"
@@ -118,7 +119,7 @@ elif r:
         for n in lu.get("notes", []):
             st.warning(n, icon=":material/warning:")
         for s, t in (lu.get("teams") or {}).items():
-            team = r["home_team"] if s == "home" else r["away_team"]
+            team = home_name if s == "home" else away_name
             line = f"**{team}** — confirmed out: {', '.join(t['out']) or 'none'}"
             if t["uncertain_rotation_players"]:
                 line += f" · unconfirmed rotation players: {', '.join(t['uncertain_rotation_players'])}"
@@ -129,14 +130,14 @@ elif r:
                        f"{eff['home_win_prob']:+.1%}, margin {eff['margin']:+.1f} pts.")
         sc = r.get("lineup_scenarios", {}).get("questionable_and_doubtful_sit")
         if sc:
-            st.caption(f"Scenario — questionable/doubtful players sit: {r['home_team']} {sc['home_win_prob']:.1%}, "
+            st.caption(f"Scenario — questionable/doubtful players sit: {home_name} {sc['home_win_prob']:.1%}, "
                        f"projected {sc['pred_home_pts']:.0f}–{sc['pred_away_pts']:.0f}.")
 
     cal = r.get("live_calibration") or {}
     if cal.get("active") and r.get("raw_home_win_prob") is not None:
         raw = float(r["raw_home_win_prob"])
         st.caption(f"Shown chance is adjusted for the model's live record: the ensemble said "
-                   f"{r['home_team']} {raw:.1%}, shown as {r['home_win_prob']:.1%}. {cal.get('note', '')}")
+                   f"{home_name} {raw:.1%}, shown as {r['home_win_prob']:.1%}. {cal.get('note', '')}")
     elif cal.get("note"):
         st.caption(cal["note"])
     rel = r.get("reliability")
@@ -163,7 +164,7 @@ elif r:
                 ens.append({"model": "Shown (live-adjusted)", "probability": r["home_win_prob"], "weight": 1})
             mp = pd.concat([mp, pd.DataFrame(ens)])
             bars = alt.Chart(mp).mark_bar().encode(
-                x=alt.X("probability:Q", scale=alt.Scale(domain=[0, 1]), title=f"P({r['home_team']} win)"),
+                x=alt.X("probability:Q", scale=alt.Scale(domain=[0, 1]), title=f"P({home_name} win)"),
                 y=alt.Y("model:N", sort=None, title=None),
                 color=alt.condition("datum.model == 'Ensemble' || datum.model == 'Shown (live-adjusted)'",
                                     alt.value(P.GOLD), alt.value(P.BLUE)),
@@ -176,8 +177,8 @@ elif r:
             i = r["inputs"]
             st.table(pd.DataFrame({
                 "": ["Elo (pre-game)", "Net rating, last 10", "Rest days"],
-                r["home_team"]: [f"{i['home_elo']:.0f}", f"{i['home_net_rtg_l10']:+.1f}", f"{i['home_rest_days']:.0f}"],
-                r["away_team"]: [f"{i['away_elo']:.0f}", f"{i['away_net_rtg_l10']:+.1f}", f"{i['away_rest_days']:.0f}"],
+                home_name: [f"{i['home_elo']:.0f}", f"{i['home_net_rtg_l10']:+.1f}", f"{i['home_rest_days']:.0f}"],
+                away_name: [f"{i['away_elo']:.0f}", f"{i['away_net_rtg_l10']:+.1f}", f"{i['away_rest_days']:.0f}"],
             }).set_index(""))
             st.caption(f"Elo-only home win probability: {i['elo_home_prob']:.1%}")
 
@@ -216,16 +217,17 @@ st.dataframe(summary[["confidence_band", "games", "mean_confidence", "accuracy"]
              column_config={"mean_confidence": st.column_config.NumberColumn("Mean confidence", format="percent"),
                             "accuracy": st.column_config.NumberColumn("Observed accuracy", format="percent")})
 team_f = st.selectbox("Filter by team", ["All teams", *sorted(set(pred["home_team"]) | set(pred["away_team"]))],
-                      key="oos_team", width=240)
+                      key="oos_team", width=240, format_func=N.nba)
 view = pred if team_f == "All teams" else pred[(pred["home_team"] == team_f) | (pred["away_team"] == team_f)]
 view = view.sort_values("game_date", ascending=False)
-st.dataframe(view[["game_date", "away_team", "home_team", "away_pts", "home_pts", "p_ensemble", "elo_home_prob",
-                   "pred_away_pts", "pred_home_pts", "correct"]],
+shown = view.assign(home_team=view["home_team"].map(N.nba), away_team=view["away_team"].map(N.nba))
+st.dataframe(shown[["game_date", "home_team", "away_team", "home_pts", "away_pts", "p_ensemble", "elo_home_prob",
+                    "pred_home_pts", "pred_away_pts", "correct"]],
              hide_index=True, width="stretch", height=400, alt="Out-of-sample game predictions",
              column_config={"p_ensemble": st.column_config.NumberColumn("P(home) ensemble", format="%.3f"),
                             "elo_home_prob": st.column_config.NumberColumn("P(home) Elo", format="%.3f"),
-                            "pred_away_pts": st.column_config.NumberColumn("Pred away", format="%.0f"),
                             "pred_home_pts": st.column_config.NumberColumn("Pred home", format="%.0f"),
+                            "pred_away_pts": st.column_config.NumberColumn("Pred away", format="%.0f"),
                             "correct": st.column_config.CheckboxColumn("Pick correct")})
 st.download_button("Download predictions CSV", view.to_csv(index=False), f"oos_predictions_{version}.csv",
                    "text/csv", icon=":material/download:", key="dl_oos")

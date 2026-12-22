@@ -1,6 +1,7 @@
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.markets.market_backtest import run_market_backtest
 
 st.caption("Model versus market on genuinely time-aligned history only: saved predictions with a verified final "
@@ -39,7 +40,8 @@ else:
     c1.dataframe(pd.DataFrame(bt["calibration_model"]), hide_index=True, width="stretch", alt="Model calibration")
     c2.markdown("**Market calibration**")
     c2.dataframe(pd.DataFrame(bt["calibration_market"]), hide_index=True, width="stretch", alt="Market calibration")
-    st.dataframe(bt["rows"], hide_index=True, width="stretch", alt="Comparison rows")
+    rows = bt["rows"].assign(**{c: bt["rows"][c].map(N.nba) for c in ("home_team", "away_team")})
+    st.dataframe(rows, hide_index=True, width="stretch", alt="Comparison rows")
 
 st.subheader("Closing-line probability movement", divider="gray")
 cl = bt.get("closing_line")

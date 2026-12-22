@@ -1,7 +1,9 @@
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.active_models import champion_banner, short_version
 from nba_edge.markets.lines import lines_vs_model, summary
+from nba_edge.ui import ghana
 
 st.warning("**Informational only - not a betting recommendation.** Probabilities come from a normal approximation "
            "of the model's score interval, not from a model trained on these markets. Lines move on information the "
@@ -56,10 +58,12 @@ with st.container(horizontal=True):
 cols = ["game_date", "game_full", "model", "bookmaker", "line", "model_projection", "model_edge_pts", "model_lean", "lean_prob",
         f"p_model_{a}", f"p_novig_{a}", f"odds_{a}", f"odds_{b}", f"ev_{a}", f"ev_{b}", "odds_basis",
         "captured_at_utc", "actual", "result", "lean_correct"]
+v = v.sort_values(["game_date", "game_full", "bookmaker"])
+v = v.assign(game_full=v["game_full"].map(N.home_first), captured_at_utc=ghana.times(v["captured_at_utc"]))
 st.dataframe(
-    v.sort_values(["game_date", "game_full", "bookmaker"])[cols], hide_index=True, width="stretch",
+    v[cols], hide_index=True, width="stretch",
     column_config={
-        "game_date": "Date (ET)", "game_full": "Game", "model": "Model", "bookmaker": "Bookmaker",
+        "game_date": "US date", "game_full": "Game", "model": "Model", "bookmaker": "Bookmaker",
         "line": st.column_config.NumberColumn("Line", format="%.1f",
                                               help="Total points line, or the home team's spread"),
         "model_projection": st.column_config.NumberColumn(
@@ -74,7 +78,7 @@ st.dataframe(
         f"odds_{b}": st.column_config.NumberColumn(f"Odds {b}", format="%.2f"),
         f"ev_{a}": st.column_config.NumberColumn(f"EV {a}", format="%+.3f"),
         f"ev_{b}": st.column_config.NumberColumn(f"EV {b}", format="%+.3f"),
-        "odds_basis": "Odds basis", "captured_at_utc": "Captured (UTC)",
+        "odds_basis": "Odds basis", "captured_at_utc": "Captured (Ghana)",
         "actual": st.column_config.NumberColumn("Actual", format="%.0f"), "result": "Result",
         "lean_correct": st.column_config.CheckboxColumn("Lean correct"),
     })

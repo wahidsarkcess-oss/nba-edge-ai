@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from nba_edge import sportybet_names as N
 from nba_edge.db import get_connection, read_sql
 from nba_edge.markets.sharp import no_vig
 
@@ -230,11 +231,13 @@ def alert_key(r: dict) -> str:
 
 
 def alert_message(rows: list[dict]) -> str:
+    from nba_edge.cloud.notify import game_name, starts
     lines = []
     for r in rows:
         agree = "model agrees" if r.get("model_agrees") is True else (
             "model disagrees" if r.get("model_agrees") is False else "no model view")
-        lines.append(f"**{r['pick']}** at {r['bookmaker'].title()} {r['price']:.2f}  \n"
+        lines.append(f"**{N.nba(r['pick'])}** at {r['bookmaker'].title()} {r['price']:.2f}  \n"
+                     f"{game_name(r['away_team'], r['home_team'])} · {starts(r['tipoff_utc'])}  \n"
                      f"Pinnacle fair {r['sharp_fair_odds']:.2f}, edge {r['edge']:+.1%}, {agree}")
     return "\n\n".join(lines)
 

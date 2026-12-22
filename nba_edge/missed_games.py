@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from nba_edge import sportybet_names as N
 from nba_edge.db import get_connection, init_db, read_sql
 
 AT_RISK_HOURS = 6
@@ -107,11 +108,11 @@ def gap_alert(db_path: Path | None = None, now: datetime | None = None) -> tuple
     new_risk = risk[risk["game_id"].isin([keys[k][1] for k in new if keys[k][0] == "risk"])]
     lines = []
     if len(new_missed):
-        games = ", ".join(f"{r.away_team} @ {r.home_team}" for r in new_missed.itertuples())
+        games = ", ".join(N.home_first(f"{r.away_team} @ {r.home_team}") for r in new_missed.itertuples())
         lines.append(f"**Not predicted ({len(new_missed)})**: {games}. These games started with no saved "
                      "prediction, so they are missing from the record.")
     if len(new_risk):
-        games = ", ".join(f"{r.away_team} @ {r.home_team}" for r in new_risk.itertuples())
+        games = ", ".join(N.home_first(f"{r.away_team} @ {r.home_team}") for r in new_risk.itertuples())
         lines.append(f"**No prediction yet, starting within {AT_RISK_HOURS} h ({len(new_risk)})**: {games}. "
                      "The pipeline may be behind; running it now can still save these.")
     n = len(new_missed) + len(new_risk)

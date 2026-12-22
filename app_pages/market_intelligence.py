@@ -2,9 +2,12 @@ from datetime import date
 
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.markets.ingest import load_quotes, open_issues, refresh_status
 from nba_edge.markets.intelligence import LABEL, build_alignment, summary_counts
+from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import data as D
+from nba_edge.ui import ghana
 
 st.caption("What NBA EDGE AI predicted, which odds existed when it predicted, and how prices moved afterwards. "
            "Informational only - no bets are placed and nothing here is a betting recommendation.")
@@ -22,8 +25,8 @@ with st.container(horizontal=True):
               help="Last pre-tipoff price within the closing window; only after tipoff.")
     st.metric("With post-prediction odds", c["with_post_prediction_odds"], border=True)
     st.metric("Unmatched market events", iss["external_event_id"].nunique() if len(iss) else 0, border=True)
-    st.metric("Latest odds capture (UTC)",
-              stt["last_capture_utc"][:16].replace("T", " ") if stt["last_capture_utc"] else "—", border=True)
+    st.metric("Latest odds capture (Ghana)",
+              kickoff_gh(stt["last_capture_utc"]) if stt["last_capture_utc"] else "—", border=True)
 
 if stt["latest_failed"]:
     st.error(f"The latest odds refresh failed: {stt['latest']['error']}", icon=":material/error:")
@@ -44,6 +47,8 @@ if a.empty:
 else:
     dis = a[(a["selection"] == "home") & a["disagreement_class"].isin(["moderate", "large", "very large"])].copy()
     dis["comparison"] = dis["comparison_type"].map(LABEL)
+    for c in ("odds_captured_at_utc", "prediction_created_at_utc"):
+        dis[c] = ghana.times(dis[c])
     if dis.empty:
         st.caption("None at the configured thresholds.")
     else:
@@ -54,11 +59,12 @@ else:
                      column_config={"model_probability": st.column_config.NumberColumn("Model P(home)", format="%.3f"),
                                     "no_vig_probability": st.column_config.NumberColumn("No-vig P(home)", format="%.3f"),
                                     "prob_diff_pp": st.column_config.NumberColumn("Diff (pp)", format="%+.1f"),
-                                    "odds_captured_at_utc": "Odds captured (UTC)",
-                                    "prediction_created_at_utc": "Predicted (UTC)"})
+                                    "odds_captured_at_utc": "Odds captured (Ghana)",
+                                    "prediction_created_at_utc": "Predicted (Ghana)"})
 
 st.subheader("Today's mapped games", divider="gray")
-day = st.date_input("Date (US Eastern)", value=date.today(), key="mi_date", width=200)
+day = st.date_input("US date", value=date.today(), key="mi_date", width=200)
+st.caption(f"Games from {ghana.hours(day)}.")
 fx = D.fixtures_between(D.db_key(), str(day), str(day))
 q = load_quotes()
 if fx.empty:
@@ -68,8 +74,10 @@ else:
     rows = []
     for f in fx.itertuples():
         g = q[(q["effective_game_id"] == f.game_id) & (q["pre_tipoff"] == 1)]
-        rows.append({"game": f"{f.away_team} @ {f.home_team}", "tipoff_utc": f.tipoff_utc, "status": f.status,
+        rows.append({"game": N.home_first(f"{f.away_team} @ {f.home_team}"), "tipoff": kickoff_gh(f.tipoff_utc),
+                     "status": f.status,
                      "bookmakers_with_prices": g["bookmaker"].nunique(),
-                     "pregame_snapshots": g["sid"].nunique(), "latest_capture_utc": g["captured_at_utc"].max()})
+                     "pregame_snapshots": g["sid"].nunique(),
+                     "latest_capture": ghana.times([g["captured_at_utc"].max()])[0]})
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", alt="Today's games with odds",
-                 column_config={"tipoff_utc": "Tipoff (UTC)", "latest_capture_utc": "Latest capture (UTC)"})
+                 column_config={"tipoff": "Tip-off (Ghana)", "latest_capture": "Latest capture (Ghana)"})

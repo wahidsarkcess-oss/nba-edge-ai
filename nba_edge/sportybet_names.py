@@ -1,4 +1,4 @@
-"""Football team and competition names the way SportyBet writes them, so a pick can be found there. Display only.
+"""Teams, competitions and games the way SportyBet writes them, so a pick can be found there. Display only.
 
 The app's football data comes from ESPN, which names many teams differently ("Internazionale", "F.C. København") and
 calls a competition "League One" without its country. Everything stored keeps ESPN's names: predictions, saved slips,
@@ -9,6 +9,10 @@ which lists the same matches under the same match numbers. Where both were seen,
 terms forbid robots on its site, so neither the app nor a script reads its pages. A team that was not seen has no
 entry: it keeps ESPN's name without accents, and ``note`` says that SportyBet may write it differently. The national
 teams of the Nations League were not looked up.
+
+NBA games are stored as "MIA @ BOS" or "Miami Heat @ Boston Celtics", with scores in that order. SportyBet lists the
+home team first ("Boston Celtics vs Miami Heat"), so the app shows them like that, and to have one order everywhere
+also the NFL, NHL and college basketball games.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from functools import cache, lru_cache
 import pandas as pd
 
 from nba_edge.leagues import LEAGUES
+from nba_edge.teams import full_name
 
 # competition -> "Country - League", as SportyBet heads its lists. Seen on sporty.com only (its league name): sweden,
 # russia, china, liga_mx, ecuador, peru, paraguay, usl.
@@ -303,6 +308,11 @@ _LETTERS = str.maketrans({"ø": "o", "Ø": "O", "æ": "ae", "Æ": "Ae", "ß": "s
 # columns that name one or both teams of ``match``, and columns that are one team's name
 _TEXTS = ("match", "market", "pick", "slip_outcome", "label", "confidence_basis")
 _NAMES = ("home_name", "away_name", "home", "away")
+_SCORES = ("score", "result")                       # "98-104", in the order of the stored label
+
+_AWAY_HOME = {"NBA", *(v["short"] for v in LEAGUES.values() if not v.get("three_way"))}   # stored as "Away @ Home"
+_CLIPPERS = ("Los Angeles Clippers", "LA Clippers")   # the one NBA name that sporty.com writes differently
+_CODE = re.compile(r"(?:^|(?<= @ )|(?<= vs ))[A-Z]{3}(?= |$)")       # an NBA team's code in a pick or a game's label
 
 
 def plain(name: str) -> str:
@@ -335,8 +345,36 @@ def seen(league: str, name: str) -> bool:
     return _key(name) in _teams(league)
 
 
+def nba(s):
+    """An NBA team, a pick or a game with codes or names, as SportyBet writes the teams: 'MIA' -> 'Miami Heat',
+    'MIA +5.5' -> 'Miami Heat +5.5', 'MIA @ BOS' -> 'Miami Heat @ Boston Celtics'."""
+    return _CODE.sub(lambda m: full_name(m[0]), s).replace(*_CLIPPERS) if isinstance(s, str) else s
+
+
+def nick(s):
+    """``nba`` with the short name, for a second line: 'MIA' -> 'Heat', 'MIA +5.5' -> 'Heat +5.5'."""
+    return _CODE.sub(lambda m: full_name(m[0]).split()[-1], s) if isinstance(s, str) else s
+
+
+def home_first(label, sport: str = "NBA"):
+    """A game stored as 'Away @ Home' the way SportyBet lists it: 'MIA @ BOS' -> 'Boston Celtics vs Miami Heat'. The
+    saved price checks write 'Away at Home'. Codes become names for the NBA only. Another text comes back as it is."""
+    teams = re.split(" @ | at " if sport == "NBA" else " @ ", label) if isinstance(label, str) else []
+    if len(teams) != 2:
+        return label
+    away, home = map(nba, teams) if sport == "NBA" else teams
+    return f"{home} vs {away}"
+
+
+def home_score(score):
+    """A score stored away-home in the order of ``home_first``: '98-104' -> '104-98'. Another text stays as it is."""
+    return re.sub(r"^(\d+)-(\d+)$", r"\2-\1", score) if isinstance(score, str) else score
+
+
 def team(league: str, name):
     """A team as SportyBet writes it. Not seen there: ESPN's name without accents. Other sports: unchanged."""
+    if league == "nba":
+        return nba(name)
     if league not in COMPETITIONS or not isinstance(name, str):
         return name
     return _teams(league).get(_key(name), (name, plain(name)))[1]
@@ -371,12 +409,24 @@ def _league(r) -> str:
     return r.get("league") or str(r.get("match_key") or r.get("key") or "").partition(":")[0]
 
 
+def _away_home_row(r: dict, sport: str) -> dict:
+    """``row`` for the sports stored as "Away @ Home". The order changes only in a row that says its sport, because
+    ``mixed_slip.build`` reads the two teams back from the label of a row that doesn't."""
+    out, label = dict(r), r.get("match")
+    if sport == "NBA":
+        out |= {c: nba(r[c]) for c in (*_TEXTS, *_NAMES) if c in r}
+    if r.get("sport") == sport and (shown := home_first(label, sport)) != label:
+        out |= {"match": shown, **{c: home_score(r[c]) for c in _SCORES if c in r}}
+    return out
+
+
 def row(r: dict) -> dict:
-    """One prediction, pick or leg (also a saved one) with its football names as SportyBet writes them. A copy: the
-    row itself is never changed. A row of another sport comes back as it is."""
+    """One prediction, pick or leg (also a saved one) with its football names as SportyBet writes them, or its NBA teams
+    in full and the home team first. A copy: the row itself is never changed."""
     lg = _league(r)
     if lg not in COMPETITIONS:
-        return r
+        sport = "NBA" if lg == "nba" else r.get("sport")
+        return _away_home_row(r, sport) if sport in _AWAY_HOME else r
     out = {**r, **{c: text(lg, r.get("match"), r[c]) for c in _TEXTS if c in r},
            **{c: team(lg, r[c]) for c in _NAMES if c in r}}
     if "competition" in r:
@@ -386,8 +436,8 @@ def row(r: dict) -> dict:
 
 def rows(df: pd.DataFrame) -> pd.DataFrame:
     """``row`` for a whole table, as a new table."""
-    cols = [c for c in (*_TEXTS, *_NAMES, "competition") if c in df]
-    need = [*cols, *(c for c in ("league", "match_key", "key") if c in df)]
+    cols = [c for c in (*_TEXTS, *_NAMES, *_SCORES, "competition") if c in df]
+    need = [*cols, *(c for c in ("sport", "league", "match_key", "key") if c in df)]
     new = [row(r) for r in df[need].to_dict(orient="records")]
     return df.assign(**{c: [r[c] for r in new] for c in cols})
 
@@ -402,7 +452,10 @@ def _uses() -> Counter:
 def search(league: str, match: str) -> str:
     """What to type in SportyBet's search to find the match: one telling word of a team's name there. Best is a word
     ESPN uses too (two sources spell it alike), then the rarest, a longer one, and the first in the name. Common words
-    such as "United" are never used alone: a match without a telling word gives the whole name of its first team."""
+    such as "United" are never used alone: a match without a telling word gives the whole name of its first team. In
+    the NBA it is the longer of the two nicknames, as "Heat" or "Magic" alone can find other things."""
+    if league == "nba":
+        return max((name.split()[-1] for name in _pair(match)), key=len, default=match)
     words = []
     for name in _pair(match):
         espn, sporty = _teams(league).get(_key(name), (name, plain(name)))
@@ -422,3 +475,15 @@ def find(league: str, match: str, *steps: str) -> str:
     """How to get to a pick on SportyBet: 'On SportyBet: search "Benfica", then 1X2, then Draw.', and ``note``."""
     path = ", then ".join([f'search "{search(league, match)}"', *steps])
     return f"On SportyBet: {path}. {note(league, match)}".rstrip()
+
+
+def directions(league: str, home: str, away: str, side: str) -> str:
+    """``find`` for a match-winner pick ("home", "draw" or "away") of a football or NBA game. Empty for another sport:
+    SportyBet's words for it were not checked."""
+    from nba_edge.mixed_slip import sportybet_wording          # that module imports this one
+    if league != "nba" and league not in COMPETITIONS:
+        return ""
+    home, away = team(league, home), team(league, away)
+    sport, label = ("NBA", f"{away} @ {home}") if league == "nba" else ("Soccer", f"{home} vs {away}")
+    _, market, button = sportybet_wording(sport, side, label)
+    return find(league, f"{home} vs {away}", market, button) if market else ""

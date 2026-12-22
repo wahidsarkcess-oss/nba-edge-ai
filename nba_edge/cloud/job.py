@@ -331,8 +331,8 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
                     storage.push(("db",))   # keep the sent record so the next run does not repeat it
         except Exception as exc:  # noqa: BLE001 - never break the pipeline over a notification
             print(f"slip reminders: {type(exc).__name__}: {exc}", flush=True)
-        try:   # the day's risky football picks -> one message a day, from the first run after midnight in Ghana. The
-            # quiet hours don't hold it: they follow US Eastern time and end at 13:00 in Ghana.
+        try:   # the day's risky football picks -> one message a day, from the first run after 6:00 in Ghana. The quiet
+            # hours don't hold it: they follow US Eastern time and end at 13:00 in Ghana.
             from nba_edge import risky_picks
             from nba_edge.leagues import LEAGUES, daily, health
             football = any(LEAGUES[lg].get("three_way") for lg in daily.enabled_leagues())

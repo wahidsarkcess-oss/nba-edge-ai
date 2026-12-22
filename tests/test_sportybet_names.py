@@ -73,16 +73,13 @@ def test_both_teams_are_replaced_as_whole_names_in_one_pass():
     assert N.text("epl", "no such label", "Manchester City") == "Manchester City"       # not a match: left alone
 
 
-def test_a_row_comes_back_as_a_copy_and_other_sports_unchanged():
+def test_a_row_comes_back_as_a_copy():
     leg = {"key": "serie_a:9:home", "match_key": "serie_a:9", "match": "Internazionale vs Roma", "prob": .6,
            "market": "Internazionale to win", "competition": "Italian Serie A", "t": "2026-12-19T12:00:00Z"}
     before = dict(leg)
     out = N.row(leg)
     assert out == {**leg, "match": "Inter vs Roma", "market": "Inter to win", "competition": "Italy - Serie A"}
     assert leg == before and "league" not in out                                        # the saved leg is untouched
-    nba = {"key": "nba:1:home", "match_key": "nba:1", "match": "LAL @ BOS", "market": "BOS to win",
-           "competition": "NBA", "home": "BOS"}
-    assert N.row(nba) == nba
     assert N.row({"league": "nhl", "home_name": "Montréal Canadiens"})["home_name"] == "Montréal Canadiens"
     assert N.row({"league": "ligue1", "home_name": "Stade Rennais", "away": "Paris Saint-Germain"}) == {
         "league": "ligue1", "home_name": "Rennes", "away": "PSG"}
@@ -96,7 +93,8 @@ def test_a_table_comes_back_as_a_new_table_with_the_same_rows():
     out = N.rows(df)
     pd.testing.assert_frame_equal(df, before)
     assert list(out.index) == [7, 3, 9] and list(out.columns) == list(df.columns)
-    assert list(out["match"][:2]) == ["Man City vs Arsenal", "LAL @ BOS"] and pd.isna(out["match"][9])
+    assert list(out["match"][:2]) == ["Man City vs Arsenal", "Los Angeles Lakers @ Boston Celtics"]
+    assert pd.isna(out["match"][9]) and out["market"][3] == "Boston Celtics to win"
     pd.testing.assert_series_equal(out["prob"], df["prob"])
     pd.testing.assert_frame_equal(N.rows(df.iloc[:0]), df.iloc[:0], check_dtype=False)
     assert N.rows(pd.DataFrame()).empty

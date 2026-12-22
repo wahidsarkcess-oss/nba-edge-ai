@@ -6,10 +6,8 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
-from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES
-from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import cards, ghana
 from nba_edge.ui import data as D
 
@@ -71,7 +69,6 @@ nba = _on_day(_nba())
 if len(nba):
     nba = nba.drop_duplicates("game_id", keep="last")   # latest model version per game
     nba = _combined(D.with_label_rates(nba, D.db_key()))
-    nba = nba.assign(game_date=nba["_t"].map(kickoff_gh) + " (Ghana time)")   # the card shows this text as the date
     st.markdown(cards.cards_html(nba, cards.prediction_card), unsafe_allow_html=True)
     if nba["_combined"].any():
         st.caption("Upcoming games with bookmaker odds show the combined chance: mostly the odds, partly the model. "
@@ -103,17 +100,10 @@ g = _goals()
 if g.empty:
     st.caption("No soccer data yet.")
 else:
-    from nba_edge.leagues.goals import MARKETS, top_picks
+    from nba_edge.leagues.goals import top_picks
     top = top_picks(g, [target], now=now if upcoming_only else None)
     if top.empty:
         st.caption("No fixture passes 5 of 6 screens for this day.")
     else:
-        shown = N.rows(top)          # team and league names as on SportyBet
-        st.dataframe(pd.DataFrame({
-            "Match": shown["home_name"] + " vs " + shown["away_name"],
-            "Kick-off (Ghana)": top["t"].map(kickoff_gh),
-            "Pick": top["best"].map(MARKETS), "Estimate": top["best_prob"],
-            "Competition": top["league"].map(N.competition)}),
-            hide_index=True, width="stretch", column_config={
-                "Estimate": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1)})
+        st.markdown(cards.cards_html(top.assign(rank=range(1, len(top) + 1)), cards.goal_card), unsafe_allow_html=True)
         st.caption("Full reports, market check and track record on the Goals Screener page.")

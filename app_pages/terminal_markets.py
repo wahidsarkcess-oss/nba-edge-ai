@@ -7,6 +7,7 @@ labelled as value. Estimated value is shown for transparency only and is not a r
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge import terminal as T
 from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import ghana
@@ -53,7 +54,8 @@ if tab_board.open:   # lazy tab: only the open tab loads its data
             else:
                 st.dataframe(pd.DataFrame({
                     "Start (Ghana)": v["tipoff_utc"].map(kickoff_gh), "Sport": v["sport"].str.upper(),
-                    "Match": v["matchup"], "Market": v["market"], "Pick": v["selection"], "Line": v["line"],
+                    "Match": [N.home_first(m, s.upper()) for m, s in zip(v["matchup"], v["sport"])],
+                    "Market": v["market"], "Pick": v["selection"], "Line": v["line"],
                     "Book": v["bookmaker"], "Price": v["odds"], "Implied": v["raw_implied"],
                     "Market chance": v["market_prob"], "Model chance": v["model_prob"],
                     "Edge (pts)": v["edge_pp"], "Est. value": v["ev"],
@@ -111,7 +113,7 @@ if tab_move.open:   # lazy tab: only the open tab loads its data
             V.empty("No NBA games yesterday, today or tomorrow. Price history is stored for NBA games only.")
         else:
             pick = st.selectbox("NBA game", games["game_id"], key="term_mk_game", format_func=lambda g: (
-                lambda r: f"{r['match']} · {kickoff_gh(r['start_utc'])} (Ghana time)")(
+                lambda r: f"{N.home_first(r['match'])} · {kickoff_gh(r['start_utc'])} (Ghana time)")(
                 games.set_index("game_id").loc[g]))
             mv = V.movement(db, pick)
             if mv.empty:

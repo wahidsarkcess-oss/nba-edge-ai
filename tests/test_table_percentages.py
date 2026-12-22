@@ -64,7 +64,7 @@ def _bars(at) -> dict[str, list[float]]:
 
 
 @pytest.mark.parametrize(("page", "session", "names"), [
-    ("goals_screener", {}, {"Estimated probability", "Estimate"}), ("today", {}, {"Estimate"}),
+    ("goals_screener", {}, {"Estimated probability"}),
     ("leagues", {"lg_league": "laliga"}, {"Both score", "Over 2.5", "Home 2+ goals", "Away 2+ goals"})])
 def test_football_bars_say_the_chance(db, page, session, names):  # noqa: F811 - the imported fixture
     if page == "leagues":                                  # its score model wants 50 earlier matches, not only 24
@@ -79,7 +79,11 @@ def test_football_bars_say_the_chance(db, page, session, names):  # noqa: F811 -
 def test_a_top_ten_estimate_reads_as_its_chance(db):  # noqa: F811 - the imported fixture
     from nba_edge.leagues import goals
     best = goals.screen(["laliga"], db).set_index("game_id").loc["up", "best_prob"]
-    assert 0.5 < best < 1 and _bars(_open("today"))["Estimate"] == [round(best * 100, 2)]
+    [table] = [d for d in _open("goals_screener").dataframe if "Best selection" in d.value]
+    [card] = [m.value for m in _open("today").markdown if "Screens passed" in m.value]
+    column = json.loads(table.proto.columns)["Estimate"]["type_config"]                 # "percent" multiplies by 100
+    assert 0.5 < best < 1 and table.value["Estimate"].tolist() == [best] and column["format"] == "percent"
+    assert f'<div class="k">Chance</div><div class="v">{best:.0%}</div>' in card
 
 
 def test_other_leagues_and_nba_lines(db_path, patch):  # noqa: F811 - the imported fixture

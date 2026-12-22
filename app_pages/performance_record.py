@@ -7,7 +7,8 @@ import streamlit as st
 from nba_edge import access
 from nba_edge import intelligence as I
 from nba_edge import live_performance as LP
-from nba_edge.teams import full_name
+from nba_edge import sportybet_names as N
+from nba_edge.edge_today import pick_label
 from nba_edge.ui import intel as U
 
 access.require("performance_record")
@@ -51,12 +52,11 @@ else:
     act = act.sort_values(["game_date", "game_id"], ascending=False).head(30)
     show = pd.DataFrame({
         "Date": act["game_date"].dt.date,
-        "Game": [f"{full_name(a)} @ {full_name(h)}" for a, h in zip(act["away_team"], act["home_team"])],
+        "Game": [N.home_first(f"{a} @ {h}") for a, h in zip(act["away_team"], act["home_team"])],
         "Market": act["market"].map(U.market_label),
-        "Pick": [f"{s}" + (f" {line:+g}" if m == "spread" and pd.notna(line) else
-                           (f" {line:g}" if m == "total" and pd.notna(line) else ""))
-                 if s else "no line" for s, line, m in zip(act["selection"], act["line"], act["market"])],
-        "Probability": act["model_prob"], "Final": [f"{int(a)}-{int(h)}" for a, h in zip(act["away_pts"], act["home_pts"])],
+        "Pick": [N.nba(pick_label(r)) if isinstance(r["selection"], str) else "no line"
+                 for r in act.to_dict(orient="records")],
+        "Probability": act["model_prob"], "Final": [f"{int(h)}-{int(a)}" for h, a in zip(act["home_pts"], act["away_pts"])],
         "Result": act["result"].fillna("not graded")})
     st.dataframe(show, hide_index=True, width="stretch",
                  column_config={"Probability": st.column_config.NumberColumn(format="percent")})

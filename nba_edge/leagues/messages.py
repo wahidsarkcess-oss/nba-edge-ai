@@ -26,17 +26,17 @@ def _pick(r) -> tuple[str, float, float | None]:
 
 
 def _game(r) -> str:
-    """'Buffalo Bills @ Kansas City Chiefs' (full names; codes when a name is missing)."""
-    return f"{r.get('away_name') or r['away_abbr']} @ {r.get('home_name') or r['home_abbr']}"
+    """'Kansas City Chiefs vs Buffalo Bills': the home team first (full names; codes when a name is missing)."""
+    return f"{r.get('home_name') or r['home_abbr']} vs {r.get('away_name') or r['away_abbr']}"
 
 
 def _score(r, league: str) -> str:
-    """', pred BUF 24-27 KC' - predicted score, away first (soccer and hockey to one decimal)."""
+    """', pred 27-24' - predicted score, home first like the game (soccer and hockey to one decimal)."""
     a, h = r.get("pred_away_pts"), r.get("pred_home_pts")
     if a is None or h is None or pd.isna(a) or pd.isna(h):
         return ""
     dec = 1 if LEAGUES[league].get("three_way") else LEAGUES[league].get("decimals", 0)
-    return f", pred {a:.{dec}f}-{h:.{dec}f}"
+    return f", pred {h:.{dec}f}-{a:.{dec}f}"
 
 
 def picks_message(league: str, db_path=None, now: datetime | None = None, top: int = 12) -> tuple[str, str] | None:

@@ -51,7 +51,7 @@ day = V.day_picker("term_ov_day", today)
 st.caption(f"Games from {ghana.hours(day)}. Read-only: nothing here places a bet.")
 V.legend()
 
-fx = N.rows(V.fixtures(db, day))                       # football names as on SportyBet
+fx = N.rows(V.fixtures(db, day))                       # names, order and scores as on SportyBet
 preds = N.rows(V.predictions(db, day, day))
 fresh = V.freshness(db)
 health = V.model_health(db)

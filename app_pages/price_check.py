@@ -36,9 +36,8 @@ def _saved() -> list[dict]:
 
 
 def _name(sport: str, r: dict) -> str:
-    teams = f"{r['away']} at {r['home']}" if sport == "NBA" else f"{r['home']} vs {r['away']}"
     comp = "" if sport == "NBA" else f" · {N.competition(r['league'])}"
-    return f"{teams} · {kickoff_gh(r['t'])}{comp}"
+    return f"{r['home']} vs {r['away']} · {kickoff_gh(r['t'])}{comp}"
 
 
 def _label(sport: str, g: dict, market: str, pick: str, line: float | None) -> str:
@@ -77,12 +76,11 @@ def _checker() -> None:
         return
 
     rows = {str(r["game_id"]): r for r in games.to_dict(orient="records")}
-    shown = {i: r if sport == "NBA" else N.row(r) for i, r in rows.items()}    # football names as on SportyBet
+    shown = {i: N.row({"league": "nba", **r}) for i, r in rows.items()}         # team names as on SportyBet
 
     gid = st.selectbox("Game (Ghana time)", list(rows), format_func=lambda i: _name(sport, shown[i]), key=f"pc_game_{sport}")
     g, seen = rows[gid], shown[gid]                                            # a saved check keeps the stored names
-    if sport != "NBA":
-        st.caption(N.find(g["league"], f"{g['home']} vs {g['away']}"))
+    st.caption(N.find(seen["league"], f"{g['home']} vs {g['away']}"))
     options = C.markets(sport, seen)
     market = st.selectbox("Market", list(options), key=f"pc_market_{sport}_{gid}")
     picks = options[market]
@@ -191,8 +189,8 @@ def _record() -> None:
         "Verdict": d["verdict"].map(C.VERDICTS), "Chance": d["win"], "Score": d["score"],
         "Starts (Ghana)": d["start_utc"].map(kickoff_gh)}), hide_index=True, width="stretch", column_config={
             "Odds": st.column_config.NumberColumn(format="%.2f"), "Chance": st.column_config.NumberColumn(format="percent")})
-    st.caption("NBA scores are away-home, football scores are home-away after 90 minutes. A match decided in extra time, "
-               "postponed or cancelled counts as no result.")
+    st.caption("Scores are home-away; football scores are after 90 minutes. A match decided in extra time, postponed or "
+               "cancelled counts as no result.")
     open_ = {c["id"]: N.row(c) for c in checks if R.removable(c)}
     if open_ and R.can_save():
         with st.expander("Remove a check"):

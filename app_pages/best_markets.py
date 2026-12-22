@@ -67,10 +67,12 @@ up = B.upcoming(picks, now, {"24 hours": 24, "3 days": 72, "7 days": 168}[window
 
 def _card(g: pd.DataFrame) -> str:
     r = g.iloc[0].to_dict()
-    name, comp, find = r["match"], "NBA", ""
     if r["sport"] == "Football":                                  # team and league names as on SportyBet
-        name, comp = N.text(r["league"], name, name), N.competition(r["league"])
-        find = f'<div class="edge-meta">{html.escape(N.find(r["league"], r["match"], "Over/Under"))}</div>'
+        name, comp = N.text(r["league"], r["match"], r["match"]), N.competition(r["league"])
+        find = N.find(r["league"], r["match"], "Over/Under")
+    else:
+        name, comp = N.home_first(r["match"]), "NBA"
+        find = N.find("nba", name)
     basis = {"odds": "from bookmaker odds", "average": "from league average", "model": "from the app's model"}[r["basis"]]
     stats = ""
     for p in g.to_dict(orient="records"):
@@ -81,7 +83,8 @@ def _card(g: pd.DataFrame) -> str:
     return (f'<div class="edge-card"><div class="edge-card-head"><div>'
             f'<div class="edge-teams">{html.escape(str(name))}</div>'
             f'<div class="edge-meta">{html.escape(comp)} · {html.escape(kickoff_gh(r["t"]))} (Ghana time) · {basis}</div>'
-            f'</div></div><div class="edge-stats edge-stats-2">{stats}</div>{find}</div>')
+            f'</div></div><div class="edge-stats edge-stats-2">{stats}</div>'
+            f'<div class="edge-meta">{html.escape(find)}</div></div>')
 
 
 matches = [g for _, g in up.groupby(["t", "sport", "league", "game_id"], sort=False)]

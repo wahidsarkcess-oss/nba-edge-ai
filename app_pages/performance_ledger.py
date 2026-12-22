@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import record_ranges as R
+from nba_edge import sportybet_names as N
 from nba_edge.active_models import (
     active_champions,
     annotate_ledger,
@@ -110,11 +111,12 @@ if len(settled):
     cum = settled.sort_values(["game_date", "tipoff_utc"]).copy()
     cum["cumulative_units"] = cum.groupby("market")["units"].cumsum()
     cum["n"] = cum.groupby("market").cumcount() + 1
+    cum["game"] = (cum["away_team"] + " @ " + cum["home_team"]).map(N.home_first)
     st.altair_chart(alt.Chart(cum).mark_line().encode(
         x=alt.X("n:Q", title="Selection #"), y=alt.Y("cumulative_units:Q", title="Units"),
         color=alt.Color("market:N", title="Market"),
-        tooltip=["game_date:T", "home_team", "away_team", "market", "selection", "decimal_odds", "result",
-                 "cumulative_units"]), width="stretch")
+        tooltip=["game_date:T", "game:N", "market", "selection", "decimal_odds", "result", "cumulative_units"]),
+        width="stretch")
 
 with st.expander("Coverage and exclusions"):
     cov = sub.groupby(["market", "status"]).size().rename("rows").reset_index()
@@ -126,7 +128,8 @@ with st.expander("Coverage and exclusions"):
                "Performance) keep the original result; Live Performance lists any such game.")
 
 with st.expander("Selection detail"):
-    cols = ["game_date", "away_team", "home_team", "market", "model", "active_for_market", "tier", "selection", "line", "model_prob", "bookmaker",
+    detail = sub.assign(home_team=sub["home_team"].map(N.nba), away_team=sub["away_team"].map(N.nba))
+    cols = ["game_date", "home_team", "away_team", "market", "model", "active_for_market", "tier", "selection", "line", "model_prob", "bookmaker",
             "decimal_odds", "fair_prob", "expected_value", "closing_odds", "result", "units", "clv", "status"]
-    st.dataframe(sub[cols].sort_values("game_date", ascending=False), hide_index=True, width="stretch",
+    st.dataframe(detail[cols].sort_values("game_date", ascending=False), hide_index=True, width="stretch",
                  column_config={"active_for_market": st.column_config.CheckboxColumn("Active")})

@@ -369,7 +369,7 @@ def test_settled_slip_gives_one_provisional_message_without_the_booking_code(db_
     ((title, body, key),) = M.settled_messages([rec], db_path)
     assert title == "🧾 Mixed SportyBet slip WON (provisional), 2/2 legs won @ 1.95"
     assert key == f"mixed_slip:{rec['id']}"
-    assert "✅ New York Knicks @ Boston Celtics - Home: Boston Celtics" in body
+    assert "✅ Boston Celtics vs New York Knicks - Home: Boston Celtics" in body
     assert "✅ Barcelona vs Getafe - Home: Barcelona" in body
     assert M.PROVISIONAL_MESSAGE in body and M.VOID_MESSAGE not in body
     assert rec["booking_code"] not in body and rec["booking_code"] not in title

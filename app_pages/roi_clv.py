@@ -4,6 +4,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 from nba_edge.markets import bankroll as B
 from nba_edge.markets import evidence as E
@@ -96,8 +97,8 @@ with st.container(horizontal=True, gap="small"):
 
 if len(sim):
     curve = pd.concat([pd.DataFrame({"n": [0], "bankroll": [start], "game": ["start"]}),
-                       sim.reset_index(drop=True).assign(n=lambda d: d.index + 1,
-                                                         game=lambda d: d["game_date"] + " " + d["matchup"])
+                       sim.reset_index(drop=True).assign(
+                           n=lambda d: d.index + 1, game=lambda d: d["game_date"] + " " + d["matchup"].map(N.home_first))
                        [["n", "bankroll", "game"]]])
     line = alt.Chart(curve).mark_line(point=alt.OverlayMarkDef(size=40), strokeWidth=2, color=P.GOLD).encode(
         x=alt.X("n:Q", title="Settled game #"), y=alt.Y("bankroll:Q", title="Bankroll (units)",
@@ -126,13 +127,14 @@ if st.segmented_control("View", ["Cards", "Table"], default="Cards", key="roi_la
     st.download_button("Download CSV", table.to_csv(index=False).encode(), "roi_clv.csv", "text/csv",
                        icon=":material/download:", key="roi_csv_cards")
     st.stop()
+shown = table.assign(matchup=table["matchup"].map(N.home_first), team=table["team"].map(N.nba))
 st.dataframe(
-    table.sort_values(["game_date", "tipoff_utc"], ascending=False)[
+    shown.sort_values(["game_date", "tipoff_utc"], ascending=False)[
         ["game_date", "matchup", "team", "bookmaker", "model_prob", "decision_no_vig", "decision_odds", "ev",
          "closing_odds", "clv_price_pct", "clv_no_vig_pp", "result", "stake", "profit", "bankroll"]],
     hide_index=True, width="stretch",
     column_config={
-        "game_date": "Date (ET)", "matchup": "Game", "team": "Side", "bookmaker": "Bookmaker",
+        "game_date": "US date", "matchup": "Game", "team": "Side", "bookmaker": "Bookmaker",
         "model_prob": st.column_config.NumberColumn("Model P", format="percent"),
         "decision_no_vig": st.column_config.NumberColumn("Market P (no-vig)", format="percent"),
         "decision_odds": st.column_config.NumberColumn("Odds", format="%.2f"),

@@ -163,11 +163,12 @@ def test_morning_briefing_yesterday_and_today(edb, monkeypatch):
     now = datetime(2026, 1, 10, 13, 7, tzinfo=UTC)                              # 8:07 AM ET report
     title, body = notify.morning_message(edb, now=now)
     assert title == "Morning briefing · Sat Jan 10: NBA 1 of 1 right yesterday"
-    assert "**Yesterday (Fri Jan 9)**" in body and "🏀 **NBA: 1 of 1 picks right**  \n✅ LAL" in body
-    assert "picked BOS" in body and "📈 **Moneyline so far**" in body and "ROI +80.0%" in body
+    assert "**Yesterday (Fri Jan 9)**" in body and ("🏀 **NBA: 1 of 1 picks right**  \n✅ Boston Celtics 110-100 "
+                                                    "Los Angeles Lakers · picked Celtics") in body
+    assert "📈 **Moneyline so far**" in body and "ROI +80.0%" in body
     assert "**Today's most likely pick**" in body
-    assert ("1. 🏀 **New York Knicks to win** · 70% likely  \nMIA @ NYK · Sun 00:30 Ghana time"  # earliest = record
-            in body)
+    assert ("1. 🏀 **New York Knicks to win** · 70% likely  \n"                                 # earliest = record
+            "New York Knicks vs Miami Heat · Sun 00:30 Ghana time") in body
     assert "90%" not in body and "Boston Celtics to win" not in body          # tomorrow's game is not today's
     assert body.index("**Yesterday") < body.index("**Today's") and "not betting advice" in body
     # nothing settled and nothing upcoming: no message

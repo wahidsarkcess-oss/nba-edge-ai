@@ -49,11 +49,14 @@ if tab_pick.open:   # lazy tab: only the open tab loads its data
                                 placeholder="Search a team or market and add legs")
         if not picked:
             top = N.rows(v.head(200))          # team and league names as on SportyBet
+            # the first three columns are as wide as a phone, so the selection and its chance need no swiping
             st.dataframe(pd.DataFrame({
+                "Match": top["match"], "Selection": top["market"], "Chance": top["prob"],
                 "Start (Ghana)": top["t"].map(kickoff_gh), "Sport": top["sport"].replace({"Soccer": "Football"}),
-                "Competition": top["competition"], "Match": top["match"], "Selection": top["market"],
-                "Chance": top["prob"], "Price": top["price"]}), hide_index=True, width="stretch", column_config={
-                "Chance": st.column_config.NumberColumn(format="percent"),
+                "Competition": top["competition"], "Price": top["price"]}),
+                hide_index=True, width="stretch", row_height=66, column_config={          # over 64 px: text wraps
+                "Match": st.column_config.TextColumn(width=145), "Selection": st.column_config.TextColumn(width=125),
+                "Chance": st.column_config.NumberColumn(format="percent", width=75),
                 "Price": st.column_config.NumberColumn(format="%.2f")})
             st.caption("The most likely selections first (top 200). Add legs above to see their checks.")
             st.stop()

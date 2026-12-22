@@ -4,6 +4,8 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import collection
+from nba_edge import sportybet_names as N
+from nba_edge.ui import ghana
 
 st.caption("Is NBA EDGE AI collecting genuinely time-aligned evidence? Every prediction should have bookmaker odds "
            "captured at or before its prediction time, a closing price before tipoff and a verified final result. "
@@ -46,26 +48,30 @@ if ready.empty:
 else:
     st.caption("Ready only when the model exists, fresh complete moneyline odds were captured within the decision "
                "window, and both teams' results are up to date.")
+    ready = ready.assign(matchup=ready["matchup"].map(N.home_first), tipoff_utc=ghana.times(ready["tipoff_utc"]),
+                         latest_capture_utc=ghana.times(ready["latest_capture_utc"]))
     st.dataframe(ready[["game_id", "matchup", "tipoff_utc", "status", "problem", "bookmakers_ready",
                         "latest_capture_utc"]], hide_index=True, width="stretch", alt="Fixture readiness",
-                 column_config={"tipoff_utc": "Tipoff (UTC)", "latest_capture_utc": "Latest odds (UTC)"})
+                 column_config={"tipoff_utc": "Tip-off (Ghana)", "latest_capture_utc": "Latest odds (Ghana)"})
 
 st.subheader("Prediction-by-prediction evidence", divider="orange")
 t = collection.prediction_status_table()
 if t.empty:
     st.caption("No saved predictions yet.")
 else:
+    t = t.assign(game=t["game"].map(N.home_first), prediction_time_utc=ghana.times(t["prediction_time_utc"]))
     st.dataframe(t[["prediction_id", "game", "game_date_et", "prediction_time_utc", "decision_odds", "closing_odds",
                     "result_status", "status", "model_version"]], hide_index=True, width="stretch", height=420,
                  alt="Prediction evidence status",
-                 column_config={"prediction_id": "Prediction", "game": "Game", "game_date_et": "Game date (US ET)",
-                                "prediction_time_utc": "Prediction time UTC", "decision_odds": "Decision odds",
+                 column_config={"prediction_id": "Prediction", "game": "Game", "game_date_et": "US game date",
+                                "prediction_time_utc": "Predicted (Ghana)", "decision_odds": "Decision odds",
                                 "closing_odds": "Closing odds", "result_status": "Result status"})
 
 st.subheader("Source health", divider="orange")
 h = collection.source_health()
-st.dataframe(h, hide_index=True, width="stretch", alt="Source health",
-             column_config={"last_success_utc": "Last success (UTC)", "last_failure_utc": "Last failure (UTC)",
+st.dataframe(h.assign(**{c: ghana.times(h[c]) for c in ("last_success_utc", "last_failure_utc")}),
+             hide_index=True, width="stretch", alt="Source health",
+             column_config={"last_success_utc": "Last success (Ghana)", "last_failure_utc": "Last failure (Ghana)",
                             "last_response_ms": "Last response (ms)"})
 if h["status"].str.startswith("unavailable").any():
     st.warning("At least one source's latest attempt failed. Existing data is kept; nothing is fabricated.",

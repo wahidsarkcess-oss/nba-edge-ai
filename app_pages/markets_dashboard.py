@@ -3,10 +3,13 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.markets.ingest import RateLimited, import_csv, load_quotes, open_issues, refresh_provider, refresh_status
 from nba_edge.markets.markets import label
 from nba_edge.markets.providers import PROVIDERS
+from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import data as D
+from nba_edge.ui import ghana
 
 st.caption("Read-only betting-market data. NBA EDGE AI never places bets and has no betting-account access. "
            "Odds are stored as immutable, timestamped (UTC) snapshots traceable to their source.")
@@ -56,11 +59,11 @@ with st.container(horizontal=True):
     st.metric("Provider status", "FAILED" if stt["latest_failed"] else ("OK" if ls else "never refreshed"), border=True,
               help=f"{info.description}. Verified markets: {', '.join(info.supported_markets)}. "
                    f"Credentials required: {info.requires_credentials}.")
-    st.metric("Last successful refresh (UTC)", ls["finished_at_utc"][:16].replace("T", " ") if ls else "—", border=True)
+    st.metric("Last successful refresh (Ghana)", kickoff_gh(ls["finished_at_utc"]) if ls else "—", border=True)
     lf = stt["last_failure"]
-    st.metric("Last failed refresh (UTC)", lf["finished_at_utc"][:16].replace("T", " ") if lf else "—", border=True)
-    st.metric("Latest odds capture (UTC)",
-              stt["last_capture_utc"][:16].replace("T", " ") if stt["last_capture_utc"] else "—", border=True)
+    st.metric("Last failed refresh (Ghana)", kickoff_gh(lf["finished_at_utc"]) if lf else "—", border=True)
+    st.metric("Latest odds capture (Ghana)",
+              kickoff_gh(stt["last_capture_utc"]) if stt["last_capture_utc"] else "—", border=True)
     st.metric("Unmatched events", len(open_issues()["external_event_id"].unique()) if len(open_issues()) else 0,
               border=True)
 if stt["latest_failed"]:
@@ -78,7 +81,8 @@ if ls:
 
 # ---------------------------------------------------------------- today's mapped fixtures
 st.subheader("Fixtures with odds", divider="orange")
-day = st.date_input("Date (US Eastern)", value=date.today(), key="mk_date", width=200)
+day = st.date_input("US date", value=date.today(), key="mk_date", width=200)
+st.caption(f"Games from {ghana.hours(day)}.")
 fx = D.fixtures_between(D.db_key(), str(day), str(day))
 if fx.empty:
     st.info("No fixtures stored for this date.", icon=":material/event_busy:")
@@ -88,12 +92,13 @@ q = q[q["effective_game_id"].isin(fx["game_id"])]
 rows = []
 for f in fx.itertuples():
     g = q[q["effective_game_id"] == f.game_id]
-    rows.append({"tipoff_utc": f.tipoff_utc, "game": f"{f.away_team} @ {f.home_team}", "status": f.status,
+    rows.append({"game": N.home_first(f"{f.away_team} @ {f.home_team}"), "tipoff": kickoff_gh(f.tipoff_utc),
+                 "status": f.status,
                  "bookmakers": g["bookmaker"].nunique(),
                  "markets": ", ".join(sorted(label(m) for m in g["market_key"].unique())) or "—",
-                 "latest_capture_utc": g["captured_at_utc"].max() if len(g) else None,
+                 "latest_capture": kickoff_gh(g["captured_at_utc"].max()) if len(g) else None,
                  "pre_tipoff_quotes": int((g["pre_tipoff"] == 1).sum()), "post_tipoff_quotes": int((g["pre_tipoff"] == 0).sum())})
 st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", alt="Fixtures with odds",
-             column_config={"tipoff_utc": "Tipoff (UTC)", "latest_capture_utc": "Latest capture (UTC)"})
+             column_config={"tipoff": "Tip-off (Ghana)", "latest_capture": "Latest capture (Ghana)"})
 st.caption("Post-tipoff quotes (captured after the game started) are stored for the audit trail but never used for "
            "model comparison.")

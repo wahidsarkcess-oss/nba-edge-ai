@@ -116,7 +116,8 @@ def test_the_phone_messages_say_the_same_time(db, late, monkeypatch):
     when = f"{late.astimezone(GH):%a %H:%M}"
     top10, briefing = goals.goals_message(db_path=db)[1], notify.morning_message(db_path=db)[1]
     assert f"\n{when} · Spain - LaLiga" in top10 and "Times are Ghana time." in top10
-    assert f"{SPORTY} v Barcelona · {when} Ghana time" in briefing and f"LAL @ BOS · {when} Ghana time" in briefing
+    assert f"{SPORTY} v Barcelona · {when} Ghana time" in briefing and (
+        f"Boston Celtics vs Los Angeles Lakers · {when} Ghana time") in briefing
     assert not US_CLOCK.search(top10 + briefing)
 
 
@@ -132,8 +133,9 @@ def test_other_leagues_list_us_dates_and_show_ghana_time(db_path):
     assert daily.predict("ncaab", db_path, college.NOW) == 1
     at = _open("leagues", lg_league="ncaab")
     assert at.selectbox(key="lg_day_ncaab").value == "2025-12-13"                       # the evening of the 13th there
-    assert "T0 at T11 · Sun Dec 14 0:30 (Ghana time)" in _all(at)
-    assert at.dataframe[-1].value["Start (Ghana)"].tolist() == ["Sun Dec 14 0:30"]
+    [card] = [m.value for m in at.markdown if "edge-teams" in m.value]
+    assert 'T11<span class="at">vs</span>T0' in card and "Sun Dec 14 0:30 (Ghana time)" in card     # home first
+    assert at.dataframe[-1].value[["Game", "Start (Ghana)"]].to_numpy().tolist() == [["T11 vs T0", "Sun Dec 14 0:30"]]
 
 
 def test_a_page_has_one_clock(db, late, monkeypatch):
@@ -156,7 +158,8 @@ def test_a_page_has_one_clock(db, late, monkeypatch):
             ("terminal_overview", "term_overview_tab", "Data freshness", ["Last success (Ghana)", stored, old]),
             ("terminal_markets", "term_markets_tab", "Prices and value", ["Price captured (Ghana)", stored]),
             ("terminal_markets", "term_markets_tab", "Closing-line movement", [
-                f"LAL @ BOS ·{start} (Ghana time)", "First seen (Ghana)", "Latest (Ghana)", stored]),
+                f"Boston Celtics vs Los Angeles Lakers ·{start} (Ghana time)", "First seen (Ghana)", "Latest (Ghana)",
+                stored]),
             ("terminal_data_health", "term_data_health_tab", "Sources", ["Last failure (Ghana)", stored, old]),
             ("terminal_data_health", "term_data_health_tab", "Failed feeds", ["When (Ghana)", old]),
             ("terminal_data_health", "term_data_health_tab", "Missing information", ["Start (Ghana)", start.strip()]),
@@ -205,7 +208,8 @@ def test_the_page_replaces_a_module_from_before_the_update(db, late, page, monke
 def test_a_missing_start_is_not_a_time():
     row = {"home_win_prob": 0.6, "home_abbr": "H", "away_abbr": "A", "home_name": "Home", "away_name": "Away",
            "pred_home_pts": 2, "pred_away_pts": 1, "tipoff_utc": None}
-    assert "Away at Home</div>" in cards.league_card(row)
+    assert "Start time not stored" in cards.league_card(row)
+    assert "Dec 22" in cards.league_card(row | {"game_date": "Dec 22"}) and "Ghana" not in cards.league_card(row)
     row["tipoff_utc"] = "2026-12-23T00:30Z"
-    assert "Away at Home · Wed Dec 23 0:30 (Ghana time)</div>" in cards.league_card(row)
+    assert "Wed Dec 23 0:30 (Ghana time)" in cards.league_card(row)
     assert glass._time(None) == glass._time(pd.NaT) == "Start time not stored"

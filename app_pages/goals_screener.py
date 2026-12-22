@@ -142,13 +142,16 @@ with tab_top:
         st.info("No upcoming fixture passes enough screens for this day yet.", icon=":material/info:")
     else:
         shown = N.rows(top)          # team and league names as on SportyBet
+        # the first three columns are as wide as a phone, so the pick and its chance need no swiping
         st.dataframe(pd.DataFrame({
-            "#": range(1, len(top) + 1), "Match": shown["home_name"] + " vs " + shown["away_name"],
-            "Competition": top["league"].map(N.competition), "Kick-off (Ghana)": top["t"].map(kickoff_gh),
-            "Best selection": top["best"].map(MARKETS), "Estimate": top["best_prob"],
-            "Screens": top["passes"].astype(int).astype(str) + "/6", "Risk": top["risk"]}),
-            hide_index=True, width="stretch", column_config={
-                "Estimate": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1)})
+            "Match": shown["home_name"] + " vs " + shown["away_name"], "Best selection": top["best"].map(MARKETS),
+            "Estimate": top["best_prob"], "Kick-off (Ghana)": top["t"].map(kickoff_gh),
+            "Competition": top["league"].map(N.competition),
+            "Screens": top["passes"].astype(int).astype(str) + "/6", "Risk": top["risk"],
+            "#": range(1, len(top) + 1)}),
+            hide_index=True, width="stretch", height="content", row_height=66, column_config={    # over 64 px: text wraps
+                "Match": st.column_config.TextColumn(width=165), "Best selection": st.column_config.TextColumn(width=105),
+                "Estimate": st.column_config.NumberColumn(format="percent", width=75)})
         st.caption("Full reports:")
         for r in top.to_dict(orient="records"):
             report_card(r)

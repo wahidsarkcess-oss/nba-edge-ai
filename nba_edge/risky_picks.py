@@ -36,6 +36,7 @@ LEVELS = {"Risky": 2.5, "Riskier": 4.0, "Long shots": 6.0}   # the lowest odds e
 SIDES = ("home", "draw", "away")
 OFF = ("postponed", "cancelled")       # not played: marked, and the next pick in line takes its place
 MAX_AGE = pd.Timedelta(days=3)         # an older prediction was made for an earlier date (the match was moved since)
+PHONE_FROM = 6                         # Ghana hour from which the day's list is sent to the phone
 PHONE_NONE_FROM = 12                   # Ghana hour from which a day without picks is reported to the phone
 
 _PROBS, _SCORES = ["home_win_prob", "draw_prob"], ["home_score", "away_score"]
@@ -168,12 +169,14 @@ def record(p: pd.DataFrame, before: date) -> tuple[dict, pd.DataFrame]:
 def phone_message(now=None, db_path: Path | None = None) -> tuple[str, str, str] | None:
     """(title, body, notification key) with today's list for the phone; None when it was sent or there is no news.
 
-    One message per Ghana day, from the first pipeline run after midnight: the runs at night are the punctual ones
-    (docs/EXTERNAL_SCHEDULER.md) and the day's matches are still ahead. It has the picks that have not started, under
-    the numbers they have on the page. A day without picks is explained only from ``PHONE_NONE_FROM`` on, because a
-    later run may still bring them. Plain text: the phone may not show Markdown, and two spaces at the end of a line
-    keep it a line of its own where it does."""
+    One message per Ghana day, from the first pipeline run at ``PHONE_FROM`` or later; the external clock starts one
+    then (docs/EXTERNAL_SCHEDULER.md). It has the picks that have not started, under the numbers they have on the
+    page. A day without picks is explained only from ``PHONE_NONE_FROM`` on, because a later run may still bring them.
+    Plain text: the phone may not show Markdown, and two spaces at the end of a line keep it a line of its own where
+    it does."""
     now = pd.Timestamp(now or datetime.now(UTC)).tz_convert(GH)
+    if now.hour < PHONE_FROM:
+        return None
     today, key, lowest = now.date(), f"risky:{now:%Y-%m-%d}", LEVELS["Risky"]
     if len(read_sql("SELECT 1 FROM notification_log WHERE key = ?", (key,), path=db_path)):
         return None

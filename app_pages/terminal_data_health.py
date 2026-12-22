@@ -4,6 +4,7 @@ information for upcoming games, stale fixtures and settlement status. Stored rec
 import pandas as pd
 import streamlit as st
 
+from nba_edge import sportybet_names as N
 from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import ghana
 from nba_edge.ui import terminal_view as V
@@ -52,7 +53,7 @@ if tab_fail.open:   # lazy tab: only the open tab loads its data
 
 if tab_miss.open:   # lazy tab: only the open tab loads its data
     with tab_miss:
-        m = h["missing"]
+        m = N.rows(h["missing"])
         if m.empty:
             st.success("Every game in the next 36 hours has its prediction, lineup and price stored.",
                        icon=":material/check_circle:")
@@ -63,7 +64,7 @@ if tab_miss.open:   # lazy tab: only the open tab loads its data
 
 if tab_stale.open:   # lazy tab: only the open tab loads its data
     with tab_stale:
-        s = h["stale"]
+        s = N.rows(h["stale"])
         if s.empty:
             st.success("Every game that started more than 6 hours ago has a final result.", icon=":material/check_circle:")
         else:

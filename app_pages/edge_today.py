@@ -8,13 +8,20 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import edge_today as et
+from nba_edge import sportybet_names as N
 from nba_edge.markets import sharp, value
+from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.players import injury_impact
-from nba_edge.teams import full_name
+from nba_edge.ui import ghana
 
 ET = ZoneInfo("America/New_York")
 now = datetime.now(UTC)
 today = now.astimezone(ET).date()
+
+
+def _games(df: pd.DataFrame) -> list[str]:
+    """Each game as SportyBet lists it: 'Boston Celtics vs Miami Heat', the home team first."""
+    return [N.home_first(f"{a} @ {h}") for a, h in zip(df["away_team"], df["home_team"])]
 
 
 @st.cache_data(ttl=600, show_spinner="Checking the record...")
@@ -71,6 +78,7 @@ day_choice = st.segmented_control("Day", ["Today", "Tomorrow"], default="Today",
 day = today if day_choice == "Today" else today + timedelta(days=1)
 bets, leans = _day(day)
 st.subheader(f"Bets for {day:%A, %B} {day.day}", divider="orange")
+st.caption(f"Games from {ghana.hours(day)}.")
 picks = bets[bets["is_bet"]] if len(bets) else bets
 if picks.empty:
     st.info("No bets. None of the selections passed the filter, and passing is a decision too.",
@@ -78,13 +86,13 @@ if picks.empty:
 else:
     st.caption(f"Worth taking at = the lowest price with at least {et.min_edge():.0%} value by the model's numbers. "
                "Type the price your bookmaker shows to check it.")
-    for r in picks.to_dict(orient="records"):
+    for r, game in zip(picks.to_dict(orient="records"), _games(picks)):
         tip = pd.to_datetime(r.get("tipoff_utc"), utc=True, errors="coerce")
-        when = "" if pd.isna(tip) else " · " + tip.tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET"
+        when = "" if pd.isna(tip) else f" · {kickoff_gh(tip)} (Ghana time)"
         best = (f"Best price seen: {r['decimal_odds']:.2f} at {r['bookmaker']}"
                 if pd.notna(r.get("decimal_odds")) and r.get("bookmaker") else None)
         with st.container(border=True):
-            st.markdown(f"**{r['pick']}** · {full_name(r['away_team'])} at {full_name(r['home_team'])}{when}")
+            st.markdown(f"**{N.nba(r['pick'])}** · {game}{when}")
             sp = r.get("sharp_prob")
             prob = r["model_prob"] if sp is None or pd.isna(sp) else r["blended_prob"]
             need = et.worth_taking_at(prob)
@@ -124,8 +132,8 @@ else:
                f"bookmaker, so these are value whatever the model says. Model's weight in the blend: "
                f"{wt['weight']:.0%}" + (" (fitted on settled bets)." if wt.get("fitted") else " (cautious default)."))
     st.dataframe(pd.DataFrame({
-        "Game": [f"{full_name(a)} at {full_name(h)}" for a, h in zip(found["away_team"], found["home_team"])],
-        "Bet": found["pick"], "Bookmaker": found["bookmaker"].str.title(), "Price": found["price"],
+        "Game": _games(found), "Bet": found["pick"].map(N.nba),
+        "Bookmaker": found["bookmaker"].str.title(), "Price": found["price"],
         "Pinnacle fair": found["sharp_fair_odds"], "Edge": found["edge"],
         "Model": found["model_agrees"].map({True: "agrees", False: "disagrees"}).fillna("no view")}),
         hide_index=True, width="stretch",
@@ -143,14 +151,13 @@ if len(inj):
                    "questionable 40%, probable 10%, weighted by each player's minutes over the last 10 games. "
                    + inj_eval["text"])
         st.dataframe(pd.DataFrame({
-            "Game": [f"{full_name(a)} at {full_name(h)}" for a, h in zip(inj["away_team"], inj["home_team"])],
-            "Away missing": inj["away_missing"], "Home missing": inj["home_missing"],
-            "Helps": ["-" if e is None or pd.isna(e) or abs(e) < 0.02 else (full_name(h) if e > 0 else full_name(a))
+            "Game": _games(inj), "Home missing": inj["home_missing"], "Away missing": inj["away_missing"],
+            "Helps": ["-" if e is None or pd.isna(e) or abs(e) < 0.02 else N.nba(h if e > 0 else a)
                       for e, h, a in zip(inj["edge"], inj["home_team"], inj["away_team"])],
-            "Main absences": [" · ".join(x for x in (ao, ho) if x) for ao, ho in zip(inj["away_out"], inj["home_out"])]}),
+            "Main absences": [" · ".join(filter(None, outs)) for outs in zip(inj["home_out"], inj["away_out"])]}),
             hide_index=True, width="stretch",
-            column_config={"Away missing": st.column_config.NumberColumn(format="percent"),
-                           "Home missing": st.column_config.NumberColumn(format="percent")})
+            column_config={"Home missing": st.column_config.NumberColumn(format="percent"),
+                           "Away missing": st.column_config.NumberColumn(format="percent")})
 
 try:
     mlv = _ml_value(day)
@@ -162,7 +169,7 @@ if mlv.empty:
                "the middle of 3+ bookmakers, margin removed); the model's chance alone is never enough.")
 else:
     st.dataframe(pd.DataFrame({
-        "Team to win": mlv["team"], "Bookmaker": mlv["bookmaker"], "Price": mlv["odds"],
+        "Team to win": mlv["team"].map(N.nba), "Bookmaker": mlv["bookmaker"], "Price": mlv["odds"],
         "Fair price": mlv["fair_odds"], "Above fair": mlv["value"], "Model chance": mlv["model_chance"],
         "Fair from": mlv["fair_source"]}), hide_index=True, width="stretch",
         column_config={"Above fair": st.column_config.NumberColumn(format="percent"),
@@ -176,8 +183,8 @@ if len(leans):
                    "lost money (Nov 15 to Dec 15: 78-57, -21 units), because the prices on favourites were too "
                    "short and the bookmakers were more accurate than the model. Information only.")
         st.dataframe(pd.DataFrame({
-            "Game": [f"{full_name(a)} at {full_name(h)}" for a, h in zip(leans["away_team"], leans["home_team"])],
-            "Lean": leans["lean"], "Chance": leans["chance"], "Fair price": leans["fair_odds"]}),
+            "Game": _games(leans), "Lean": leans["lean"].map(N.nba), "Chance": leans["chance"],
+            "Fair price": leans["fair_odds"]}),
             hide_index=True, width="stretch",
             column_config={"Chance": st.column_config.NumberColumn(format="percent")})
 

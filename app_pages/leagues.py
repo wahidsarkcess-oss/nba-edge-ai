@@ -75,7 +75,10 @@ if only_odds:
 v = v.sort_values(["tipoff_utc", "prediction_id"])
 st.caption(f"{len(v)} game(s) · model {MODEL_VERSION[LEAGUE]} · start times are Ghana time. The dates are US "
            "dates, so a game in the first hours after midnight in Ghana is listed under the day before.")
-st.markdown(cards.cards_html(N.rows(v), cards.league_card), unsafe_allow_html=True)   # football names as on SportyBet
+v = N.rows(v)          # football names as on SportyBet
+home, away = (v[f"{s}_name"].fillna(v[f"{s}_abbr"]) for s in ("home", "away"))
+games = dict(zip(v["game_id"], home + " vs " + away))
+st.markdown(cards.cards_html(v, cards.league_card), unsafe_allow_html=True)
 
 # ---------------------------------------------------------------- over / under (separate section)
 from nba_edge.leagues.totals import add_over_under, summary as _ou_summary  # noqa: E402
@@ -98,7 +101,7 @@ if ou.empty:
 else:
     dec = LEAGUES[LEAGUE].get("decimals", 0)
     table = pd.DataFrame({
-        "Game": ou["away_abbr"] + " @ " + ou["home_abbr"], "Start (Ghana)": ou["tipoff_utc"].map(kickoff_gh),
+        "Game": ou["game_id"].map(games), "Start (Ghana)": ou["tipoff_utc"].map(kickoff_gh),
         "Line": ou["total_line"],
         "Model total": ou["pred_total"].round(dec), "Lean": ou["ou_side"].str.title(), "Prob.": ou["ou_prob"],
         "Model - line": ou["ou_edge"], "Final total": ou["ou_actual"], "Result": ou["ou_result"].str.title(),
@@ -131,16 +134,12 @@ if LEAGUES[LEAGUE].get("three_way"):
     if sm.empty:
         st.info("Not enough earlier games to fit the score model for this date.", icon=":material/info:")
     else:
-        names = v.set_index("game_id")[["home_abbr", "away_abbr"]] if {"home_abbr", "away_abbr"} <= set(v.columns) \
-            else None
         sm = sm[sm["game_id"].isin(v["game_id"])] if len(v) else sm
         rows = []
         for r in sm.to_dict("records"):
             ah = min(r["asian_handicap"], key=lambda a: abs(a["win"] - a["lose"]))
-            gid = r["game_id"]
-            game = f"{names.loc[gid, 'away_abbr']} @ {names.loc[gid, 'home_abbr']}" \
-                if names is not None and gid in names.index else gid
-            rows.append({"Game": game, "Expected goals": f"{r['exp_home_goals']:.1f} - {r['exp_away_goals']:.1f}",
+            rows.append({"Game": games.get(r["game_id"], r["game_id"]),
+                         "Expected goals": f"{r['exp_home_goals']:.1f} - {r['exp_away_goals']:.1f}",
                          "Likely scores": ", ".join(f"{c['score']} ({c['prob']:.0%})" for c in r["correct_score"][:3]),
                          "Both score": r["btts_yes"], "Over 2.5": r["over_2.5"], "Home 2+ goals": r["home_over_1.5"],
                          "Away 2+ goals": r["away_over_1.5"],

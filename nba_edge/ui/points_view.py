@@ -6,6 +6,8 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import points as P
+from nba_edge import sportybet_names as N
+from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.players import projections as PR
 from nba_edge.ui import data as D
 
@@ -18,6 +20,10 @@ def _teams(db: str, days: int) -> pd.DataFrame:
 @st.cache_data(ttl=900, show_spinner="Projecting player points...")
 def _players(db: str, days: int) -> pd.DataFrame:
     return PR.upcoming(days=days)
+
+
+def _games(df: pd.DataFrame) -> pd.Series:
+    return (df["away_team"] + " @ " + df["home_team"]).map(N.home_first)
 
 
 def _record() -> None:
@@ -54,8 +60,7 @@ def points_view() -> None:
     line = st.number_input("Check a total line (optional)", min_value=0.0, max_value=400.0, value=None, step=0.5,
                            key="pts_line", placeholder="for example 224.5", width=240)
     view = pd.DataFrame({
-        "Tip-off (ET)": t["t"].dt.tz_convert("America/New_York").dt.strftime("%a %I:%M %p"),
-        "Game": t["away_team"] + " @ " + t["home_team"],
+        "Tip-off (Ghana)": t["t"].map(kickoff_gh), "Game": _games(t),
         "Home points": t["home_pts"], "Away points": t["away_pts"], "Total": t["total"],
         "Total range (80%)": [f"{a - 1.28 * s:.0f}-{a + 1.28 * s:.0f}" for a, s in zip(t["total"], t["sd_total"])]})
     if line:
@@ -71,13 +76,13 @@ def points_view() -> None:
     if p.empty:
         st.caption("No player projections yet: players need 5 games this season and about 10 expected minutes.")
         return
-    games = list(dict.fromkeys(p["away_team"] + " @ " + p["home_team"]))
-    pick = st.selectbox("Game", ["All games", *games], key="pts_game", width=260)
+    p = p.assign(game=_games(p))
+    pick = st.selectbox("Game", ["All games", *p["game"].unique()], key="pts_game", width=420)
     if pick != "All games":
-        p = p[(p["away_team"] + " @ " + p["home_team"]) == pick]
+        p = p[p["game"] == pick]
     st.dataframe(pd.DataFrame({
-        "Game": p["away_team"] + " @ " + p["home_team"],
-        "Team": [h if home == 1 else a for h, a, home in zip(p["home_team"], p["away_team"], p["home"])],
+        "Game": p["game"],
+        "Team": [N.nba(h if home == 1 else a) for h, a, home in zip(p["home_team"], p["away_team"], p["home"])],
         "Player": p["player_name"], "Projected points": p["projection"], "Season average": p["season_avg"],
         "Expected minutes": p["exp_min"], "Opponent factor": p["opp_factor"],
         "Injury report": p["status"].replace("", "-")}), hide_index=True, width="stretch", column_config={

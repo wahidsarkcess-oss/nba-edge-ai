@@ -8,7 +8,7 @@ import streamlit as st
 
 from nba_edge import access
 from nba_edge import intelligence as I
-from nba_edge.teams import full_name
+from nba_edge import sportybet_names as N
 from nba_edge.ui import intel as U
 
 access.require("team_insights")
@@ -42,7 +42,7 @@ err_help = {"spread": "MAE / bias of the predicted margin from this team's side 
 
 st.markdown(f"**Teams · {U.market_label(market)} · {mv}**")
 tt = I.team_table(trows, market)
-tt["team"] = tt["team"].map(lambda t: f"{full_name(t)} ({t})")
+tt["team"] = tt["team"].map(lambda t: f"{N.nba(t)} ({t})")
 cols = ["rank", "team", "n", "graded", "accuracy"] + (["error_n", "mae", "bias"] if market != "moneyline" else []) + \
     ["sample_ok"]
 U.table(tt[cols])
@@ -51,11 +51,11 @@ st.caption(f"{err_help} {ranked} of {len(tt)} teams have enough games to be rank
            + (" (by MAE, lower first)." if market != "moneyline" else " (by accuracy)."))
 
 teams = sorted(trows["team"].unique())
-team = st.selectbox("Team", teams, format_func=lambda t: f"{full_name(t)} ({t})", key="ti_team")
+team = st.selectbox("Team", teams, format_func=lambda t: f"{N.nba(t)} ({t})", key="ti_team")
 sp = I.team_splits(trows, team, market)
 if not full:
     sp = sp[sp["split"] == "Venue"]
-st.markdown(f"**{full_name(team)} · splits**")
+st.markdown(f"**{N.nba(team)} · splits**")
 U.table(sp if market != "moneyline" else sp.drop(columns=["error_n", "mae", "bias"], errors="ignore"))
 
 if full:
@@ -81,5 +81,6 @@ if full:
         if mm.empty:
             st.caption("No pairing has two or more settled games yet.")
         else:
+            mm["matchup"] = mm["matchup"].map(lambda pair: " vs ".join(map(N.nba, pair.split(" vs "))))
             U.table(mm if market != "moneyline" else mm.drop(columns=["error_n", "mae", "bias"], errors="ignore"))
             st.caption("Pairings with at least 2 settled games, each game once. Small samples: descriptive only.")

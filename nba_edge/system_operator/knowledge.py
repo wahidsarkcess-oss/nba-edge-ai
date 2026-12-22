@@ -416,7 +416,8 @@ def _final_score(leg: dict, db_path=None) -> str | None:
                          path=db_path)
             if len(r) and pd.notna(r["home_score"].iloc[0]):
                 x = r.iloc[0]
-                return f"{x['away_team']} {int(x['away_score'])} @ {x['home_team']} {int(x['home_score'])}"
+                return (f"{N.nba(x['home_team'])} {int(x['home_score'])}-{int(x['away_score'])} "
+                        f"{N.nba(x['away_team'])}")
         elif lg:
             r = read_sql("SELECT home_name, away_name, home_score, away_score FROM league_games WHERE league = ? AND "
                          "game_id = ?", (lg, gid), path=db_path)
@@ -509,7 +510,7 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
                 note = " - goals-screener estimate, not a saved prediction" if screener else ""
                 lines.append(f"  {r['match']} - {r['market']}: {_pct(r['prob'])}{price}{note}")
             top = best.head(10)
-            table = pd.DataFrame({"Kick-off (UTC)": pd.to_datetime(top["t"], utc=True).dt.strftime("%H:%M"),
+            table = pd.DataFrame({"Kick-off (Ghana)": pd.to_datetime(top["t"], utc=True).dt.strftime("%H:%M"),
                                   "Sport": top["sport"], "Match": top["match"], "Selection": top["market"],
                                   "Stated chance": top["prob"], "Price": top["price"], "Source": top["source"]})
     except Exception as e:  # noqa: BLE001 - one part failing must not hide the others

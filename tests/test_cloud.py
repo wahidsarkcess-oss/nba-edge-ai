@@ -539,8 +539,8 @@ def test_notification_messages_from_database(db_path):
     title, body = notify.predictions_message("2026-11-19T16:40:00+00:00")
     assert title == "NBA picks · Thu Nov 19: 1 game"
     assert "Tracking only" not in body                                   # nothing tracked: no legend for it
-    assert "Golden State Warriors @ Memphis Grizzlies" in body and "Memphis Grizzlies to win** · 62% likely" in body
-    assert "8:00 PM ET" in body and "Total points: about 231" in body
+    assert body.startswith("**Memphis Grizzlies vs Golden State Warriors**  \nFri 01:00 Ghana time  \n")
+    assert "Memphis Grizzlies to win** · 62% likely" in body and "Total points: about 231" in body
     assert notify.predictions_message("2026-11-19T17:00:00+00:00") is None
 
 
@@ -554,4 +554,4 @@ def test_predictions_message_includes_predicted_score(db_path):
                     "'production', '2026-11-19', '2026-11-20T01:00:00Z', 1, 2, 'MEM', 'GSW', 0.62, 0.38, 231.0, "
                     "118.4, 112.6)")
     _, body = notify.predictions_message("2026-11-19T16:40:00+00:00")
-    assert "Predicted score: GSW 113 – 118 MEM" in body and "Total points: about 231" in body
+    assert "Predicted score: Grizzlies 118 – 113 Warriors" in body and "Total points: about 231" in body

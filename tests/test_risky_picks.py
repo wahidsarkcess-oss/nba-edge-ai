@@ -257,6 +257,15 @@ def _phone(db, hour, minute=1):
     return R.phone_message(datetime(2026, 12, 19, hour, minute, tzinfo=UTC), db)
 
 
+def test_the_list_comes_from_six_in_the_morning_on(db_path):
+    _match(db_path, "night", t=datetime(2026, 12, 19, 5, 0, tzinfo=UTC), home="Night")
+    _match(db_path, "day")
+    assert _phone(db_path, 0) is None and _phone(db_path, 5, 59) is None
+    title, body, _ = _phone(db_path, 6, 0)
+    assert title == "1 risky football pick · Sat 19 Dec" and "Alpha vs Beta" in body
+    assert "Already started and left out: 1." in body and "Night" not in body                  # begun by six
+
+
 def test_the_phone_gets_todays_list_with_sportybets_names(db_path):
     _match(db_path, "a", league="laliga", home="Athletic Club", away="Barcelona")
     _match(db_path, "b", app=(.30, .28), odds=(3.0, 3.4, 2.2), league="chile", home="Unión La Calera", away="Beta",
@@ -265,7 +274,7 @@ def test_the_phone_gets_todays_list_with_sportybets_names(db_path):
         _match(db_path, gid, app=(.45, .25), odds=(2.6, 3.6, 2.6), t=NOON - timedelta(days=1),
                status="final" if score else "scheduled", score=score or (None, None))
     _match(db_path, "t1", t=NOON + timedelta(days=1), home="Tomorrow")
-    title, body, key = _phone(db_path, 0)
+    title, body, key = _phone(db_path, 6)
     page = _picks(db_path)
     assert (title, key) == ("2 risky football picks · Sat 19 Dec", "risky:2026-12-19")
     assert list(page["game_id"]) == ["a", "b"] and list(page["side"]) == ["home", "home"]
@@ -294,7 +303,7 @@ def test_a_late_message_leaves_out_what_has_started_or_was_called_off(db_path):
 
 def test_a_day_without_picks_is_explained_from_noon_on(db_path):
     init_db(db_path)
-    assert _phone(db_path, 0) is None and _phone(db_path, 12) is None               # no football stored at all
+    assert _phone(db_path, 6) is None and _phone(db_path, 12) is None               # no football stored at all
     _match(db_path, "y1", t=NOON - timedelta(days=1), status="final", score=(1, 0))
     assert _phone(db_path, 11, 59) is None                                          # a later run may still bring some
     title, body, key = _phone(db_path, 12)
@@ -311,11 +320,11 @@ def test_the_message_is_sent_once_a_day_and_fits_a_notification(db_path):
     for i in range(10):                                    # the ten longest pairings: 4,096 bytes is the usual limit
         _match(db_path, f"m{i}", app=(.40 - i * .01, .28), odds=(12.5 + i, 13.4, 1.1), league="ucl",
                home=names[2 * i][0], away=names[2 * i + 1][0], t=NOON + timedelta(minutes=i))
-    _title, body, key = _phone(db_path, 0)
+    _title, body, key = _phone(db_path, 6)
     assert body.count("👉") == 10 and len(body.encode()) < 4000
     health.mark_sent([key], db_path)
-    assert _phone(db_path, 0, 16) is None and _phone(db_path, 11) is None
-    assert R.phone_message(NOON + timedelta(hours=12, minutes=1), db_path) is None  # Sunday: no match, before noon
+    assert _phone(db_path, 6, 16) is None and _phone(db_path, 11) is None
+    assert R.phone_message(NOON + timedelta(hours=18, minutes=1), db_path) is None  # Sunday: no match, before noon
 
 
 @pytest.fixture

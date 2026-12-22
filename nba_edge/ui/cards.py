@@ -8,8 +8,8 @@ import math
 
 import pandas as pd
 
+from nba_edge import sportybet_names as N
 from nba_edge.mixed_slip import kickoff_gh
-from nba_edge.teams import full_name, matchup
 
 CONF_COLOR = {"strong": "green", "moderate": "blue", "lean": "gray", "toss-up": "orange"}
 
@@ -32,19 +32,37 @@ def ring(prob: float, size: int = 58, label: str = "") -> str:
             f'<div class="edge-ring-in">{inner}</div></div>')
 
 
-def _bar(away: str, home: str, p_home: float) -> str:
+def _bar(home: str, away: str, p_home: float) -> str:
     home_fav = p_home >= 0.5
     return ('<div><div class="edge-bar-labels">'
-            f'<span class="{"" if home_fav else "fav"}">{_e(away)} {1 - p_home:.0%}</span>'
-            f'<span class="{"fav" if home_fav else ""}">{_e(home)} {p_home:.0%}</span></div>'
-            f'<div class="edge-bar"><span class="a {"" if home_fav else "fav"}" style="width:{(1 - p_home) * 100:.1f}%">'
-            f'</span><span class="h {"fav" if home_fav else ""}" style="width:{p_home * 100:.1f}%"></span></div></div>')
+            f'<span class="{"fav" if home_fav else ""}">{_e(home)} {p_home:.0%}</span>'
+            f'<span class="{"" if home_fav else "fav"}">{_e(away)} {1 - p_home:.0%}</span></div>'
+            f'<div class="edge-bar"><span class="h {"fav" if home_fav else ""}" style="width:{p_home * 100:.1f}%">'
+            f'</span><span class="a {"" if home_fav else "fav"}" style="width:{(1 - p_home) * 100:.1f}%"></span></div>'
+            '</div>')
+
+
+def _start(r: dict):
+    return pd.to_datetime(r.get("tipoff_utc"), utc=True, errors="coerce")
+
+
+def _when(r: dict) -> str:
+    """The start in Ghana time, or the stored date when no time is known."""
+    t = _start(r)
+    return _e(f"{kickoff_gh(t)} (Ghana time)" if pd.notna(t) else r.get("game_date") or "Start time not stored")
+
+
+def _directions(r: dict, league, home: str, away: str, side: str) -> str:
+    """What to search and tap on SportyBet for the pick, while the game has not started; else nothing."""
+    t = _start(r)
+    way = N.directions(league, home, away, side) if pd.notna(t) and t > pd.Timestamp.now("UTC") else ""
+    return f'<div class="edge-meta">{_e(way)}</div>' if way else ""
 
 
 def prediction_card(r: dict) -> str:
-    """One saved prediction (a row of the predictions table)."""
+    """One saved NBA prediction (a row of the predictions table), the home team first as on SportyBet."""
     p_home = float(r["home_win_prob"])
-    pick = r["home_team"] if p_home >= 0.5 else r["away_team"]
+    home, away, side = N.nba(r["home_team"]), N.nba(r["away_team"]), "home" if p_home >= 0.5 else "away"
     settled = _num(r.get("actual_home_pts")) is not None and r.get("settled_at") not in (None, "")
     if settled and _num(r.get("correct")) is not None:
         res = ('<span class="edge-chip green">Won</span>' if int(r["correct"]) else
@@ -54,19 +72,19 @@ def prediction_card(r: dict) -> str:
     score = ""
     pa, ph = _num(r.get("pred_away_pts")), _num(r.get("pred_home_pts"))
     if pa is not None and ph is not None:
-        score = f'Pred {pa:.0f}–{ph:.0f}'
+        score = f'Pred {ph:.0f}–{pa:.0f}'
         if settled:
-            score += f' · Final <b>{float(r["actual_away_pts"]):.0f}–{float(r["actual_home_pts"]):.0f}</b>'
+            score += f' · Final <b>{float(r["actual_home_pts"]):.0f}–{float(r["actual_away_pts"]):.0f}</b>'
     conf = str(r.get("uncertainty") or "")
     conf_txt = str(r.get("conf_text") or conf)   # 'lean · 60% live (48)' when the page adds the live record
     conf_chip = f'<span class="edge-chip {CONF_COLOR.get(conf, "gray")}">{_e(conf_txt)}</span>' if conf else ""
     return (f'<div class="edge-card"><div class="edge-card-head"><div>'
-            f'<div class="edge-teams">{_e(r["away_team"])}<span class="at">@</span>{_e(r["home_team"])}</div>'
-            f'<div class="edge-meta">{_e(matchup(r["away_team"], r["home_team"], " at "))}</div>'
-            f'<div class="edge-meta">{_e(r.get("game_date"))} · pick <b>{_e(full_name(pick))}</b></div></div>{res}</div>'
-            f'{_bar(r["away_team"], r["home_team"], p_home)}'
+            f'<div class="edge-teams">{_e(home)}<span class="at">vs</span>{_e(away)}</div>'
+            f'<div class="edge-meta">{_when(r)} · pick <b>{_e(home if side == "home" else away)}</b></div>'
+            f'</div>{res}</div>{_bar(home, away, p_home)}'
             f'<div class="edge-card-foot"><span>{score}</span><span class="edge-foot">{conf_chip}</span>'
-            f'</div><div class="edge-meta">#{_e(r.get("prediction_id"))} · {_e(r.get("model_version"))}</div></div>')
+            f'</div>{"" if settled else _directions(r, "nba", home, away, side)}'
+            f'<div class="edge-meta">#{_e(r.get("prediction_id"))} · {_e(r.get("model_version"))}</div></div>')
 
 
 def bet_card(r: dict) -> str:
@@ -85,8 +103,10 @@ def bet_card(r: dict) -> str:
     mp, nv = float(r["model_prob"]), float(r["decision_no_vig"])
     ev = _num(r.get("ev"))
     return (f'<div class="edge-card"><div class="edge-card-head"><div>'
-            f'<div class="edge-teams">{_e(r["team"])} <span class="edge-odds">@ {float(r["decision_odds"]):.2f}</span></div>'
-            f'<div class="edge-meta">{_e(r.get("game_date"))} · {_e(r.get("matchup"))} · {_e(r.get("bookmaker"))}</div>'
+            f'<div class="edge-teams">{_e(N.nba(r["team"]))} '
+            f'<span class="edge-odds">@ {float(r["decision_odds"]):.2f}</span></div>'
+            f'<div class="edge-meta">{_e(r.get("game_date"))} · {_e(N.home_first(r.get("matchup")))} · '
+            f'{_e(r.get("bookmaker"))}</div>'
             f'</div>{res}</div>'
             f'<div class="edge-stats">'
             f'<div class="edge-stat"><div class="k">Model</div><div class="v">{mp:.0%}</div></div>'
@@ -134,46 +154,73 @@ def evidence_hero(s: dict, perf: dict | None = None) -> str:
 
 
 def league_card(r: dict) -> str:
-    """One prediction of another league (``league_predictions`` row)."""
+    """One prediction of another league (``league_predictions`` row), the home team first as on SportyBet."""
     from nba_edge.leagues.picks import pick_of
     p_home = float(r["home_win_prob"])
-    _, _, pick, price = pick_of(r)   # home / away, or home / draw / away for soccer
+    side, _, pick, price = pick_of(r)   # home / away, or home / draw / away for soccer
+    home, away = (r.get(f"{s}_name") or r[f"{s}_abbr"] for s in ("home", "away"))      # a code when no name is stored
+    pick = {"home": home, "away": away}.get(side, pick)
     p_draw = _num(r.get("draw_prob"))
     hs, as_ = _num(r.get("home_score")), _num(r.get("away_score"))
     if hs is not None and as_ is not None and _num(r.get("correct")) is not None:
         res = ('<span class="edge-chip green">Won</span>' if int(r["correct"]) else
                '<span class="edge-chip red">Lost</span>')
-        final = f' · Final <b>{as_:.0f}–{hs:.0f}</b>'
+        final = f' · Final <b>{hs:.0f}–{as_:.0f}</b>'
     else:
         res, final = '<span class="edge-chip blue">Pending</span>', ""
-    tip = f" · {kickoff_gh(r['tipoff_utc'])} (Ghana time)" if r.get("tipoff_utc") else ""
     line = []
     if _num(r.get("spread_home")) is not None:
-        line.append(f'{_e(r["home_abbr"])} {float(r["spread_home"]):+g}')
+        line.append(f'{_e(home)} {float(r["spread_home"]):+g}')
     if _num(r.get("total_line")) is not None:
         line.append(f'O/U {float(r["total_line"]):g}')
     if p_draw is not None and _num(r.get("ml_home")) is not None:
         line.insert(0, f'1X2 {float(r["ml_home"]):.2f} / {_num(r.get("ml_draw")) or 0:.2f} / {float(r["ml_away"]):.2f}')
     market = " · ".join(line) or "no odds yet"
     if p_draw is None:
-        probs = _bar(r["away_abbr"], r["home_abbr"], p_home)
-    else:   # three-way: away / draw / home
+        probs = _bar(home, away, p_home)
+    else:   # three-way: home / draw / away
         p_away = 1 - p_home - p_draw
-        probs = (f'<div class="edge-bar-labels"><span>{_e(r["away_abbr"])} {p_away:.0%}</span>'
-                 f'<span>Draw {p_draw:.0%}</span><span>{_e(r["home_abbr"])} {p_home:.0%}</span></div>'
-                 f'<div class="edge-bar"><span class="a" style="width:{p_away * 100:.1f}%"></span>'
+        probs = (f'<div class="edge-bar-labels"><span>{_e(home)} {p_home:.0%}</span>'
+                 f'<span>Draw {p_draw:.0%}</span><span>{_e(away)} {p_away:.0%}</span></div>'
+                 f'<div class="edge-bar"><span class="h" style="width:{p_home * 100:.1f}%"></span>'
                  f'<span class="a" style="width:{p_draw * 100:.1f}%;opacity:.45"></span>'
-                 f'<span class="h" style="width:{p_home * 100:.1f}%"></span></div>')
+                 f'<span class="a" style="width:{p_away * 100:.1f}%"></span></div>')
     neutral = " · neutral" if int(r.get("neutral") or 0) else ""
     from nba_edge.leagues import LEAGUES
     dec = LEAGUES.get(r.get("league"), {}).get("decimals", 0)
     return (f'<div class="edge-card"><div class="edge-card-head"><div>'
-            f'<div class="edge-teams">{_e(r["away_abbr"])}<span class="at">@</span>{_e(r["home_abbr"])}</div>'
-            f'<div class="edge-meta">{_e(r.get("away_name"))} at {_e(r.get("home_name"))}{tip}{neutral}</div>'
-            f'</div>{res}</div>'
+            f'<div class="edge-teams">{_e(home)}<span class="at">vs</span>{_e(away)}</div>'
+            f'<div class="edge-meta">{_when(r)}{neutral}</div></div>{res}</div>'
             f'{probs}'
             f'<div class="edge-card-foot"><span>Pick <b>{_e(pick)}</b>'
             + (f' @ {price:.2f}' if price else "")
-            + f' · Pred {float(r["pred_away_pts"]):.{dec}f}–{float(r["pred_home_pts"]):.{dec}f}{final}</span>'
+            + f' · Pred {float(r["pred_home_pts"]):.{dec}f}–{float(r["pred_away_pts"]):.{dec}f}{final}</span>'
             f'<span class="edge-chip gray">tracking</span></div>'
-            f'<div class="edge-meta">Market {market}</div></div>')
+            f'<div class="edge-meta">Market {market}</div>'
+            f'{"" if final else _directions(r, r.get("league"), home, away, side)}</div>')
+
+
+def goal_card(r: dict) -> str:
+    """One match of the goals Top 10 (a row of ``goals.top_picks`` with its ``rank``): the pick and its chance first,
+    then the match and what to search and tap on SportyBet while it has not started."""
+    from nba_edge.leagues.goals import MARKETS
+    from nba_edge.mixed_slip import sportybet_wording
+    league, hit, status = r["league"], _num(r.get("best_hit")), str(r.get("status") or "")
+    match = " vs ".join(N.team(league, r[f"{s}_name"]) for s in ("home", "away"))
+    started, find = r["t"] <= pd.Timestamp.now("UTC"), ""
+    if status in ("postponed", "cancelled"):
+        chip = f'<span class="edge-chip gray">{status}</span>'
+    elif hit is not None:
+        chip = '<span class="edge-chip green">Won</span>' if hit else '<span class="edge-chip red">Lost</span>'
+    elif started:
+        chip = '<span class="edge-chip blue">Started</span>'
+    else:
+        _, market, button = sportybet_wording("Soccer", r["best"], match)
+        chip, find = "", f'<div class="edge-meta">{_e(N.find(league, match, market, button))}</div>'
+    stats = "".join(f'<div class="edge-stat"><div class="k">{k}</div><div class="v">{_e(v)}</div></div>' for k, v in (
+        ("Chance", f'{float(r["best_prob"]):.0%}'), ("Screens passed", f'{int(r["passes"])} of 6'), ("Risk", r["risk"])))
+    return (f'<div class="edge-card"><div class="edge-card-head"><div>'
+            f'<div class="edge-teams">{int(r["rank"])}. {_e(MARKETS[r["best"]])}</div>'
+            f'<div class="edge-meta">{_e(match)}</div>'
+            f'<div class="edge-meta">{_e(N.competition(league))} · {_when({"tipoff_utc": r["t"]})}</div></div>{chip}</div>'
+            f'<div class="edge-stats">{stats}</div>{find}</div>')
