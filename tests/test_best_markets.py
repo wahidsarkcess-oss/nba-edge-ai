@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from nba_edge import best_markets as B
+from nba_edge import price_check as PC
 
 NOW = datetime(2026, 12, 21, 20, tzinfo=UTC)
 P = {"p_o05": .94, "p_o15": .82, "p_o25": .60, "p_u35": .66, "p_u45": .84, "p_u55": .93}
@@ -36,12 +37,27 @@ def test_under_25_is_the_other_side_of_over_25_and_lines_can_be_chosen():
     assert _labels(B.football_picks(low, .70, ["u25", "o05"])) == {"Over 0.5 goals": .94, "Under 2.5 goals": .72}
 
 
-def test_a_priced_line_uses_the_market_adjusted_chance_and_shows_its_price():
+def test_a_priced_match_reads_every_line_from_the_odds_like_price_check():
     d = _screen(p_o25=.28, total_line=2.5, total_over=2.1, total_under=1.7, est_over=.42, est_under=.58)
+    fair = (1 / 1.7) / (1 / 1.7 + 1 / 2.1)
     assert B.football_picks(d, .70, ["u25"]).empty
     row = B.football_picks(d, .55, ["u25"]).iloc[0]
-    assert row["prob"] == pytest.approx(.58) and row["price"] == 1.7
-    assert np.isnan(B.football_picks(d, .80, ["o15"]).iloc[0]["price"])   # no price for another line
+    assert row["prob"] == pytest.approx(fair) and row["price"] == 1.7 and row["basis"] == "odds"
+    other = B.football_picks(d, .60, ["u35"]).iloc[0]
+    g = {"goals": PC.goals_mean(2.5, 2.1, 1.7)}
+    assert other["prob"] == pytest.approx(PC.chance("Goals over/under", g, "under", 3.5)[0])
+    assert np.isnan(other["price"])                              # no price for another line
+
+
+def test_old_or_unusable_odds_fall_back_to_the_average():
+    now = pd.Timestamp.now(tz="UTC")
+    priced = {"total_line": 2.5, "total_over": 2.1, "total_under": 1.7}
+    fresh = _screen(**priced, updated_at=(now - pd.Timedelta(hours=3)).isoformat())
+    old = _screen(**priced, updated_at=(now - pd.Timedelta(hours=60)).isoformat())
+    done = _screen(**priced, updated_at="2026-11-01T00:00:00Z", status="final", home_score=1, away_score=1)
+    quarter = _screen(**{**priced, "total_line": 2.25})
+    assert [B.football_picks(x, .60, ["u45"]).iloc[0]["basis"] for x in (fresh, old, done, quarter)] == [
+        "odds", "average", "odds", "average"]
 
 
 def _nba(**kw):
@@ -57,6 +73,15 @@ def test_nba_lines_are_the_tightest_that_clear_the_bar():
     looser = B.nba_picks(_nba(), .70).set_index("side")
     assert looser.loc["over", "line"] > 200.5 and looser.loc["under", "line"] < 250.5
     assert B.nba_picks(_nba(active_total_lo=None, active_total_hi=None)).empty
+
+
+def test_nba_totals_use_the_bookmakers_line_when_there_is_one():
+    p = B.nba_picks(_nba(market_total=240.0), .80).set_index("side")
+    own = B.nba_picks(_nba(), .80).set_index("side")
+    assert set(p["basis"]) == {"odds"} and set(own["basis"]) == {"model"}
+    assert p.loc["over", "line"] > own.loc["over", "line"]
+    assert p.loc["under", "prob"] == pytest.approx(
+        PC.chance("Total points", {"total_mu": 240.0}, "under", p.loc["under", "line"])[0])
 
 
 def test_upcoming_and_record_split_finished_from_future_games():
@@ -80,7 +105,8 @@ def test_page_shows_a_match_and_says_so_when_nothing_clears_the_bar(db_path, mon
 
     from nba_edge.leagues import goals
     st.cache_data.clear()
-    soon = _screen(t=pd.Timestamp(datetime.now(UTC) + timedelta(hours=5)), home_name="A <b>")
+    soon = _screen(t=pd.Timestamp(datetime.now(UTC) + timedelta(hours=5)), home_name="A <b>",
+                   updated_at=datetime.now(UTC).isoformat())
     monkeypatch.setattr(goals, "screen", lambda *a, **k: soon)
     page = str(Path(__file__).resolve().parent.parent / "app_pages" / "best_markets.py")
     at = AppTest.from_file(page, default_timeout=60).run()

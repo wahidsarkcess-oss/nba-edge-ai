@@ -88,6 +88,25 @@ def _centre(q: pd.DataFrame, first: str, second: str, sd: float) -> float | None
     return float(median(out)) if out else None
 
 
+def total_centres(tips: dict, now=None, db_path: Path | None = None) -> dict[str, float]:
+    """{game_id: total the bookmakers' last pre-game lines point to} for ``tips`` = {game_id: tip-off}. Lines more
+    than ``MAX_ODDS_HOURS`` older than the tip-off (or than now, for a game still to come) are not used."""
+    q = read_sql("SELECT q.game_id, q.bookmaker, q.snapshot_id, q.selection, q.line, q.decimal_odds, q.captured_at_utc "
+                 "FROM market_quotes q JOIN odds_snapshots s ON s.snapshot_id = q.snapshot_id "
+                 "WHERE s.pre_tipoff = 1 AND q.market_key = 'total' ORDER BY q.captured_at_utc, q.snapshot_id", path=db_path)
+    if q.empty:
+        return {}
+    q["at"] = pd.to_datetime(q["captured_at_utc"], utc=True, format="mixed")
+    now, out = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now), {}
+    for gid, d in q.groupby("game_id"):
+        if gid not in tips or _too_old(d["at"].max(), min(now, tips[gid])):
+            continue
+        mu = _centre(d, "over", "under", SD_TOTAL)
+        if mu is not None:
+            out[gid] = mu
+    return out
+
+
 def football_games(now, hours: float = 168, db_path: Path | None = None) -> pd.DataFrame:
     """Upcoming football matches with odds: league, game_id, t, home, away, p_home, p_draw, p_away, goals, odds_at."""
     from nba_edge.terminal import soccer_leagues
