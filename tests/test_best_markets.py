@@ -105,7 +105,8 @@ def test_page_shows_a_match_and_says_so_when_nothing_clears_the_bar(db_path, mon
 
     from nba_edge.leagues import goals
     st.cache_data.clear()
-    soon = _screen(t=pd.Timestamp(datetime.now(UTC) + timedelta(hours=5)), home_name="A <b>")
+    soon = _screen(t=pd.Timestamp(datetime.now(UTC) + timedelta(hours=5)), home_name="A <b>",
+                   updated_at=datetime.now(UTC).isoformat())
     monkeypatch.setattr(goals, "screen", lambda *a, **k: soon)
     page = str(Path(__file__).resolve().parent.parent / "app_pages" / "best_markets.py")
     at = AppTest.from_file(page, default_timeout=60).run()
