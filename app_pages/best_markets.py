@@ -26,7 +26,7 @@ def _football() -> pd.DataFrame:
     if df.empty:
         return df
     keep = ["league", "game_id", "t", "status", "home_name", "away_name", "home_score", "away_score", "total_line",
-            "total_over", "total_under", "est_over", "est_under", "p_o05", "p_o15", "p_o25", "p_u35", "p_u45", "p_u55"]
+            "total_over", "total_under", "updated_at", "est_over", "est_under", "p_o05", "p_o15", "p_o25", "p_u35", "p_u45", "p_u55"]
     return df.loc[df["t"] >= pd.Timestamp(datetime.now(UTC) - timedelta(days=366)), keep]
 
 
@@ -63,6 +63,7 @@ up = B.upcoming(picks, now, {"24 hours": 24, "3 days": 72, "7 days": 168}[window
 def _card(g: pd.DataFrame) -> str:
     r = g.iloc[0]
     comp = "NBA" if r["sport"] == "NBA" else LEAGUES[r["league"]]["label"]
+    basis = {"odds": "from bookmaker odds", "average": "from league average", "model": "from the app's model"}[r["basis"]]
     stats = ""
     for p in g.to_dict(orient="records"):
         price = "" if pd.isna(p["price"]) else f" · bookmaker {p['price']:.2f}"
@@ -71,7 +72,7 @@ def _card(g: pd.DataFrame) -> str:
                   f'<div class="edge-meta">needs odds above {B.fair_odds(p["prob"]):.2f}{price}</div></div>')
     return (f'<div class="edge-card"><div class="edge-card-head"><div>'
             f'<div class="edge-teams">{html.escape(str(r["match"]))}</div>'
-            f'<div class="edge-meta">{html.escape(comp)} · {html.escape(kickoff_gh(r["t"]))} (Ghana time)</div>'
+            f'<div class="edge-meta">{html.escape(comp)} · {html.escape(kickoff_gh(r["t"]))} (Ghana time) · {basis}</div>'
             f'</div></div><div class="edge-stats edge-stats-2">{stats}</div></div>')
 
 
@@ -97,9 +98,12 @@ else:
     st.caption(f"The same rule at {bar:.0%} on finished games from the last 12 months, using only what was known "
                "before each game. NBA results start in November 2026, so that sample is still small.")
     st.dataframe(rec, hide_index=True, width="stretch", column_config={
-        "market": "Line", "picks": st.column_config.NumberColumn("Picks"),
+        "market": "Line", "basis": st.column_config.TextColumn("Chance from", help="odds = bookmaker odds, average = "
+                                                               "league scoring average, model = the app's NBA model"),
+        "picks": st.column_config.NumberColumn("Picks"),
         "landed": st.column_config.NumberColumn("Landed", format="percent"),
         "avg_chance": st.column_config.NumberColumn("Stated chance", format="percent")})
-st.caption("Football chances are mostly each competition's scoring rate, adjusted a little for recent form. NBA lines "
-           "come from the app's total-points model. Combining picks lowers the chance quickly: five picks at 80% all "
+st.caption("Chances come from bookmaker odds (margin removed) when recent ones are stored, the same as on Price Check. "
+           "Otherwise football uses the competition's scoring average and the NBA uses the app's own model, which have "
+           "been less accurate. Combining picks lowers the chance quickly: five picks at 80% all "
            "land about 33% of the time if they are unrelated.")

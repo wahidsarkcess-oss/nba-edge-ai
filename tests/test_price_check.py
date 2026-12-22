@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from nba_edge import price_check as C
@@ -111,6 +112,14 @@ def test_nba_lines_are_centred_on_the_bookmakers(db_path):
 def test_month_old_odds_are_never_used(db_path):
     _nba(db_path, age=24 * 27)
     assert C.nba_games(NOW, db_path=db_path).empty
+
+
+def test_total_centres_skip_old_lines(db_path):
+    _nba(db_path)
+    gid, tip = "0022600500", NOW + timedelta(hours=6)
+    assert C.total_centres({gid: pd.Timestamp(tip)}, NOW, db_path)[gid] == pytest.approx(224.5)
+    assert C.total_centres({gid: pd.Timestamp(tip + timedelta(days=9))}, NOW + timedelta(days=8), db_path) == {}
+    assert C.total_centres({}, NOW, db_path) == {}
 
 
 def test_price_list_marks_the_lowest_good_odds(db_path):
