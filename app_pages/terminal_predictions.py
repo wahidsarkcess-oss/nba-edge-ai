@@ -9,7 +9,8 @@ import streamlit as st
 
 from nba_edge import sportybet_names as N
 from nba_edge import terminal as T
-from nba_edge.ui import glass
+from nba_edge.mixed_slip import kickoff_gh
+from nba_edge.ui import ghana, glass
 from nba_edge.ui import terminal_view as V
 
 if not hasattr(T, "headline_prob"):   # Streamlit Cloud kept the modules from before an update: load the new files once
@@ -40,7 +41,7 @@ view = T.filter_predictions(allp, sport or "All", conf, only_warn, comp, status 
 V.kind("prediction", "Upcoming NBA cards show the combined chance: mostly the bookmakers' odds, partly the model. "
        "Football and settled games show the model's own chance, as stored. Settled rows add the final score and "
        "whether the model's pick won.")
-st.caption(f"{len(view):,} of {len(allp):,} stored predictions, {start:%b %d} to {end:%b %d} (US Eastern days).")
+st.caption(f"{len(view):,} of {len(allp):,} stored predictions, from {ghana.hours(start, end)}.")
 if allp.empty:
     V.empty("No predictions are stored for these days. NBA predictions are made about a day before tip-off; "
             "football predictions when the fixture list refreshes.")
@@ -71,7 +72,7 @@ if layout != "Table":   # glass prediction cards: the same stored rows, one card
 if len(nba):
     st.subheader(f"NBA · {len(nba)}")
     st.dataframe(pd.DataFrame({
-        "Tip-off (ET)": V.et_time(nba["start_utc"]), "Game": nba["match"], "Home win": nba["p_home"],
+        "Tip-off (Ghana)": nba["start_utc"].map(kickoff_gh), "Game": nba["match"], "Home win": nba["p_home"],
         "Away win": nba["p_away"], "Pick": nba["pick"], "Combined home win": nba["combined_p_home"],
         "Score (away-home)": [f"{a:.0f}-{h:.0f}" if pd.notna(a) and pd.notna(h) else "" for a, h in
                              zip(nba["pred_away"], nba["pred_home"])],
@@ -91,7 +92,7 @@ if len(nba):
 if len(fb):
     st.subheader(f"Football · {len(fb)}")
     st.dataframe(pd.DataFrame({
-        "Kick-off (ET)": V.et_time(fb["start_utc"]), "Competition": fb["competition"], "Match": fb["match"],
+        "Kick-off (Ghana)": fb["start_utc"].map(kickoff_gh), "Competition": fb["competition"], "Match": fb["match"],
         "Home": fb["p_home"], "Draw": fb["p_draw"], "Away": fb["p_away"], "Pick": fb["pick"],
         "Expected goals": [f"{h:.1f}-{a:.1f}" if pd.notna(h) and pd.notna(a) else "" for h, a in
                            zip(fb["pred_home"], fb["pred_away"])],

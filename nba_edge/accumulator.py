@@ -31,7 +31,8 @@ from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES
 
-ET = ZoneInfo("America/New_York")
+ET = ZoneInfo("America/New_York")   # the day of the track record
+GH = ZoneInfo("Africa/Accra")       # the times shown: SportyBet Ghana's clock
 COLS = ["key", "match_key", "sport", "competition", "match", "t", "market", "side", "prob", "price", "source"]
 # NBA legs also carry these (other legs get NaN / False): the price check of the moneyline rule
 NBA_EXTRA = ["value", "beats_market"]
@@ -241,7 +242,8 @@ def beats(x) -> bool:
 
 
 def label(r: dict) -> str:
-    when = pd.Timestamp(r["t"]).tz_convert(ET).strftime("%a %b %d %I:%M %p").replace(" 0", " ")
+    """'Wed Dec 23 17:30 · match · selection (72%) @ 1.50', the kick-off in Ghana time."""
+    when = pd.Timestamp(r["t"]).tz_convert(GH).strftime("%a %b %d %H:%M").replace(" 0", " ")
     price = f" @ {r['price']:.2f}" if pd.notna(r.get("price")) else ""
     tag = " · beats market price" if beats(r.get("beats_market")) else ""
     return f"{when} · {r['match']} · {r['market']} ({r['prob']:.0%}){price}{tag}"

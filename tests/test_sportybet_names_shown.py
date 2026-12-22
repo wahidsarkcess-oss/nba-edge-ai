@@ -55,12 +55,10 @@ def _game(gid, home, away, score, t):
             "status": "scheduled" if score[0] is None else "final"}
 
 
-@pytest.fixture
-def db(db_path):
-    """Twelve finished rounds of four clubs, and one match still to come today (New York time, as the pages count)."""
+def _fill(db_path, t, created=None):
+    """Twelve finished rounds of four clubs, and one match still to come that kicks off at ``t`` (its prediction was
+    stored at ``created``, or 20 hours ago)."""
     now = datetime.now(UTC)
-    et = now.astimezone(ZoneInfo("America/New_York"))
-    t = now + (datetime.combine(et.date() + timedelta(days=1), time(0), et.tzinfo) - et) / 2
     rows = [_game(f"{home[0]}{i}", home, away, score, now - timedelta(days=3 * i)) for i in range(1, 13)
             for home, away, score in ((ESPN, "Barcelona", (3, 2)), ("Getafe", "Levante", (0, 0)))]
     store.upsert_games([*rows, _game("up", ESPN, "Barcelona", (None, None), t)], db_path)
@@ -71,8 +69,16 @@ def db(db_path):
                      "tipoff_utc, home_id, home_name, away_id, away_name, home_win_prob, draw_prob, pred_home_pts, "
                      "pred_away_pts, ml_home, ml_draw, ml_away) VALUES ('laliga', 'up', ?, 'v1', ?, ?, ?, ?, "
                      "'Barcelona', 'Barcelona', .72, .16, 2.1, .8, 1.5, 4.4, 6.5)",
-                     (_iso(now - timedelta(hours=20)), _day(t), _iso(t), ESPN, ESPN))
+                     (_iso(created or now - timedelta(hours=20)), _day(t), _iso(t), ESPN, ESPN))
     return db_path
+
+
+@pytest.fixture
+def db(db_path):
+    """The match still to come is today (a New York day, as the pages count)."""
+    et = datetime.now(ZoneInfo("America/New_York"))
+    left = datetime.combine(et.date() + timedelta(days=1), time(0), et.tzinfo) - et
+    return _fill(db_path, (et + left / 2).astimezone(UTC))
 
 
 def _open(page, **session) -> AppTest:
@@ -89,9 +95,9 @@ def _open(page, **session) -> AppTest:
 
 
 def _all(at) -> str:
-    """Everything the page shows: texts, tables, and the choices of every list."""
+    """Everything the page (or one of its tabs) shows: texts, tables, and the choices of every list."""
     return "\n".join(e.value.to_csv() if type(e).__name__ == "Dataframe" else str(e.proto)
-                     for e in at.main if getattr(e, "proto", None) is not None)
+                     for e in getattr(at, "main", at) if getattr(e, "proto", None) is not None)
 
 
 def _stored(db) -> str:

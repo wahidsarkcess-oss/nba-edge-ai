@@ -203,6 +203,11 @@ loads two seasons each (one ESPN request per month) and half-time scores are col
 The **Goals Screener** page and one daily phone message cover Over 1.5 / 2.5, Under 3.5, BTTS and first-half
 Over 0.5 (see `nba_edge/leagues/goals.py` for the method and its validation).
 
+**Times.** Every page and phone message that lists football shows kick-offs in Ghana time (UTC), the clock of
+SportyBet Ghana. "Today", each day's Top 10 and its record still follow the US Eastern day, as stored: 5:00 to 5:00
+the next morning in Ghana (4:00 during US summer time), and the pages say so (`nba_edge/ui/ghana.py`). Pages and
+messages about the NBA alone show US Eastern time, marked ET.
+
 ## Football names as on SportyBet
 
 Match data comes from ESPN, which often names a club or competition differently from SportyBet. Pages and phone

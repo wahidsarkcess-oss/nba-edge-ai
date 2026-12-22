@@ -1,5 +1,6 @@
 """Accumulator builder: combine selections from any sport over the next days, save them and track the results."""
 
+import importlib
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
@@ -7,12 +8,16 @@ import streamlit as st
 
 from nba_edge import accumulator as A
 from nba_edge import sportybet_names as N
+from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import terminal_view as V
+
+if not hasattr(A, "GH"):   # Streamlit Cloud kept the module from before an update: load the new file once
+    A = importlib.reload(A)
 
 st.caption("Combine legs from the next 1-5 days - soccer goals markets, soccer result / double chance, and NBA, NFL, "
            "NHL and college basketball picks - see the combined probability and price, save the accumulator and "
            "follow its result. Full-time soccer legs from the same match can be combined: the score model works out "
-           "how they move together. **Informational only - not betting advice.**")
+           "how they move together. Kick-off times are Ghana time. **Informational only - not betting advice.**")
 
 
 def _pool(days: int) -> pd.DataFrame:
@@ -174,12 +179,12 @@ def build() -> None:
                       help=f"Only {c['priced_legs']} of {c['legs']} legs have a price in the data.")
     named = N.rows(legs)
     st.dataframe(pd.DataFrame({
-        "Kick-off (ET)": legs["t"].dt.tz_convert(A.ET).dt.strftime("%a %b %d %I:%M %p"),
+        "Kick-off (Ghana)": legs["t"].map(kickoff_gh),
         "Sport": legs["sport"], "Competition": named["competition"], "Match": named["match"],
         "Selection": named["market"], "Probability": legs["prob"], "Price": legs["price"],
         "Beats market price": [("yes" if A.beats(b) else "no") if s == "NBA" else "-"
                                for s, b in zip(legs["sport"], legs.get("beats_market", [None] * len(legs)))]})
-        .sort_values("Kick-off (ET)"),
+        .loc[legs["t"].sort_values(kind="stable").index],
         hide_index=True, width="stretch", column_config={
             "Probability": st.column_config.NumberColumn(format="percent"),
             "Price": st.column_config.NumberColumn(format="%.2f")})
@@ -273,13 +278,13 @@ def saved() -> None:
                  f"won · {s['prob']:.0%} combined{price}")
         with st.expander(title, expanded=s["status"] == "pending"):
             st.dataframe(pd.DataFrame([{
-                "": icon.get(x["status"], ""), "Kick-off (ET)": pd.Timestamp(x["t"]).tz_convert(A.ET).strftime(
-                    "%a %b %d %I:%M %p"), "Match": x["match"], "Selection": x["market"], "Probability": x["prob"],
+                "": icon.get(x["status"], ""), "Kick-off (Ghana)": kickoff_gh(x["t"]),
+                "Match": x["match"], "Selection": x["market"], "Probability": x["prob"],
                 "Price": x["price"], "Status": x["status"]} for x in map(N.row, s["legs"])]),
                 hide_index=True, width="stretch", column_config={
                     "Probability": st.column_config.NumberColumn(format="percent"),
                     "Price": st.column_config.NumberColumn(format="%.2f")})
-            st.caption(f"Saved {pd.Timestamp(s['created_at']).tz_convert(A.ET):%b %d %I:%M %p} ET")
+            st.caption(f"Saved {kickoff_gh(s['created_at'])} (Ghana time)")
             if A.can_save() and st.button("Remove", key=f"del_{s['id']}", icon=":material/delete:"):
                 A.delete_slip(s["id"])
                 _slips.clear()
@@ -338,7 +343,7 @@ def record() -> None:
                                     "independent_prob": st.column_config.NumberColumn("If unrelated",
                                                                                       format="percent"),
                                     "price": st.column_config.NumberColumn(format="%.2f"),
-                                    "ev": st.column_config.NumberColumn("EV", format="%+.0%"),
+                                    "ev": st.column_config.NumberColumn("EV", format="percent"),
                                     "profit": st.column_config.NumberColumn("Return (u)", format="%+.2f")})
     st.subheader("Replay of past days")
     st.caption("Each day since Nov 15, the accumulator the builder's defaults would have offered (one leg per match, "

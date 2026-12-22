@@ -130,7 +130,7 @@ def calibration_block(market: str, mv: str, label: str) -> None:
     c2.dataframe(cal, hide_index=True, column_config={
         "bucket": "Confidence", "n": "Sample", "avg_prob": st.column_config.NumberColumn("Stated", format="percent"),
         "hit_rate": st.column_config.NumberColumn("Realised", format="percent"),
-        "gap": st.column_config.NumberColumn("Gap", format="%+.1%")})
+        "gap": st.column_config.NumberColumn("Gap", format="percent")})
 
 
 def market_tab(market: str) -> None:

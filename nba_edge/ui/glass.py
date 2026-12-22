@@ -14,6 +14,8 @@ from collections.abc import Iterable
 import pandas as pd
 import streamlit as st
 
+from nba_edge.mixed_slip import kickoff_gh
+
 NA = "Not available"
 STRONG = "strong"      # the confidence label that gets the gold highlight
 
@@ -127,11 +129,7 @@ def _stat(k: str, v: str | None, sub: str | None = None) -> str:
 
 
 def _time(ts) -> str:
-    if _missing(ts):
-        return "Start time not stored"
-    t = pd.Timestamp(ts)
-    t = t.tz_localize("UTC") if t.tzinfo is None else t
-    return t.tz_convert("America/New_York").strftime("%a %d %b · %I:%M %p ET")
+    return "Start time not stored" if _missing(ts) else f"{kickoff_gh(ts)} (Ghana time)"
 
 
 def prediction_card_html(r) -> str:

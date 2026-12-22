@@ -204,7 +204,7 @@ def test_morning_briefing_soccer(league, monkeypatch):
     up = df[(df["status"] == "scheduled") & (df["home_id"] == "A")].iloc[0]
     _, body = notify.morning_message(league, now=up["t"] - timedelta(hours=2))
     assert "**Today's most likely pick**" in body and "1. ⚽ **2 or more goals** · " in body
-    assert "A v B · 11:00 AM ET" in body and "C v D" not in body
+    assert "A v B · Mon 15:00 Ghana time" in body and "C v D" not in body
 
 
 def test_estimate_is_pulled_toward_the_market(league, monkeypatch):

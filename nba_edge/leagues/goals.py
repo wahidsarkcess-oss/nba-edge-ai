@@ -453,10 +453,11 @@ def predicted_goals(fixtures: pd.DataFrame, db_path: Path | None = None) -> dict
 
 
 def goals_message(df: pd.DataFrame | None = None, now=None, top: int = TOP_N, db_path: Path | None = None):
-    """Daily phone message: exactly the Goals Screener's Top 10 for today (US Eastern), with that list's record."""
+    """Daily phone message: exactly the Goals Screener's Top 10 for today (a US Eastern day), with that list's record.
+    Kick-offs are Ghana time with their weekday, because that day runs into the small hours in Ghana."""
     from datetime import UTC, datetime, timedelta
     from zoneinfo import ZoneInfo
-    et = ZoneInfo("America/New_York")
+    et, gh = ZoneInfo("America/New_York"), ZoneInfo("Africa/Accra")
     now = now or datetime.now(UTC)
     df = screen(db_path=db_path) if df is None else df
     if df.empty:
@@ -469,7 +470,7 @@ def goals_message(df: pd.DataFrame | None = None, now=None, top: int = TOP_N, db
     xg = predicted_goals(picks, db_path)
     blocks = []
     for i, r in enumerate(picks.to_dict(orient="records"), 1):
-        tip = r["t"].tz_convert(et).strftime("%I:%M %p").lstrip("0")
+        tip = f"{r['t'].tz_convert(gh):%a %H:%M}"
         g = xg.get((r["league"], r["game_id"]))
         score = f" · expected score {_whole(g[0])}–{_whole(g[1])}" if g else ""
         # ntfy Markdown joins single newlines: two trailing spaces force a line break inside each block
@@ -481,7 +482,7 @@ def goals_message(df: pd.DataFrame | None = None, now=None, top: int = TOP_N, db
     n_pick = "The match most likely to hit its" if len(picks) == 1 else \
         f"The {len(picks)} matches most likely to hit their"
     head = (f"{n_pick} goals pick today, out of {len(upcoming)} checked. "
-            "Times are US Eastern." if blocks else f"No match passes {TOP_MIN_PASSES} of the 6 checks today.")
+            "Times are Ghana time." if blocks else f"No match passes {TOP_MIN_PASSES} of the 6 checks today.")
     body = "\n\n".join([head, *blocks])
     rec = top_record(df, since=(now - timedelta(days=90)).date())
     if len(rec):

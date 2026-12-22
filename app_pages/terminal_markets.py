@@ -8,6 +8,8 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import terminal as T
+from nba_edge.mixed_slip import kickoff_gh
+from nba_edge.ui import ghana
 from nba_edge.ui import terminal_view as V
 
 db = V.key()
@@ -50,19 +52,20 @@ if tab_board.open:   # lazy tab: only the open tab loads its data
                         "tip-off and only some football markets.")
             else:
                 st.dataframe(pd.DataFrame({
-                    "Start (ET)": V.et_time(v["tipoff_utc"]), "Sport": v["sport"].str.upper(), "Match": v["matchup"],
-                    "Market": v["market"], "Pick": v["selection"], "Line": v["line"], "Book": v["bookmaker"],
-                    "Price": v["odds"], "Implied": v["raw_implied"], "Market chance": v["market_prob"],
-                    "Model chance": v["model_prob"], "Edge (pts)": v["edge_pp"], "Est. value": v["ev"],
+                    "Start (Ghana)": v["tipoff_utc"].map(kickoff_gh), "Sport": v["sport"].str.upper(),
+                    "Match": v["matchup"], "Market": v["market"], "Pick": v["selection"], "Line": v["line"],
+                    "Book": v["bookmaker"], "Price": v["odds"], "Implied": v["raw_implied"],
+                    "Market chance": v["market_prob"], "Model chance": v["model_prob"],
+                    "Edge (pts)": v["edge_pp"], "Est. value": v["ev"],
                     "Cautious value": v["ev_cautious"], "Status": v["status"], "Why": v["reason_text"],
-                    "Price captured (ET)": V.et_time(v["odds_time_utc"], "%b %d %I:%M %p"),
+                    "Price captured (Ghana)": ghana.times(v["odds_time_utc"]),
                     "Age (min)": v["odds_age_minutes"]}), hide_index=True, width="stretch", column_config={
                     "Implied": st.column_config.NumberColumn(format="percent"),
                     "Market chance": st.column_config.NumberColumn(format="percent"),
                     "Model chance": st.column_config.NumberColumn(format="percent"),
                     "Edge (pts)": st.column_config.NumberColumn(format="%+.1f"),
-                    "Est. value": st.column_config.NumberColumn(format="%+.1%"),
-                    "Cautious value": st.column_config.NumberColumn(format="%+.1%"),
+                    "Est. value": st.column_config.NumberColumn(format="percent"),
+                    "Cautious value": st.column_config.NumberColumn(format="percent"),
                     "Age (min)": st.column_config.NumberColumn(format="%.0f")})
                 st.caption("Estimated value = model chance x price - 1. Cautious value first shrinks the model's chance "
                            "toward the market's. Both are hypothetical until the game settles.")
@@ -108,7 +111,7 @@ if tab_move.open:   # lazy tab: only the open tab loads its data
             V.empty("No NBA games yesterday, today or tomorrow. Price history is stored for NBA games only.")
         else:
             pick = st.selectbox("NBA game", games["game_id"], key="term_mk_game", format_func=lambda g: (
-                lambda r: f"{r['match']} · {V.et_time(pd.Series([r['start_utc']]), '%a %b %d %I:%M %p').iloc[0]} ET")(
+                lambda r: f"{r['match']} · {kickoff_gh(r['start_utc'])} (Ghana time)")(
                 games.set_index("game_id").loc[g]))
             mv = V.movement(db, pick)
             if mv.empty:
@@ -118,8 +121,8 @@ if tab_move.open:   # lazy tab: only the open tab loads its data
                     "Book": mv["bookmaker"], "Market": mv["market"], "Pick": mv["selection"], "Captures": mv["snapshots"],
                     "Opening": mv["opening_odds"], "Opening line": mv["opening_line"], "Latest": mv["current_odds"],
                     "Latest line": mv["current_line"], "Price change": mv["price_change"], "Line move": mv["line_move"],
-                    "First seen (ET)": V.et_time(mv["earliest_at"], "%b %d %I:%M %p"),
-                    "Latest (ET)": V.et_time(mv["current_at"], "%b %d %I:%M %p")}), hide_index=True, width="stretch",
+                    "First seen (Ghana)": ghana.times(mv["earliest_at"]),
+                    "Latest (Ghana)": ghana.times(mv["current_at"])}), hide_index=True, width="stretch",
                     column_config={"Price change": st.column_config.NumberColumn(format="%+.2f"),
                                    "Line move": st.column_config.NumberColumn(format="%+.1f")})
         strat = pd.DataFrame(V.backtest(db).get("strategies") or [])

@@ -8,6 +8,7 @@ import math
 
 import pandas as pd
 
+from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.teams import full_name, matchup
 
 CONF_COLOR = {"strong": "green", "moderate": "blue", "lean": "gray", "toss-up": "orange"}
@@ -145,8 +146,7 @@ def league_card(r: dict) -> str:
         final = f' · Final <b>{as_:.0f}–{hs:.0f}</b>'
     else:
         res, final = '<span class="edge-chip blue">Pending</span>', ""
-    tip = pd.Timestamp(r["tipoff_utc"]).tz_convert("America/New_York").strftime("%I:%M %p").lstrip("0") \
-        if r.get("tipoff_utc") else ""
+    tip = f" · {kickoff_gh(r['tipoff_utc'])} (Ghana time)" if r.get("tipoff_utc") else ""
     line = []
     if _num(r.get("spread_home")) is not None:
         line.append(f'{_e(r["home_abbr"])} {float(r["spread_home"]):+g}')
@@ -169,7 +169,7 @@ def league_card(r: dict) -> str:
     dec = LEAGUES.get(r.get("league"), {}).get("decimals", 0)
     return (f'<div class="edge-card"><div class="edge-card-head"><div>'
             f'<div class="edge-teams">{_e(r["away_abbr"])}<span class="at">@</span>{_e(r["home_abbr"])}</div>'
-            f'<div class="edge-meta">{_e(r.get("away_name"))} at {_e(r.get("home_name"))} · {tip} ET{neutral}</div>'
+            f'<div class="edge-meta">{_e(r.get("away_name"))} at {_e(r.get("home_name"))}{tip}{neutral}</div>'
             f'</div>{res}</div>'
             f'{probs}'
             f'<div class="edge-card-foot"><span>Pick <b>{_e(pick)}</b>'

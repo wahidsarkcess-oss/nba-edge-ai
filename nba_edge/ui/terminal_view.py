@@ -9,6 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import terminal as T
+from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui.data import db_key
 
 KIND_BADGE = {"prediction": ("Prediction", "blue", ":material/schedule:"),
@@ -41,14 +42,7 @@ def as_of(ts, label: str = "Data as of") -> None:
     if ts is None or (isinstance(ts, float) and pd.isna(ts)):
         st.caption(f"{label}: no stored record")
         return
-    t = pd.Timestamp(ts)
-    t = t.tz_localize("UTC") if t.tzinfo is None else t
-    st.caption(f"{label}: {t.tz_convert(T.ET):%a %b %d, %I:%M %p} ET ({t.tz_convert('UTC'):%H:%M} UTC)")
-
-
-def et_time(s: pd.Series, fmt: str = "%a %I:%M %p") -> pd.Series:
-    t = pd.to_datetime(s, utc=True, errors="coerce", format="mixed")
-    return t.dt.tz_convert(T.ET).dt.strftime(fmt).fillna("")
+    st.caption(f"{label}: {kickoff_gh(ts)} (Ghana time)")
 
 
 def pct(v, digits: int = 1) -> str:

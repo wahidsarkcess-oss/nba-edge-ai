@@ -29,6 +29,7 @@ from nba_edge.teams import full_name, matchup
 from nba_edge.db import read_sql
 
 ET = ZoneInfo("America/New_York")
+GH = ZoneInfo("Africa/Accra")
 
 
 def configured() -> bool:
@@ -383,7 +384,7 @@ def _nba_today(db_path, now, today) -> list[dict]:
         out.append({"sport": "🏀", "pick": f"{full_name(pick)} to win",
                     "prob": float(r.home_win_prob if home else 1 - r.home_win_prob),
                     "game": f"{r.away_team} @ {r.home_team}",
-                    "tip": r.t.tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET",
+                    "tip": f"{r.t.tz_convert(GH):%a %H:%M} Ghana time",
                     "edge": e["edge_pp"] if e and e["team"] == pick else None})
     return out
 
@@ -441,7 +442,7 @@ def morning_message(db_path=None, now=None, best: int = 3) -> tuple[str, str] | 
             for r in sportybet_names.rows(goals.top_picks(soccer, [today], now=now)).to_dict(orient="records"):
                 cands.append({"sport": "⚽", "pick": goals.PLAIN[r["best"]], "prob": float(r["best_prob"]),
                               "game": f"{r['home_name']} v {r['away_name']}",
-                              "tip": r["t"].tz_convert(ET).strftime("%I:%M %p").lstrip("0") + " ET", "edge": None})
+                              "tip": f"{r['t'].tz_convert(GH):%a %H:%M} Ghana time", "edge": None})
         except Exception:  # noqa: BLE001
             pass
     top = sorted(cands, key=lambda c: -c["prob"])[:best]

@@ -23,8 +23,8 @@ def test_card_uses_only_stored_values_and_labels_the_rest():
     assert "No bookmaker price is stored." in html            # missing market: said, not guessed
     assert html.count("Not available") == 2                   # market and lineups
     assert "gold-glow" in html                                # strong confidence is highlighted
-    assert "Upcoming" in html and "Mon 21 Dec" not in html    # 00:30 UTC is Sunday evening in New York
-    assert "Sun 20 Dec · 07:30 PM ET" in html
+    assert "Upcoming" in html and "Mon Dec 21 0:30 (Ghana time)" in html     # still Sunday evening in New York
+    assert "Start time not stored" in G.prediction_card_html({**NBA_ROW, "start_utc": None})
 
 
 def test_settled_cards_show_the_result_and_outcome():

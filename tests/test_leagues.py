@@ -185,6 +185,7 @@ def test_picks_message_and_results_line(db_path):
     assert title == "NCAAB: 2 game(s) today, 2 with odds (tracking)"
     games, ou = body.split("\n\n**🎯 Over / Under**\n")
     assert games.count("**") == 2 and "…and 1 more in the app." in games and "Tracking mode" in body
+    assert ("** Sat 23:00 - " in games or "** Sat 20:00 - " in games) and "Times are Ghana time." in body
     assert ou.startswith("**T") and ("Over" in ou or "Under" in ou)                 # separate over/under section
     assert messages.picks_message("ncaab", db_path, datetime(2025, 12, 14, 12, 0, tzinfo=UTC)) is None  # tipped
     assert messages.results_line("ncaab", db_path, date(2025, 12, 13)) is None                          # unsettled

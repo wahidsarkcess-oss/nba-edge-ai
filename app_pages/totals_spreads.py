@@ -66,7 +66,7 @@ st.dataframe(
             "Model total" if market == "total" else "Model margin (home)", format="%.1f"),
         "model_edge_pts": st.column_config.NumberColumn(
             "Model - line" if market == "total" else "Margin + home line", format="%+.1f"),
-        "model_lean": "Model lean", "lean_prob": st.column_config.ProgressColumn("Lean prob.", format="%.0f%%",
+        "model_lean": "Model lean", "lean_prob": st.column_config.ProgressColumn("Lean prob.", format="percent",
                                                                                 min_value=0, max_value=1),
         f"p_model_{a}": st.column_config.NumberColumn(f"Model P({a})", format="percent"),
         f"p_novig_{a}": st.column_config.NumberColumn(f"No-vig P({a})", format="percent"),
