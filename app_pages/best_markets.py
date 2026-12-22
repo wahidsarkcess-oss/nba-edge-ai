@@ -7,8 +7,13 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import best_markets as B
+from nba_edge import price_check
 from nba_edge.leagues import LEAGUES
 from nba_edge.mixed_slip import kickoff_gh
+from nba_edge.ui import fresh
+
+fresh.reloaded(price_check)   # Streamlit Cloud keeps old modules after an update; Best Markets reads its odds here
+B = fresh.reloaded(B)
 
 PAGE = 20
 now = datetime.now(UTC)

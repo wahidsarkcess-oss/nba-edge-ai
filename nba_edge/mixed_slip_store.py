@@ -30,6 +30,9 @@ message when a slip's result comes in; it never writes it.
 Duplicates: a booking code that is already saved (exactly the same text, removed slips aside) is refused. The same
 selections saved under another code are allowed (re-booking is normal) and reported as a warning.
 No network requests other than the data store; nothing here talks to SportyBet or creates a booking code.
+
+The same reading and saving serves other small lists the user keeps (``nba_edge.price_record``): a ``StoredFile`` names
+the file and how to read it; everything defaults to the saved slips.
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -53,6 +57,18 @@ WAIT_SECONDS = 1.5      # pause between rounds, and while another save is renami
 PENDING_WAITS = 4       # how many pauses a reader waits for another save to finish renaming
 LOCK_TIMEOUT = 10.0     # local: seconds to wait for the lock file
 LOCK_STALE = 120.0      # local: a lock file older than this was left by a crashed save
+
+
+@dataclass(frozen=True)
+class StoredFile:
+    """One user-kept list on the data store (cloud) or in the data folder (local)."""
+    asset: str                                  # file name
+    env: str                                    # environment variable that overrides the local path
+    noun: str                                   # what messages call it
+    loads: Callable[[str | None], list[dict]]   # strict reading; raises ValueError on damaged data
+
+
+SLIPS = StoredFile(ASSET, "NBA_EDGE_MIXED_SLIPS_PATH", "saved slips", M.loads_records)
 
 
 class StoreError(RuntimeError):
@@ -79,9 +95,9 @@ def can_save() -> bool:
     return bool(os.environ.get("NBA_EDGE_STORAGE_WRITE_TOKEN")) if cloud() else True
 
 
-def _local_path() -> Path:
+def _local_path(f: StoredFile = SLIPS) -> Path:
     from nba_edge.config import DATA_DIR
-    return Path(os.environ.get("NBA_EDGE_MIXED_SLIPS_PATH") or DATA_DIR / ASSET)
+    return Path(os.environ.get(f.env) or DATA_DIR / f.asset)
 
 
 def _now() -> str:
@@ -111,7 +127,7 @@ def _local_lock(path: Path) -> Iterator[None]:
             except FileNotFoundError:
                 continue
             if time.monotonic() > deadline:
-                raise ConflictError("Another save is still writing the saved slips.") from None
+                raise ConflictError("Another save is still writing this file.") from None
             time.sleep(0.05)
     try:
         os.write(fd, str(os.getpid()).encode())
@@ -121,23 +137,23 @@ def _local_lock(path: Path) -> Iterator[None]:
         lock.unlink(missing_ok=True)
 
 
-def _local_read() -> tuple[list[dict], str | None]:
-    p = _local_path()
+def _local_read(f: StoredFile = SLIPS) -> tuple[list[dict], str | None]:
+    p = _local_path(f)
     data = p.read_bytes() if p.exists() else None
     try:
-        records = M.loads_records(data.decode("utf-8") if data is not None else None)
+        records = f.loads(data.decode("utf-8") if data is not None else None)
     except (ValueError, UnicodeDecodeError) as exc:
-        raise StoreError(f"The saved slips file is damaged ({exc}), so it was left as it is.") from exc
+        raise StoreError(f"The {f.noun} file is damaged ({exc}), so it was left as it is.") from exc
     return records, _digest(data)
 
 
-def _local_replace(records: list[dict], version: str | None) -> None:
-    p = _local_path()
+def _local_replace(records: list[dict], version: str | None, f: StoredFile = SLIPS) -> None:
+    p = _local_path(f)
     text = M.dumps_records(records)
     with _local_lock(p):
         current = _digest(p.read_bytes()) if p.exists() else None
         if current != version:
-            raise ConflictError("The saved slips changed while you were saving.")
+            raise ConflictError(f"The {f.noun} changed while you were saving.")
         fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=p.name + ".", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -196,33 +212,33 @@ def _uploaded(release: dict) -> list[dict]:
     return [a for a in storage._assets(release) if a.get("state", "uploaded") == "uploaded"]
 
 
-def _pending(assets: list[dict]) -> list[dict]:
+def _pending(assets: list[dict], f: StoredFile = SLIPS) -> list[dict]:
     """Uploads of this file that another save has not renamed yet."""
-    return [a for a in assets if a["name"].startswith(ASSET + ".") and a["name"].endswith(".part")]
+    return [a for a in assets if a["name"].startswith(f.asset + ".") and a["name"].endswith(".part")]
 
 
-def _cloud_read() -> tuple[list[dict], int | None]:
+def _cloud_read(f: StoredFile = SLIPS) -> tuple[list[dict], int | None]:
     from nba_edge.cloud import storage
     try:
         release = _release()
         for wait in range(PENDING_WAITS + 1):
             assets = _uploaded(release)
-            exact = [a for a in assets if a["name"] == ASSET]
+            exact = [a for a in assets if a["name"] == f.asset]
             if exact:
                 asset = exact[0]
                 with tempfile.TemporaryDirectory() as td:
-                    tmp = Path(td) / ASSET
+                    tmp = Path(td) / f.asset
                     storage._download(asset, tmp)
                     text = tmp.read_text(encoding="utf-8")
                 try:
-                    return M.loads_records(text), asset["id"]
+                    return f.loads(text), asset["id"]
                 except ValueError as exc:
-                    raise StoreError(f"The saved slips file is damaged ({exc}), so it was left as it is.") from exc
-            if not _pending(assets):
+                    raise StoreError(f"The {f.noun} file is damaged ({exc}), so it was left as it is.") from exc
+            if not _pending(assets, f):
                 return [], None                                   # nothing saved yet
             if wait < PENDING_WAITS:
                 time.sleep(WAIT_SECONDS)                          # another save is renaming its new file
-        raise StoreError("Another save is still updating the saved slips (or one was interrupted). Nothing was "
+        raise StoreError(f"Another save is still updating the {f.noun} (or one was interrupted). Nothing was "
                          "changed; try again in a minute.")
     except storage.StorageError as exc:
         raise StoreError(str(exc)) from exc
@@ -230,18 +246,18 @@ def _cloud_read() -> tuple[list[dict], int | None]:
         raise StoreError(f"network error: {type(exc).__name__}: {exc}") from exc
 
 
-def _cloud_replace(records: list[dict], version: int | None) -> None:
+def _cloud_replace(records: list[dict], version: int | None, f: StoredFile = SLIPS) -> None:
     from nba_edge.cloud import storage
     with _write_token():
         try:
             release = _release()
-            if version is None and any(a["name"] == ASSET for a in _uploaded(release)):
-                raise ConflictError("Another save created the saved slips file first.")
-            tmp_name = f"{ASSET}.{datetime.now(UTC):%Y%m%dT%H%M%S}.{uuid.uuid4().hex[:8]}.part"
+            if version is None and any(a["name"] == f.asset for a in _uploaded(release)):
+                raise ConflictError(f"Another save created the {f.noun} file first.")
+            tmp_name = f"{f.asset}.{datetime.now(UTC):%Y%m%dT%H%M%S}.{uuid.uuid4().hex[:8]}.part"
             with tempfile.TemporaryDirectory() as td:
-                src = Path(td) / ASSET
+                src = Path(td) / f.asset
                 src.write_text(M.dumps_records(records), encoding="utf-8")
-                new = storage._retry(f"upload {ASSET}", lambda: storage._upload_once(release, tmp_name, src))
+                new = storage._retry(f"upload {f.asset}", lambda: storage._upload_once(release, tmp_name, src))
         except storage.StorageError as exc:
             raise StoreError(str(exc)) from exc
         except storage.RequestException as exc:
@@ -261,60 +277,62 @@ def _cloud_replace(records: list[dict], version: int | None) -> None:
                 pass   # a leftover upload is harmless: readers only read the file with the exact name
 
         if version is not None:
-            r, cut_off = _api("delete", f"{base}/{version}", f"replace {ASSET}")
+            r, cut_off = _api("delete", f"{base}/{version}", f"replace {f.asset}")
             # "not found" means another save replaced the version this change was based on - unless an earlier try
             # was cut off, which may itself have deleted it: then go on and rename (a clash shows up as a 422 below)
             if r.status_code == 404 and not cut_off:
                 drop_upload()
-                raise ConflictError("The saved slips changed while you were saving.")
+                raise ConflictError(f"The {f.noun} changed while you were saving.")
             if r.status_code >= 400 and r.status_code != 404:
                 drop_upload()
-                raise StoreError(f"replace {ASSET} failed: HTTP {r.status_code}")
-        r, _ = _api("patch", f"{base}/{new['id']}", f"rename {tmp_name}", json={"name": ASSET})
+                raise StoreError(f"replace {f.asset} failed: HTTP {r.status_code}")
+        r, _ = _api("patch", f"{base}/{new['id']}", f"rename {tmp_name}", json={"name": f.asset})
         if r.status_code == 422:
-            named = [a for a in _visible() if a["name"] == ASSET]
+            named = [a for a in _visible() if a["name"] == f.asset]
             if any(a["id"] == new["id"] for a in named):
                 return                       # an earlier, cut-off try of this rename went through
             if named:
                 # another save's file already has the name, so this change was based on an older version
                 drop_upload()
-                raise ConflictError("The saved slips changed while you were saving.")
+                raise ConflictError(f"The {f.noun} changed while you were saving.")
         if r.status_code >= 400:
             # the old file is gone and the new one keeps every record under its temporary name: never delete it
-            raise StoreError(f"Saving was interrupted (HTTP {r.status_code}). Your slips are safe in {tmp_name} on "
+            raise StoreError(f"Saving was interrupted (HTTP {r.status_code}). Your records are safe in {tmp_name} on "
                              "the data store; nothing else was changed.")
 
 
 # ---------------------------------------------------------------- reading and changing
 
-def _read() -> tuple[list[dict], object]:
-    return _cloud_read() if cloud() else _local_read()
+def _read(f: StoredFile = SLIPS) -> tuple[list[dict], object]:
+    return _cloud_read(f) if cloud() else _local_read(f)
 
 
-def _replace(records: list[dict], version: object) -> None:
+def _replace(records: list[dict], version: object, f: StoredFile = SLIPS) -> None:
+    extra = () if f is SLIPS else (f,)
     if cloud():
-        _cloud_replace(records, version)   # type: ignore[arg-type]
+        _cloud_replace(records, version, *extra)   # type: ignore[arg-type]
     else:
-        _local_replace(records, version)   # type: ignore[arg-type]
+        _local_replace(records, version, *extra)   # type: ignore[arg-type]
 
 
-def _change(change: Callable[[list[dict]], list[dict]], landed: Callable[[list[dict]], bool]) -> list[dict]:
+def _change(change: Callable[[list[dict]], list[dict]], landed: Callable[[list[dict]], bool],
+            f: StoredFile = SLIPS) -> list[dict]:
     """read -> change -> replace only if unchanged, then read back. Repeats from the newest file when another save
     got there first; refuses after ATTEMPTS rounds. ``change`` may raise (e.g. DuplicateSlip) to stop."""
     if not can_save():
         raise StoreError("Saving needs the NBA_EDGE_STORAGE_WRITE_TOKEN secret.")
     for attempt in range(1, ATTEMPTS + 1):
-        records, version = _read()
+        records, version = _read(f)
         new = change([dict(r) for r in records])
         try:
-            _replace(new, version)
+            _replace(new, version, f)
         except ConflictError:
             if attempt == ATTEMPTS:
-                raise ConflictError("Other saves kept changing the saved slips at the same time, so nothing was "
+                raise ConflictError(f"Other saves kept changing the {f.noun} at the same time, so nothing was "
                                     "saved. Try again.") from None
             time.sleep(WAIT_SECONDS)
             continue
-        back, _ = _read()
+        back, _ = _read(f)
         if landed(back):
             return back
         if attempt == ATTEMPTS:

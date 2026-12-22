@@ -12,6 +12,8 @@ from nba_edge.active_models import short_version
 from nba_edge.ui import glass
 from nba_edge.ui import terminal_view as V
 
+if not hasattr(T, "headline_prob"):   # Streamlit Cloud kept the module from before an update: load the new file once
+    T = importlib.reload(T)
 db = V.key()
 
 

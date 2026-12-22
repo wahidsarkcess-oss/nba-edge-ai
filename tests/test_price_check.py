@@ -51,6 +51,7 @@ def test_verdicts_follow_the_value_of_the_price():
     assert C.check(0.5, 0, 2.10)["verdict"] == "good"           # +5 %
     assert C.check(0.5, 0, 2.00)["verdict"] == "fair"
     assert C.check(0.5, 0, 1.85)["verdict"] == "skip"           # -7.5 %
+    assert C.check(0.5, 0, 2.20)["verdict"] == "good"           # exactly +10 % is still good
     assert C.check(0.5, 0, 2.50)["verdict"] == "check"          # +25 % is more likely a wrong line
     r = C.check(0.5, 0.1, 1.80)                                 # a push returns the stake
     assert r["value"] == pytest.approx(0) and r["fair_odds"] == pytest.approx(1.8)
