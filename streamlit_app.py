@@ -107,6 +107,9 @@ PERSONAL_NAV = {
         P("app_pages/best_markets.py", "Best Markets", ":material/verified_user:",
           "Only the likeliest Over/Under lines: football goals (Over 0.5 to Under 5.5) and NBA total points, at the "
           "lowest chance you choose, with the break-even odds and how the same rule did on past games."),
+        P("app_pages/price_check.py", "Price Check", ":material/price_check:",
+          "Is this price good? Pick a football or NBA game and line, type SportyBet's odds and see good price, fair "
+          "or skip, with the lowest odds worth taking."),
         P("app_pages/search.py", "Search", ":material/search:",
           "Find any page by name or what it does, an NBA team by name, nickname or code, and the stored "
           "predictions for a team's recent and upcoming games."),
