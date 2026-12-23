@@ -4,8 +4,9 @@ SportyBet locks the winner's button when one team is almost sure to win, and tho
 picks. Its Over/Under stays open, so every college game with a bookmaker's line also gets an Over/Under pick:
 
 * the side is the app's own: over when its projected total is above the bookmaker's line, under when it is below;
-* the line is ``STEP`` points on the safe side of the bookmaker's latest line. SportyBet's list of lines went that far
-  when it was seen (Dec 23 2026: main line 148.5, first line 141.5);
+* the line is ``STEP`` points on the safe side of the bookmaker's latest line. SportyBet's list of lines went exactly
+  that far when it was seen (Dec 23 2026: from 141.5 around 148.5, and from 156.5 to 170.5 around 163.5). So the
+  app's line can be missing when SportyBet's middle line is another one; the nearest is then ``STEP`` points from that;
 * the chance is read from the bookmaker's line, because the app's own over/under chances are too high.
 
 Checked on the 6,960 college games with a line from Nov 2025 to Dec 22 2026, each predicted from earlier games only. At

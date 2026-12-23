@@ -104,10 +104,10 @@ from nba_edge.leagues.totals import add_over_under, summary as _ou_summary  # no
 def _college_over_under() -> None:
     st.caption("SportyBet locks the winner when one team is almost sure to win, but leaves Over/Under open. Each pick "
                f"is the app's side at a line {playable.STEP} points safer than the bookmaker's (ESPN / DraftKings), as "
-               "far as SportyBet's list of lines went when it was checked. The chance is read from the bookmaker's "
-               "line. On 6,960 college games from November 2025 to December 2026, 67% of these picks landed. At the "
-               "bookmaker's own line the app's side landed only 50%, a coin flip. **Tracking only:** no over/under "
-               "prices are stored, so no edge is claimed.")
+               "far as SportyBet's list of lines went when it was checked. If SportyBet doesn't list it, take the "
+               "nearest. The chance is read from the bookmaker's line. On 6,960 college games from November 2025 to "
+               "December 2026, 67% of these picks landed. At the bookmaker's own line the app's side landed only 50%, a "
+               "coin flip. **Tracking only:** no over/under prices are stored, so no edge is claimed.")
     t = playable.tally(p)
     with st.container(horizontal=True):
         st.metric("O/U picks", f"{t['picks']:,}", border=True)

@@ -42,6 +42,8 @@ GH = ZoneInfo("Africa/Accra")       # the times shown: SportyBet Ghana's clock
 COLS = ["key", "match_key", "sport", "competition", "match", "t", "market", "side", "prob", "price", "source"]
 # NBA legs also carry these (other legs get NaN / False): the price check of the moneyline rule
 NBA_EXTRA = ["value", "beats_market"]
+# whether a college game is on a neutral court (False for other legs): SportyBet can list its teams the other way round
+COLLEGE_EXTRA = ["neutral"]
 # the side of an Over/Under on points holds its line, "over141.5": a saved leg is graded at the line it was saved with
 _POINTS = re.compile(r"(over|under)(\d+(?:\.\d+)?)")
 
@@ -142,7 +144,8 @@ def _league_picks(now, end, db_path) -> pd.DataFrame:
                              "market": label, "side": k, "prob": prob, "price": price})
         else:   # two-way leagues: the model's pick
             home = ph >= 0.5
-            base |= {"sport": cfg.get("short", r["league"]), "match": f"{a} @ {h}"}
+            base |= {"sport": cfg.get("short", r["league"]), "match": f"{a} @ {h}",
+                     "neutral": r["league"] in playable.LEAGUES and r.get("neutral") == 1}
             rows.append({**base, "key": f"{base['match_key']}:pick", "market": f"{h if home else a} to win",
                          "side": "home" if home else "away", "prob": ph if home else 1 - ph,
                          "price": r.get("ml_home") if home else r.get("ml_away")})
@@ -150,7 +153,7 @@ def _league_picks(now, end, db_path) -> pd.DataFrame:
                 play, prob = points[r["league"], r["game_id"]]             # "Over 141.5"
                 rows.append({**base, "key": f"{base['match_key']}:points", "market": f"{play} points",
                              "side": play.lower().replace(" ", ""), "prob": prob, "price": np.nan})
-    return pd.DataFrame(rows, columns=COLS)
+    return pd.DataFrame(rows, columns=COLS + COLLEGE_EXTRA)
 
 
 def _nba_picks(now, end, db_path) -> pd.DataFrame:
@@ -267,13 +270,11 @@ def pool(days: int = 5, now: datetime | None = None, db_path: Path | None = None
     parts = [x for x in parts if not x.empty]
     if not parts:
         return pd.DataFrame(columns=COLS)
-    out = pd.concat(parts, ignore_index=True)
-    out["price"] = pd.to_numeric(out["price"], errors="coerce")
-    for c in NBA_EXTRA:
-        if c not in out:
-            out[c] = np.nan
-    out["value"] = pd.to_numeric(out["value"], errors="coerce")
-    out["beats_market"] = out["beats_market"].eq(True)
+    out = pd.concat(parts, ignore_index=True).reindex(columns=COLS + NBA_EXTRA + COLLEGE_EXTRA)
+    for c in ("price", "value"):
+        out[c] = pd.to_numeric(out[c], errors="coerce")
+    for c in ("beats_market", "neutral"):
+        out[c] = out[c].eq(True)
     return out.sort_values(["prob", "t"], ascending=[False, True]).reset_index(drop=True)
 
 

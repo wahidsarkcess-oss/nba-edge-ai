@@ -108,7 +108,7 @@ for league, v in other.items():
         shown, card, pick = top.head(6) if show == "All" else top, cards.playable_card, _points
         st.caption("SportyBet locks the winner when one team is almost sure to win, so each game also gets an "
                    f"Over/Under pick once the bookmaker's line is out, {playable.STEP} points safer than that line. "
-                   "About 2 out of 3 land.")
+                   "About 2 out of 3 land. If SportyBet doesn't list the line, take the nearest.")
     else:
         top = shown = v.assign(_c=conf).sort_values("_c", ascending=False)
         card, pick = cards.league_card, _winner
