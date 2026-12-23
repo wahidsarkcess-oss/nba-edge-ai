@@ -18,6 +18,7 @@ Nothing here changes a stored prediction, and no price is stored for these lines
 
 from __future__ import annotations
 
+import os
 import re
 from collections import Counter
 from pathlib import Path
@@ -30,6 +31,7 @@ from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 from nba_edge.leagues.picks import add_pick, price_for
 
+_edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 LEAGUES = ("ncaab",)
 STEP = 7              # points
 SD_TOTAL = 16.8       # spread of real totals around the bookmaker's line, the same in both seasons

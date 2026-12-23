@@ -79,8 +79,8 @@ def test_missing_settled_time_from_the_database_is_not_settled(db_path):
 
 
 def test_other_sports_are_not_on_the_mixed_sportybet_slip():
-    s, note = Q.market_availability_check(_leg("ncaab:1:pick", sport="NCAAB", side="pick", price=1.5))
-    assert s == Q.WARN and "NBA and football only" in note
+    s, note = Q.market_availability_check(_leg("nhl:1:pick", sport="NHL", side="home", price=1.5))
+    assert s == Q.WARN and "NBA, college basketball and football only" in note
 
 
 # ---------------------------------------------------------------- correlation

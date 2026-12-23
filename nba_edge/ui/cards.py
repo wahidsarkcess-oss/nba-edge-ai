@@ -241,6 +241,15 @@ def playable_card(r: dict) -> str:
             + (f'<div class="edge-meta">{_e(find)}</div>' if find else "") + "</div>")
 
 
+def leg_row(r: dict, note: str = "") -> str:
+    """One leg in the Accumulator Builder's lists: the pick and its chance first, then the match, its start and league."""
+    price = _num(r.get("price"))
+    return (f'<div class="edge-leg"><div class="edge-leg-pick">{_e(r.get("market"))} <b>{float(r["prob"]):.0%}</b>'
+            + (f" @ {price:.2f}" if price else "")
+            + f'</div><div class="edge-leg-game">{_e(r.get("match"))}</div>'
+            f'<div class="edge-meta">{_e(kickoff_gh(r.get("t")))} · {_e(r.get("competition"))}{_e(note)}</div></div>')
+
+
 def goal_card(r: dict) -> str:
     """One match of the goals Top 10 (a row of ``goals.top_picks`` with its ``rank``): the pick and its chance first,
     then the match and what to search and tap on SportyBet while it has not started."""

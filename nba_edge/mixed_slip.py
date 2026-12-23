@@ -1,4 +1,5 @@
-"""Mixed SportyBet slip, phase 1 core: one combined NBA + football slip from the legs picked in the Accumulator Builder.
+"""Mixed SportyBet slip, phase 1 core: one combined basketball + football slip from the legs picked in the Accumulator
+Builder. Basketball is the NBA and college basketball.
 
 Input is the Accumulation output exactly as it exists: the keys in ``st.session_state["acc_legs"]`` and the rows of
 ``accumulator.pool(days)`` they point to (columns ``accumulator.COLS``). Nothing is scanned, predicted or selected
@@ -11,7 +12,8 @@ Two kinds of price, never mixed up:
   sportybet_odds   odds the user read on SportyBet and typed in. Only these count as SportyBet odds.
 
 Each leg is described in plain words (market to find, outcome to pick) and, for the copy-ready checklist, in the
-words SportyBet Ghana's public pages showed on 2026-12-15 (``sportybet_wording``). SportyBet's event / market /
+words SportyBet Ghana's public pages showed on 2026-12-15, and its app for a college game on 2026-12-23
+(``sportybet_wording``). SportyBet's event / market /
 outcome ids are not known to the app (there is no official interface, and SportyBet's terms forbid robots on its
 site, so nothing here reads SportyBet's pages or calls its servers), so nothing here claims them, and a
 leg whose market has no description is flagged, never swapped for another market. Booking codes are never generated
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import uuid
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
@@ -40,14 +43,15 @@ from nba_edge import accumulator as A
 from nba_edge import sportybet_names as N
 from nba_edge.bookmaker import SportyBetGhanaManual
 from nba_edge.db import read_sql
-from nba_edge.leagues import LEAGUES
+from nba_edge.leagues import LEAGUES, playable
 
+_edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 GH = ZoneInfo("Africa/Accra")
 PROVIDER = SportyBetGhanaManual()
 
-# Accumulation sport -> SportyBet sport. Other sports in the pool (NFL, NHL, college basketball) are kept on the
-# slip but flagged as unsupported, so nothing disappears silently.
-SPORTS = {"NBA": "Basketball", "Soccer": "Football"}
+# Accumulation sport -> SportyBet sport. Other sports in the pool (NFL, NHL) are kept on the slip but flagged as
+# unsupported, so nothing disappears silently.
+SPORTS = {"NBA": "Basketball", "NCAAB": "Basketball", "Soccer": "Football"}
 # soccer competitions' short names: a soccer prediction stored without a draw probability arrives under one of these
 _SOCCER_SHORTS = frozenset(c.get("short") for c in LEAGUES.values() if c.get("three_way"))
 
@@ -69,7 +73,7 @@ SOCCER_MARKETS = {
     "btts": ("Both teams to score (90 minutes)", "Yes"),
     "h1o05": ("1st half total goals over/under 0.5", "Over 0.5"),
 }
-# the NBA model picks the game winner including overtime (graded on the final score)
+# basketball picks count overtime (graded on the final score); college Over/Unders are written out in ``describe``
 NBA_MARKETS = {
     "home": ("Winner, including overtime", "Home: {home}"),
     "away": ("Winner, including overtime", "Away: {away}"),
@@ -78,7 +82,7 @@ NBA_MARKETS = {
 # SportyBet Ghana's own wording, read on its public (signed-out) pages on 2026-12-15: the market heading on a game's
 # page and the button to tap under it. Used for the checklist below so each leg can be found by what SportyBet shows.
 # SportyBet can rename things at any time; nothing here is fetched from SportyBet or checked against it.
-SPORTYBET_WORDING_CHECKED = "2026-12-15"
+SPORTYBET_WORDING_CHECKED, COLLEGE_WORDING_CHECKED = "2026-12-15", "2026-12-23"
 SB_SOCCER = {
     "home": ("1X2", "Home"), "draw": ("1X2", "Draw"), "away": ("1X2", "Away"),
     "dc1x": ("Double Chance", "Home or Draw"), "dc12": ("Double Chance", "Home or Away"),
@@ -89,7 +93,9 @@ SB_SOCCER = {
     "h1o05": ("1st Half - Over/Under", "Over 0.5"),
 }
 SB_NBA = {"home": ("Winner (incl. overtime)", "Home"), "away": ("Winner (incl. overtime)", "Away")}
-SB_NBA_LEAGUE = "USA NBA"     # SportyBet's heading for NBA games (Basketball > USA NBA)
+# SportyBet's headings under Basketball. The college one, its winner market and its Over/Under market were seen in
+# SportyBet's app on Dec 23 2026.
+SB_BASKETBALL = {"NBA": "USA NBA", "NCAAB": "USA - NCAA, Regular Season"}
 
 # SportyBet Ghana loads a shared slip from a booking code in its betslip ("Booking Code" box, then "Load"). Links of
 # this form appear in SportyBet Ghana's own posts; the app has not opened one, so the link is offered as a shortcut
@@ -104,7 +110,7 @@ MIXED_COLS = ["key", "match_key", "sport", "sportybet_sport", "competition", "ma
 # validation statuses, in order of precedence; the first that applies is the leg's status
 MESSAGES = {
     "malformed_leg": "This leg is incomplete (missing or invalid: {fields}). Remove it and pick it again.",
-    "unsupported_sport": "{sport} is not supported on the mixed slip yet (NBA and football only).",
+    "unsupported_sport": "{sport} is not supported on the mixed slip yet (NBA, college basketball and football only).",
     "unsupported_soccer_pick": "This {sport} match has no draw estimate, so it can't go on the slip. Remove it.",
     "unsupported_market": "This market has no SportyBet description yet. It is not replaced by another market.",
     "duplicate_match": "Another leg is from the same match. Keep only one.",
@@ -181,6 +187,9 @@ def describe(sport: str, side: str, match: str) -> tuple[str | None, str | None,
     """(market to find, outcome to pick, unsupported reason) for one leg. Unknown combinations are not guessed."""
     if sport not in SPORTS:
         return None, None, "unsupported_soccer_pick" if sport in _SOCCER_SHORTS else "unsupported_sport"
+    if sport == "NCAAB" and (points := A.points_line(side)):
+        pick = f"{points[0].title()} {points[1]:g}"
+        return f"Total points over/under {points[1]:g}, including overtime", pick, None
     table = SOCCER_MARKETS if sport == "Soccer" else NBA_MARKETS
     if side not in table:
         return None, None, "unsupported_market"
@@ -204,13 +213,16 @@ def sportybet_wording(sport: str | None, side: str | None, match: str | None,
     """(where to look, market heading, button to tap) in SportyBet's own words, or (None, None, None) for a leg the
     slip does not support. Home and Away carry the team's name so the right button is clear even if SportyBet lists
     the teams in another order."""
-    table = SB_SOCCER if sport == "Soccer" else SB_NBA if sport == "NBA" else None
-    if table is None or side not in table or not match:
+    table = SB_SOCCER if sport == "Soccer" else SB_NBA if sport in SB_BASKETBALL else {}
+    if sport == "NCAAB" and (points := A.points_line(side)):
+        table = {side: (playable.MARKET, f"{points[0].title()} {points[1]:g}")}
+    if side not in table or not match:
         return None, None, None
     home, away = _teams(sport, match)
     market, pick = table[side]
     pick = {"Home": f"Home ({home})", "Away": f"Away ({away})"}.get(pick, pick)
-    where = f"Basketball > {SB_NBA_LEAGUE}" if sport == "NBA" else f"Football > {competition or 'its league'}"
+    where = (f"Football > {competition or 'its league'}" if sport == "Soccer" else
+             f"Basketball > {SB_BASKETBALL[sport]}")
     return where, market, pick
 
 

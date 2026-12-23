@@ -91,7 +91,7 @@ PERSONAL_NAV = {
           "Combine selections from any sport over the next 1-5 days: combined probability, fair price, combined "
           "bookmaker price and a history check."),
         P("app_pages/mixed_slip.py", "My Slips", ":material/receipt:",
-          "Mixed SportyBet slip: your Accumulator Builder legs as one NBA + football slip to recreate on SportyBet "
+          "Mixed SportyBet slip: your Accumulator Builder legs as one basketball + football slip to recreate on SportyBet "
           "Ghana, with saved slips and booking codes: a copy-ready checklist in SportyBet's own words, SportyBet odds you enter, checks for each leg and a link to reopen "
           "a booking code. Not verified with SportyBet; no bets placed."),
         P("app_pages/terminal_performance.py", "Results", ":material/query_stats:",
@@ -259,7 +259,8 @@ if _go := st.session_state.pop("edge_search_go", ""):   # typed in the sidebar s
 with st.sidebar:
     st.caption("Probabilities are estimates, not guarantees. Informational only - not betting advice.")
 
-from nba_edge import sportybet_names
+from nba_edge import acc_quality, accumulator, mixed_slip, sportybet_names
+from nba_edge.leagues import playable
 from nba_edge.ui import cards, fresh, ghana, glass, palette, spotlight, theme, tour
 
 # Streamlit Cloud pulls new commits without restarting the Python process, so modules that were already
@@ -271,6 +272,8 @@ fresh.reloaded(ghana)
 fresh.reloaded(glass)
 fresh.reloaded(palette)   # chart colours: pages read them by name, so a kept old copy would miss new ones
 fresh.reloaded(sportybet_names)
+for _rules in (playable, accumulator, mixed_slip, acc_quality):   # each after the ones it imports
+    fresh.reloaded(_rules)
 theme.apply(page, theme.MOBILE_TABS if ROLE == access.PERSONAL else theme.PRO_TABS)
 tour = fresh.reloaded(tour)
 tour.offer(ROLE == access.PERSONAL)   # first-visit walkthrough of the main pages, and "Take the tour" in the menu

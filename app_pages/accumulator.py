@@ -1,6 +1,5 @@
 """Accumulator builder: combine selections from any sport over the next days, save them and track the results."""
 
-import importlib
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
@@ -10,15 +9,11 @@ from nba_edge import accumulator as A
 from nba_edge import sportybet_names as N
 from nba_edge.leagues import playable
 from nba_edge.mixed_slip import kickoff_gh
+from nba_edge.ui import cards, slip
 from nba_edge.ui import terminal_view as V
 
-if not hasattr(A, "GH"):   # Streamlit Cloud kept the module from before an update: load the new file once
-    A = importlib.reload(A)
-
-st.caption("Combine legs from the next 1-5 days - soccer goals markets, soccer result / double chance, and NBA, NFL, "
-           "NHL and college basketball picks - see the combined probability and price, save the accumulator and "
-           "follow its result. Full-time soccer legs from the same match can be combined: the score model works out "
-           "how they move together. Kick-off times are Ghana time. **Informational only - not betting advice.**")
+st.caption("Pick legs from any sport, see the chance that they all win, save them and get a phone message when they "
+           "settle. Kick-off times are Ghana time. **Informational only - not betting advice.**")
 
 
 def _pool(days: int) -> pd.DataFrame:
@@ -30,10 +25,6 @@ def _shut(db: str, days: int) -> set:
     """Keys of the college winners that SportyBet probably locks: marked in the lists, otherwise like any leg."""
     p = _pool(days)
     return set(p.loc[playable.shut(p), "key"]) if len(p) else set()
-
-
-def _label(r: dict, shut: set) -> str:
-    return A.label(r) + (" · SportyBet probably locks this winner" if r["key"] in shut else "")
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -73,40 +64,51 @@ def _checks(legs: pd.DataFrame):
 
 
 ICON_PAIR = {"same_match_linked": "🔗", "same_match_unlinked": "⛔", "same_team": "⚠️"}
-MAX_LEGS = 20
-PAGE = 15
-
-
-def _add_leg(key: str) -> None:
-    legs = st.session_state.get("acc_legs", [])
-    if key not in legs and len(legs) < MAX_LEGS:
-        st.session_state["acc_legs"] = [*legs, key]
+PAGE, ALL = 15, "All"
+USUAL_CHANCE, COLLEGE_CHANCE = 0.70, 0.65     # the slider's start, and where it goes for college Over/Unders
 
 
 def _more() -> None:
     st.session_state["acc_show"] = st.session_state.get("acc_show", PAGE) + PAGE
 
 
+def _kind_changed() -> None:
+    """College Over/Unders are about 66% likely, below the slider's usual 70%: choosing them lowers it, and choosing
+    something else puts it back."""
+    s = st.session_state
+    s.pop("acc_show", None)
+    if s.get("acc_kind") == A.COLLEGE_POINTS:
+        s["acc_min_usual"] = s.get("acc_min", USUAL_CHANCE)
+        s["acc_min"] = min(s["acc_min_usual"], COLLEGE_CHANCE)
+    elif "acc_min_usual" in s:
+        s["acc_min"] = s.pop("acc_min_usual")
+
+
+def _note(r: dict, shut: set) -> str:
+    return " · SportyBet probably locks this winner" if r["key"] in shut else ""
+
+
 def add_list(v: pd.DataFrame, allp: pd.DataFrame, shut: set) -> None:
-    """Tap-to-add list (works on phones, where the dropdown is hard to use): one Add button per selection."""
+    """Tap-to-add list (works on phones, where the dropdown is hard to use): one button per selection, which takes the
+    leg out again when it is tapped a second time."""
     from nba_edge.linked_legs import can_link
-    picked = st.session_state["acc_legs"]
+    picked = slip.legs()
     rows = allp.loc[picked].to_dict("records") if picked else []
     used = {r["match_key"] for r in rows}
     unlinkable = {r["match_key"] for r in rows if not can_link(r.get("sport"), r.get("side"))}
     show = st.session_state.get("acc_show", PAGE)
-    with st.expander(f"Add legs ({len(picked)}/{MAX_LEGS} picked)", expanded=True, icon=":material/add_circle:"):
+    with st.container(border=True, key="acc_list"):
         for r in v.head(show).to_dict(orient="records"):
-            with st.container(horizontal=True, vertical_alignment="center", key=f"acc_row_{r['key']}"):
-                st.markdown(_label(N.row(r), shut), width="stretch")
-                if r["key"] in picked:
-                    st.button("Added", key=f"acc_add_{r['key']}", icon=":material/check:", disabled=True)
-                else:
-                    same = r["match_key"] in used and (r["match_key"] in unlinkable
-                                                       or not can_link(r.get("sport"), r.get("side")))
-                    st.button("Add", key=f"acc_add_{r['key']}", icon=":material/add:", on_click=_add_leg,
-                              args=(r["key"],), disabled=same or len(picked) >= MAX_LEGS,
-                              help="One leg per match for this market" if same else None)
+            on = r["key"] in picked
+            same = not on and r["match_key"] in used and (r["match_key"] in unlinkable
+                                                          or not can_link(r.get("sport"), r.get("side")))
+            note = _note(r, shut) + (" · you have a leg from this game" if same else "")
+            with st.container(horizontal=True, wrap=False, vertical_alignment="center", key=f"acc_row_{r['key']}"):
+                st.markdown(cards.leg_row(N.row(r), note), unsafe_allow_html=True, width="stretch")
+                st.button("Added" if on else "Add", key=f"acc_add_{r['key']}", on_click=slip.toggle, args=(r["key"],),
+                          icon=":material/check:" if on else ":material/add:", type="primary" if on else "secondary",
+                          disabled=same or (not on and len(picked) >= slip.MAX_LEGS),
+                          help="One leg per match for this market" if same else None)
         if len(v) > show:
             st.button(f"Show more ({len(v) - show:,} left)", key="acc_more", on_click=_more,
                       icon=":material/expand_more:")
@@ -116,16 +118,32 @@ tab_build, tab_saved, tab_record = st.tabs([":material/playlist_add: Build", ":m
                                             ":material/insights: Track record"])
 
 
-def build() -> None:
-    with st.container(horizontal=True, vertical_alignment="bottom"):
-        days = st.select_slider("Days ahead", options=[1, 2, 3, 4, 5], value=5, key="acc_days")
-        min_p = st.slider("Minimum leg probability", 0.50, 0.99, 0.70, 0.01, format="%.2f", key="acc_min")
+def build():
+    """The Build tab. Returns its slow last part (the leg checks and the history check), to run once everything else on
+    the page is drawn, or None."""
+    state = st.session_state
+    head = st.container()                     # the quick filter needs the pool, which needs the days chosen below it
+    ahead = state.get("acc_days", 5)
+    with st.expander(f"Filters: next {ahead} day{'s' if ahead > 1 else ''}, "
+                     f"{state.get('acc_min', USUAL_CHANCE):.0%} or more", icon=":material/tune:", key="acc_filters"):
+        with st.container(horizontal=True, vertical_alignment="bottom"):
+            days = st.select_slider("Days ahead", options=[1, 2, 3, 4, 5], value=5, key="acc_days")
+            min_p = st.slider("Minimum leg probability", 0.50, 0.99, 0.70, 0.01, format="%.2f", key="acc_min")
+        more = st.container(horizontal=True, vertical_alignment="bottom")
     p = _pool(days)
     if p.empty:
         st.info("No upcoming selections in this window yet.", icon=":material/info:")
         return
     seen = N.rows(p)          # the same selections with team and league names as on SportyBet: for showing only
-    with st.container(horizontal=True, vertical_alignment="bottom"):
+    kinds = pd.Series([A.kind(s, d) for s, d in zip(p["sport"], p["side"] if "side" in p else [None] * len(p))], p.index)
+    order = [ALL, *(k for k in A.KINDS if (kinds == k).any()), *sorted(set(kinds) - set(A.KINDS))]
+    if state.get("acc_kind") not in order:    # opened again, or no such leg left: the slider starts afresh too
+        state["acc_kind"] = ALL
+        state.pop("acc_min_usual", None)
+    with head:
+        kind = st.pills("Show", order, key="acc_kind", required=True, on_change=_kind_changed,
+                        label_visibility="collapsed")
+    with more:
         sports = st.multiselect("Sports", sorted(p["sport"].unique()), placeholder="All sports", key="acc_sports",
                                 width=300)
         markets = st.multiselect("Markets", sorted(seen["market"].unique(), key=str), placeholder="All markets",
@@ -136,6 +154,8 @@ def build() -> None:
                                    "(the moneyline rule). The model's NBA winner picks lost money at the prices "
                                    "on offer (Nov 15 - Dec 15: 78-57, -21 units).")
     v = p[p["prob"] >= min_p]
+    if kind != ALL:
+        v = v[kinds.loc[v.index] == kind]
     if nba_value and "beats_market" in v:
         v = v[(v["sport"] != "NBA") | v["beats_market"]]
     if sports:
@@ -145,27 +165,52 @@ def build() -> None:
     if find:                  # found by either name: ESPN's (stored) or SportyBet's (shown)
         v = v[v["match"].str.contains(find, case=False, na=False, regex=False)
               | seen.loc[v.index, "match"].str.contains(find, case=False, na=False, regex=False)]
-    st.caption(f"{len(v):,} selections match the filters (most likely first). Match-winner predictions appear about "
-               "24-36 hours before kick-off; soccer goals markets cover the whole window. NBA chances are adjusted "
-               "for the model's live record (it was too sure of itself), and an NBA leg whose price does not beat the "
-               "market is a lean, not a value pick.")
+    shut = _shut(V.key(), days)
+    locked = v["key"].isin(shut)
+    v = pd.concat([v[~locked], v[locked]])
+    said = f"{len(v):,} selections, most likely first."
+    if locked.any():
+        said += f" College winners that SportyBet probably locks ({int(locked.sum())}) are at the end."
+    if kind == A.COLLEGE_POINTS:
+        said += (f" Each line is {playable.STEP} points safer than the bookmaker's. About 2 out of 3 land, so three "
+                 "together win about 3 times in 10. No price is stored for them.")
+    elif hidden := int(((kinds == A.COLLEGE_POINTS) & (p["prob"] < min_p)).sum()):
+        said += f" {hidden} college Over/Unders are about 66% likely each: tap {A.COLLEGE_POINTS} to see them."
+    st.caption(said)
     allp, shown = p.set_index("key"), seen.set_index("key")
     # legs live in session state so they survive filter changes and can be added with a tap (phones)
-    st.session_state["acc_legs"] = [k for k in st.session_state.get("acc_legs", []) if k in allp.index]
-    shut = _shut(V.key(), days)
+    state["acc_legs"] = [k for k in state.get("acc_legs", []) if k in allp.index]
     add_list(v, allp, shut)
-    picked = st.session_state["acc_legs"]
+    with st.expander("About these selections", icon=":material/info:"):
+        st.markdown(
+            "- Winners and results appear about 24-36 hours before kick-off, football goals markets for all five "
+            "days.\n- Full-time football legs from the same match can be combined: the score model works out how they "
+            "move together. Everything else is one leg per match.\n- NBA chances are adjusted for the model's live "
+            "record (it was too sure of itself). An NBA leg whose price does not beat the market is a lean, not a "
+            "value pick.\n- A college winner whose price is missing or under 1.05 is probably locked on SportyBet. "
+            "Its Over/Under is open.")
+    picked = slip.legs()
 
     def leg_name(k: str) -> str:
-        return _label({**shown.loc[k].to_dict(), "key": k}, shut) if k in shown.index else k
+        return A.label(r := {**shown.loc[k].to_dict(), "key": k}) + _note(r, shut) if k in shown.index else k
 
-    chosen = st.multiselect("Your legs", list(dict.fromkeys([*picked, *v["key"]])),
-                            max_selections=MAX_LEGS, key="acc_legs", format_func=leg_name,
-                            placeholder="Tap Add above, or search here")
+    st.subheader("Your legs", anchor="your-legs")
+    for r in ({**shown.loc[k].to_dict(), "key": k} for k in picked):
+        with st.container(horizontal=True, wrap=False, vertical_alignment="center", key=f"acc_mine_{r['key']}"):
+            st.markdown(cards.leg_row(r, _note(r, shut)), unsafe_allow_html=True, width="stretch")
+            st.button("Remove", key=f"acc_drop_{r['key']}", icon=":material/close:", on_click=slip.toggle,
+                      args=(r["key"],))
+    with st.expander("Find a leg by name", icon=":material/search:"):
+        chosen = st.multiselect("Your legs", list(dict.fromkeys([*picked, *v["key"]])),
+                                max_selections=slip.MAX_LEGS, key="acc_legs", format_func=leg_name,
+                                placeholder="Type a team")
     legs = allp.loc[[k for k in chosen if k in allp.index]].reset_index()
     if legs.empty:
-        st.info("Add legs above to see the combined probability.", icon=":material/playlist_add:")
+        st.info("Tap Add on the selections above. Your legs and their combined chance appear here.",
+                icon=":material/playlist_add:")
         return
+    if len(legs) > 1:
+        st.button("Remove all", key="acc_clear", icon=":material/delete_sweep:", on_click=slip.clear)
     try:
         c = A.combine(legs, _grid)
     except ValueError as exc:
@@ -194,28 +239,35 @@ def build() -> None:
             st.metric("Combined bookmaker price", "-", border=True,
                       help=f"Only {c['priced_legs']} of {c['legs']} legs have a price in the data.")
     named = N.rows(legs)
-    st.dataframe(pd.DataFrame({
-        "Kick-off (Ghana)": legs["t"].map(kickoff_gh),
-        "Sport": legs["sport"], "Competition": named["competition"], "Match": named["match"],
-        "Selection": named["market"], "Probability": legs["prob"], "Price": legs["price"],
-        "Beats market price": [("yes" if A.beats(b) else "no") if s == "NBA" else "-"
-                               for s, b in zip(legs["sport"], legs.get("beats_market", [None] * len(legs)))]})
-        .loc[legs["t"].sort_values(kind="stable").index],
-        hide_index=True, width="stretch", column_config={
-            "Probability": st.column_config.NumberColumn(format="percent"),
-            "Price": st.column_config.NumberColumn(format="%.2f")})
+    with st.expander("As a table", icon=":material/table_rows:"):
+        st.dataframe(pd.DataFrame({
+            "Kick-off (Ghana)": legs["t"].map(kickoff_gh),
+            "Sport": legs["sport"], "Competition": named["competition"], "Match": named["match"],
+            "Selection": named["market"], "Probability": legs["prob"], "Price": legs["price"],
+            "Beats market price": [("yes" if A.beats(b) else "no") if s == "NBA" else "-"
+                                   for s, b in zip(legs["sport"], legs.get("beats_market", [None] * len(legs)))]})
+            .loc[legs["t"].sort_values(kind="stable").index],
+            hide_index=True, width="stretch", column_config={
+                "Probability": st.column_config.NumberColumn(format="percent"),
+                "Price": st.column_config.NumberColumn(format="%.2f")})
     if c["linked"]:
         st.caption("**Legs from the same match:** " + "; ".join(
             f"{N.row(g)['match']} ({g['legs']} legs) {g['linked']:.0%} together, against {g['independent']:.0%} if "
             "they were unrelated" for g in c["linked"]) + ". The score model's link between legs is recorded in the "
             "research log.")
-    quality_panel(legs, c)
-    h = A.history_check(_goals(), c["legs"], since=(datetime.now(UTC) - timedelta(days=120)).date())
-    if h:
-        st.caption(f"**History check:** over the last 120 days, a {c['legs']}-leg accumulator of each day's strongest "
-                   f"soccer goals picks won **{h['wins']} of {h['days']} days ({h['win_rate']:.0%})**, against "
-                   f"{h['avg_estimate']:.0%} estimated. Each leg's small optimism compounds as legs are added, so treat "
-                   f"the combined probability above as an upper bound.")
+    checks = st.container()
+
+    def slow() -> None:
+        with checks:
+            quality_panel(legs, c)
+            h = None
+            if (legs["sport"] == "Soccer").any():        # it is about football goals picks only
+                h = A.history_check(_goals(), c["legs"], since=(datetime.now(UTC) - timedelta(days=120)).date())
+            if h:
+                st.caption(f"**History check:** over the last 120 days, a {c['legs']}-leg accumulator of each day's "
+                           f"strongest soccer goals picks won **{h['wins']} of {h['days']} days ({h['win_rate']:.0%})**, "
+                           f"against {h['avg_estimate']:.0%} estimated. Each leg's small optimism compounds as legs are "
+                           "added, so treat the combined probability above as an upper bound.")
 
     with st.container(horizontal=True, vertical_alignment="bottom"):
         name = st.text_input("Name (optional)", key="acc_name", placeholder=f"{c['legs']}-leg accumulator",
@@ -232,9 +284,11 @@ def build() -> None:
                            icon=":material/check_circle:")
     if not A.can_save():
         st.caption("Saving is off: add the write token secret to the app to turn it on.")
+    slip.link(slip.SPORTYBET, "Put these legs on SportyBet (My Slips)", ":material/receipt:")
     st.caption("Bookmakers build their margin into every leg, so long accumulators are rarely good value even when "
                "each leg is likely. Combined prices use the prices saved in the data; a real bookmaker's price can "
                "differ.")
+    return slow
 
 
 def quality_panel(legs: pd.DataFrame, c: dict) -> None:
@@ -270,7 +324,7 @@ def quality_panel(legs: pd.DataFrame, c: dict) -> None:
                 st.caption(f"Record-adjusted combined chance: **{rp:.1%}** ({used} of {len(legs)} legs adjusted to "
                            "how often similar legs won before). Legs multiplied as if unrelated.")
         st.caption("Checks are advice only: they don't block saving and never change a saved accumulator. "
-                   "Probabilities come from each sport's own model and record; NBA and football are never mixed.")
+                   "Probabilities come from each sport's own model and record; sports are never mixed.")
 
 
 def saved() -> None:
@@ -391,8 +445,10 @@ def record() -> None:
 
 
 with tab_build:
-    build()
+    finish = build()
 with tab_saved:
     saved()
 with tab_record:
     record()
+if finish:
+    finish()

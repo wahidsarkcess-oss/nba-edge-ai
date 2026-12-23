@@ -9,7 +9,9 @@ Pool of legs (upcoming only):
 * NBA, NFL, NHL and college basketball - the model's pick with the price saved at prediction (~24-36 h ahead).
   NBA chances are adjusted for the model's live record (``ml.live_calibration``), and each NBA leg says whether
   its price beats the market's fair price under the moneyline rule (``markets.moneyline_rule``); without that the
-  NBA pick is a lean, not a value bet.
+  NBA pick is a lean, not a value bet;
+* college basketball Over/Under - the pick of ``leagues.playable``, which SportyBet keeps open when it locks the winner.
+  No price is stored for these lines.
 
 Legs from different matches are treated as independent: combined probability = product of the legs' probabilities;
 combined price = product of the legs' prices when every leg has one. Full-time football legs from the same match are
@@ -20,6 +22,8 @@ leg, so a long one is rarely good value even when each leg is likely.
 
 from __future__ import annotations
 
+import os
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -31,11 +35,34 @@ from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES
 
+_edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 ET = ZoneInfo("America/New_York")   # the day of the track record
 GH = ZoneInfo("Africa/Accra")       # the times shown: SportyBet Ghana's clock
 COLS = ["key", "match_key", "sport", "competition", "match", "t", "market", "side", "prob", "price", "source"]
 # NBA legs also carry these (other legs get NaN / False): the price check of the moneyline rule
 NBA_EXTRA = ["value", "beats_market"]
+# the side of an Over/Under on points holds its line, "over141.5": a saved leg is graded at the line it was saved with
+_POINTS = re.compile(r"(over|under)(\d+(?:\.\d+)?)")
+
+
+def points_line(side) -> tuple[str, float] | None:
+    """("over", 141.5) for the side of an Over/Under on points; None for any other side."""
+    m = _POINTS.fullmatch(side) if isinstance(side, str) else None
+    return (m[1], float(m[2])) if m else None
+
+
+# what a leg is about, in the order of the Builder's quick filter (other sports follow under their own name)
+COLLEGE_POINTS = "College Over/Under"
+KINDS = (COLLEGE_POINTS, "Football goals", "Football results", "NBA", "College winners", "NFL", "NHL")
+
+
+def kind(sport, side) -> str:
+    """The quick filter's group of a leg, from its sport and its ``side`` code."""
+    if sport == "Soccer":
+        return "Football results" if side in ("home", "draw", "away", "dc1x", "dc12", "dcx2") else "Football goals"
+    if sport == LEAGUES["ncaab"]["short"]:
+        return COLLEGE_POINTS if points_line(side) else "College winners"
+    return str(sport)
 
 
 def _saved_goals(db_path) -> dict:
@@ -82,12 +109,18 @@ def _soccer_goals(now, end, db_path) -> pd.DataFrame:
 
 
 def _league_picks(now, end, db_path) -> pd.DataFrame:
+    from nba_edge.leagues import playable
     p = read_sql("SELECT * FROM league_predictions ORDER BY prediction_id", path=db_path)
     if p.empty:
         return pd.DataFrame(columns=COLS)
     p = p.drop_duplicates(["league", "game_id"], keep="last")
     p["t"] = pd.to_datetime(p["tipoff_utc"], utc=True, errors="coerce")
     p = p[(p["t"] > now) & (p["t"] <= end) & p["settled_at"].isna()]
+    points = {}
+    for league in playable.LEAGUES:
+        q = playable.add(p[p["league"] == league], db_path)
+        points |= {(league, g): (play, prob) for g, play, prob in zip(q["game_id"], q["play"], q["play_prob"])
+                   if isinstance(play, str)}
     rows = []
     for r in p.to_dict(orient="records"):
         cfg = LEAGUES.get(r["league"], {})
@@ -108,9 +141,14 @@ def _league_picks(now, end, db_path) -> pd.DataFrame:
                              "market": label, "side": k, "prob": prob, "price": price})
         else:   # two-way leagues: the model's pick
             home = ph >= 0.5
-            rows.append({**base, "key": f"{base['match_key']}:pick", "sport": cfg.get("short", r["league"]),
-                         "match": f"{a} @ {h}", "market": f"{h if home else a} to win", "side": "home" if home else "away",
-                         "prob": ph if home else 1 - ph, "price": r.get("ml_home") if home else r.get("ml_away")})
+            base |= {"sport": cfg.get("short", r["league"]), "match": f"{a} @ {h}"}
+            rows.append({**base, "key": f"{base['match_key']}:pick", "market": f"{h if home else a} to win",
+                         "side": "home" if home else "away", "prob": ph if home else 1 - ph,
+                         "price": r.get("ml_home") if home else r.get("ml_away")})
+            if (r["league"], r["game_id"]) in points:
+                play, prob = points[r["league"], r["game_id"]]             # "Over 141.5"
+                rows.append({**base, "key": f"{base['match_key']}:points", "market": f"{play} points",
+                             "side": play.lower().replace(" ", ""), "prob": prob, "price": np.nan})
     return pd.DataFrame(rows, columns=COLS)
 
 
@@ -390,6 +428,9 @@ def _leg_status(leg: dict, games: dict, ht: dict, nba: dict) -> str:
     side = leg["side"]
     if side in ("home", "away") and not LEAGUES.get(league, {}).get("three_way"):
         return "won" if (hs > as_) == (side == "home") else "lost"
+    if points := points_line(side):                 # every point counts, overtime included, as on SportyBet
+        direction, line = points
+        return "void" if hs + as_ == line else "won" if (hs + as_ > line) == (direction == "over") else "lost"
     results = {"home": hs > as_, "draw": hs == as_, "away": as_ > hs}
     if side == "h1o05":
         h = ht.get((league, game_id))

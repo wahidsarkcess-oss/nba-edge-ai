@@ -312,23 +312,31 @@ def test_which_selections_are_probably_locked(db_path):
     _put(db_path, "away", p=.1, price=(20., 1.02))
     _put(db_path, "nfl", league="nfl", price=NONE)
     pool = A.pool(2, NOW, db_path)
-    shut = pool.assign(shut=playable.shut(pool, db_path)).set_index("match_key")["shut"].to_dict()
-    assert shut == {"ncaab:none": True, "ncaab:short": True, "ncaab:real": False, "ncaab:moved": True, "ncaab:gone": False,
-                    "ncaab:away": True, "nfl:nfl": False}
+    shut = pool.assign(shut=playable.shut(pool, db_path)).set_index("key")["shut"].to_dict()
+    winners = {k.removesuffix(":pick"): v for k, v in shut.items() if k.endswith(":pick")}
+    assert winners == {"ncaab:none": True, "ncaab:short": True, "ncaab:real": False, "ncaab:moved": True,
+                       "ncaab:gone": False, "ncaab:away": True, "nfl:nfl": False}
+    assert sorted(set(shut) - {f"{k}:pick" for k in winners}) == [f"ncaab:{g}:points" for g in (
+        "away", "gone", "moved", "none", "real", "short")] and not any(v for k, v in shut.items() if "points" in k)
     pd.testing.assert_frame_equal(A.pool(2, NOW, db_path), pool)                          # the pool itself is unchanged
 
 
 def test_homes_summary_leaves_locked_winners_out(db_path):
     noon = datetime(2026, 12, 23, 0, 5, tzinfo=UTC)
-    _put(db_path, "none", price=NONE, p=.99)
-    left_out = "Left out: 1 college basketball winner(s) that SportyBet probably locks (no price, or one under 1.05)."
+    _put(db_path, "none", price=NONE, p=.99, line=None)
+    left_out = "Left out: {} college basketball winner(s) that SportyBet probably locks (no price, or one under 1.05)."
     a = knowledge.briefing(db_path=db_path, now=noon, include_slips=False)
-    assert a.lines[0].endswith("no other selections kick off.") and a.lines[1].startswith(left_out)
+    assert a.lines[0].endswith("no other selections kick off.") and a.lines[1].startswith(left_out.format(1))
+    _put(db_path, "lined", "Yale Bulldogs", "Troy Trojans", price=NONE, p=.99)               # its Over/Under stays
+    a = knowledge.briefing(db_path=db_path, now=noon, include_slips=False)
+    assert a.lines[0].endswith("1 selections from 1 matches (1 NCAAB). Strongest, one per match:")
+    assert a.lines[1] == "  Yale Bulldogs vs Troy Trojans - Over 141.5 points: 66.2%"
+    assert a.lines[2].startswith(left_out.format(2)) and "the Accumulator Builder have an Over/Under pick" in a.lines[2]
     _put(db_path, "real", "Memphis Tigers", "Rice Owls", price=(1.25, 4.), p=.8)
     a = knowledge.briefing(db_path=db_path, now=noon, include_slips=False)
     text = "\n".join(a.lines)
-    assert "Memphis Tigers to win: 80.0%, price 1.25" in text and AUBURN not in text and left_out in text
-    assert a.table["Match"].tolist() == ["Memphis Tigers vs Rice Owls"]
+    assert "Memphis Tigers to win: 80.0%, price 1.25" in text and AUBURN not in text and left_out.format(2) in text
+    assert a.table["Match"].tolist() == ["Memphis Tigers vs Rice Owls", "Yale Bulldogs vs Troy Trojans"]
 
 
 def test_a_day_without_locked_winners_says_nothing_about_them(db_path):
@@ -340,8 +348,10 @@ def test_the_builder_marks_them_and_still_takes_them(db):
     stored = _stored(db)
     at = _open("accumulator", acc_legs=["ncaab:locked:pick"])
     mark = " · SportyBet probably locks this winner"
-    rows = [m.value for m in at.markdown if " to win (" in m.value]
-    assert [mark in r for r in rows if "Auburn" in r or "Memphis" in r] == [True, False]
+    rows = [m.value for m in at.markdown if 'class="edge-leg"' in m.value]
+    # the open winner first, the locked ones after it, and the picked leg under "Your legs"
+    assert [("Memphis" in r, "Auburn" in r, mark in r) for r in rows] == [
+        (True, False, False), (False, True, True), (False, False, True), (False, True, True)]
     options = at.multiselect(key="acc_legs")
     assert options.value == ["ncaab:locked:pick"] and any("Auburn" in o and mark in o for o in options.options)
     assert _stored(db) == stored

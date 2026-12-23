@@ -18,7 +18,8 @@ past results don't guarantee future ones.
   warning, not adjusted.
 * **Calibration is per sport and market**: NBA legs are judged only by NBA results, NHL by NHL, college basketball
   by college basketball, football goals legs by the goals screener's football results for that market, football
-  1X2 and double chance by the football model's results. Nothing is borrowed across sports.
+  1X2 and double chance by the football model's results. Nothing is borrowed across sports. College basketball
+  Over/Unders (legs since December 23 2026) are judged by their own past picks, not by the winners' record.
 * **Track record tab** (read-only): saved accumulators (legs, leg accuracy, combined chance against results, EV,
   hypothetical return on 1 unit, maximum drawdown), a replay of the builder's defaults on past days, and each
   market's own record (`nba_edge/acc_eval.py`, `nba_edge/market_eval.py`, `scripts/accumulator_evaluation.py`).

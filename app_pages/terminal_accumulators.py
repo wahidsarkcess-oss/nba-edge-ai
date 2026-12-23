@@ -4,8 +4,6 @@ the combined chance with linked-leg (correlation) warnings and the saved accumul
 The existing Accumulator Lab keeps every feature it had. This page only reads; saving stays a manual step in the
 builder, which the button below opens with the chosen legs already added."""
 
-import importlib
-
 import pandas as pd
 import streamlit as st
 
@@ -14,8 +12,6 @@ from nba_edge import sportybet_names as N
 from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import terminal_view as V
 
-if not hasattr(A, "GH"):   # Streamlit Cloud kept the module from before an update: load the new file once
-    A = importlib.reload(A)
 db = V.key()
 MAX_LEGS = 20
 SPORTS = {"NBA": ["NBA"], "Football": ["Soccer"], "NBA and Football": ["NBA", "Soccer"]}
