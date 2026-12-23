@@ -173,7 +173,14 @@ def goals(db: str) -> pd.DataFrame:
     return screen()
 
 
-POOL_DAYS = 5
+DAYS = (1, 2, 3, 4, 5, 7, 14, 30)     # how far ahead the accumulator pages can look
+POOL_DAYS = DAYS[-1]
+
+
+def days_label(days: int) -> str:
+    """"5 days", "1 week", "2 weeks", "1 month"."""
+    n, unit = (1, "month") if days == 30 else (days // 7, "week") if days % 7 == 0 else (days, "day")
+    return f"{n} {unit}{'s' if n > 1 else ''}"
 
 
 @st.cache_data(ttl=600, show_spinner="Collecting selections...")
@@ -184,8 +191,8 @@ def _acc_pool(db: str) -> tuple[datetime, pd.DataFrame]:
 
 
 def acc_pool(db: str, days: int) -> pd.DataFrame:
-    """The shared pool of selections (``accumulator.pool``) for the next ``days`` days, at most five. It is collected
-    once for the longest window; a shorter one is a part of it."""
+    """The shared pool of selections (``accumulator.pool``) for the next ``days`` days, at most ``POOL_DAYS``. It is
+    collected once for the longest window; a shorter one is a part of it."""
     now, p = _acc_pool(db)
     return p if days >= POOL_DAYS else p[p["t"] <= now + timedelta(days=days)].reset_index(drop=True)
 

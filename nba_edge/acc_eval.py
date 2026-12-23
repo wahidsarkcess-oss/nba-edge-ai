@@ -10,9 +10,10 @@ expected value (combined probability x combined odds - 1), the correlation adjus
 the plain product of the legs), the settled result, return on the hypothetical stake and the maximum drawdown of the
 running profit.
 
-The replay (``replay``) rebuilds, for each past day, the accumulator the Accumulator Builder's defaults would have
-offered: legs kicking off that day (the 1-day window), each at or above the minimum leg probability, one leg per
-match (the most likely), mixing NBA and football, the strongest first. Leg probabilities are the ones the pool would
+The replay (``replay``) rebuilds, for each past day, the accumulator of the most likely legs, whatever they pay: legs
+kicking off that day (the 1-day window), each at or above the minimum leg probability, one leg per match (the most
+likely), mixing NBA and football, the strongest first. The Accumulator Builder starts with picks worth 1.25 or more
+since December 2026 (docs/audit/10_MONTH_AHEAD.md has their replay). Leg probabilities are the ones the pool would
 have shown before kick-off: NBA chances live-adjusted with only games settled earlier (as part 4 did), soccer
 model chances as saved, goals-market estimates from the screener's pre-kick-off statistics.
 """
@@ -318,7 +319,7 @@ def _goals_history(db_path, since, until, goals_df) -> pd.DataFrame | None:
 
 def build_day(day_legs: pd.DataFrame, n_legs: int, min_prob: float, mixed: bool = False,
               priced_only: bool = False) -> pd.DataFrame | None:
-    """The accumulator the builder's defaults would offer for one day: legs at or above ``min_prob``, one leg per
+    """The accumulator of the most likely legs for one day: legs at or above ``min_prob``, one leg per
     match (the most likely), the ``n_legs`` most likely. ``mixed``: at least one NBA and one football leg (the
     strongest of each first). ``priced_only``: only legs with a recorded price, so a return can be worked out.
     None when the day has too few legs."""

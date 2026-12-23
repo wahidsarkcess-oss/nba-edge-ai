@@ -66,8 +66,8 @@ class Window:
 
 def window(c: C.Constraints, now=None, tz: str | None = None) -> Window:
     """The kick-off window for the request. "today" / "tomorrow" are calendar days in ``tz`` (Africa/Accra): from
-    local midnight to the next local midnight, whatever the 5-day default. Otherwise now -> now + days, exactly the
-    Accumulator Builder's window."""
+    local midnight to the next local midnight, whatever the 5-day default. Otherwise now -> now + days, as in the
+    Accumulator Builder."""
     tz = tz or c.timezone
     z = ZoneInfo(tz)
     now = _utc(now)

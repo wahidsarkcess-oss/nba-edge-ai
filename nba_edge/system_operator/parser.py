@@ -1,9 +1,9 @@
 """Rules-based request parser: plain words -> ``Constraints``. No LLM, no network, no secrets.
 
 Each recognised phrase is consumed as it is read. Anything left that still holds a number is something the parser
-could not place, and the request goes back as a short clarification instead of being guessed. A missing value that
-the Accumulator Lab has a default for (window, minimum probability) uses that default and says so; a missing value
-without one (how many selections an accumulator should have) is asked for.
+could not place, and the request goes back as a short clarification instead of being guessed. A missing value with a
+default (window, minimum probability) uses that default and says so; a missing value without one (how many selections
+an accumulator should have) is asked for.
 """
 
 from __future__ import annotations
@@ -782,7 +782,7 @@ def parse(text: str | None) -> ParseResult:
     for m in t.take(r"\b(?:next|coming|over the next|within)\s+(\d+)\s+days?\b|\b(\d+)\s*-?\s*days?\b"):
         d = int(m.group(1) or m.group(2))
         if not 1 <= d <= C.MAX_DAYS:
-            asks.append(f"The window can be 1 to {C.MAX_DAYS} days (the Accumulator Lab's range).")
+            asks.append(f"The window can be 1 to {C.MAX_DAYS} days: {C.WHY_DAYS}.")
         else:
             v["days"] = d
             if v.get("scope") in ("today", "tomorrow"):

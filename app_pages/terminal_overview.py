@@ -8,6 +8,7 @@ import re
 import pandas as pd
 import streamlit as st
 
+from nba_edge import accumulator as A
 from nba_edge import sportybet_names as N
 from nba_edge import terminal as T
 from nba_edge.active_models import short_version
@@ -62,9 +63,14 @@ def _strongest(keys: list[str]) -> None:
                 st.markdown(cards.leg_row(r), unsafe_allow_html=True, width="stretch")
                 slip.button(r, key=f"home_add_{r['key']}", blocked=blocked(r))
     guessed = pool.loc[keys, "source"] == "goals screener"
+    said = ""
     if guessed.any():
-        st.caption(f"{'These' if guessed.all() else 'The football ones of these'} are goals-screener estimates, not "
-                   "saved predictions.")
+        said = (f"{'These' if guessed.all() else 'The football ones of these'} are goals-screener estimates, not saved "
+                "predictions. ")
+    if (A.worth(pool.loc[keys]) >= A.MIN_ODDS).all():          # not on a day that has no others
+        said += f"Picks worth less than {A.MIN_ODDS:.2f}, such as Under 5.5 goals, are only in the Builder."
+    if said:
+        st.caption(said)
     n = len(slip.waiting())
     slip.link(slip.BUILDER, f"Your {n} picked leg{'s' if n > 1 else ''} in the Accumulator Builder" if n else
               "More selections in the Accumulator Builder", ":material/playlist_add_check:")
@@ -76,7 +82,7 @@ def _glance_card() -> None:
         keys = list(getattr(g, "keys", ()))     # a summary kept from before an update has none
         rest = g.lines[1 + len(keys):]
         long = [x for x in rest if x.startswith(("Left out:", "Yesterday", "Data:"))]
-        first = re.sub(r"^Today \([^)]*\): ", "", g.lines[0]).removesuffix(" Strongest, one per match:")
+        first = re.sub(r"^Today \([^)]*\): ", "", g.lines[0]).split(" Strongest")[0]
         short = [first[:1].upper() + first[1:], *(x for x in rest if x not in long),
                  *(x.split(". ")[0].rstrip(".") + "." for x in long if x.startswith("Data:"))]
         with st.container(border=True, key="term_ov_glance"):

@@ -338,7 +338,7 @@ def test_homes_summary_leaves_locked_winners_out(db_path):
     assert a.lines[0].endswith("no other selections kick off.") and a.lines[1].startswith(left_out.format(1))
     _put(db_path, "lined", "Yale Bulldogs", "Troy Trojans", price=NONE, p=.99)               # its Over/Under stays
     a = knowledge.briefing(db_path=db_path, now=noon, include_slips=False)
-    assert a.lines[0].endswith("1 selections from 1 matches (1 NCAAB). Strongest, one per match:")
+    assert a.lines[0].endswith("1 selections from 1 matches (1 NCAAB). Strongest at odds of 1.25 or more, one per match:")
     assert a.lines[1] == "  Yale Bulldogs vs Troy Trojans - Over 141.5 points: 66.2%"
     assert a.lines[2].startswith(left_out.format(2)) and "the Accumulator Builder have an Over/Under pick" in a.lines[2]
     _put(db_path, "real", "Memphis Tigers", "Rice Owls", price=(1.25, 4.), p=.8)
@@ -355,7 +355,7 @@ def test_a_day_without_locked_winners_says_nothing_about_them(db_path):
 
 def test_the_builder_marks_them_and_still_takes_them(db):
     stored = _stored(db)
-    at = _open("accumulator", acc_legs=["ncaab:locked:pick"])
+    at = _open("accumulator", acc_legs=["ncaab:locked:pick"], acc_odds=0, acc_by_name=True)
     mark = " · SportyBet probably locks this winner"
     rows = [m.value for m in at.markdown if 'class="edge-leg"' in m.value]
     # the open winner first, the locked ones after it, and the picked leg under "Your legs"

@@ -263,17 +263,33 @@ When the Builder has another side or a lower chance, a line under the card says 
 Builder the model's own, and the two can pick different teams. Risky Picks has no buttons, because most of its picks are under
 50%.
 
-The legs stay from page to page, whichever days the Builder's list shows. They also stay on the device for two days, in one
-cookie (`edge_legs`) that holds only their keys and kick-off times and drops a leg once its game has started. A phone and a
-computer each have their own. Nothing is stored in the data store before "Save accumulator" is tapped.
+The legs stay from page to page, whichever days the Builder's list shows. They also stay on the device for a month after the
+last visit (Safari on an iPhone cuts such cookies to seven days), in one cookie (`edge_legs`) that holds only their keys and
+kick-off times and drops a leg once its game has started. A phone and a computer each have their own. Nothing is stored in
+the data store before "Save accumulator" is tapped.
 
-**Fill my slip** (3, 5 or 10 legs) takes the most likely selections of the Builder's list, one per match. It leaves out the
-college winners that SportyBet probably locks, never removes a picked leg, and says so when the list has fewer. The percentage
-on each button multiplies the stated chances. On past days such slips won less often: three legs 79% instead of 89%, five legs
-59% instead of 83% (November 15 to December 16, `docs/audit/09_ACCUMULATOR_QUALITY.md`); the Builder says so beside the buttons.
+**A month of football.** The Builder looks up to 30 days ahead. About once a day the data run stores the football fixtures
+of the next month (`refresh_month` in `nba_edge/leagues/daily.py`, one or two ESPN requests per competition), without those
+that have no fixed kick-off time yet. A fixture that ESPN has not listed for two days was moved or taken out; it is removed
+and comes back with its new date. Only the goals markets reach that far. Match results, the other sports and every saved
+prediction still start about 36 hours before kick-off. On past matches the goals estimates were as good three to four weeks
+ahead as on the day before (`docs/audit/10_MONTH_AHEAD.md`).
 
-**Speed.** The pages share one football table and one pool of the next five days (`goals` and `acc_pool` in
-`nba_edge/ui/terminal_view.py`), each worked out at most once in ten minutes.
+**Smallest odds per pick.** The Builder starts at 1.25: Under 5.5 and Over 0.5 goals top almost every match, but pay about
+1.03. A pick counts with the stored bookmaker price, or with its fair odds (1 divided by its chance) where there is none; for
+football goals the lower of the two counts. "Any" shows everything as before. Mixed Accumulators has a switch for it, and Home
+and the daily briefing list the strongest picks worth 1.25 or more. The number and the rule are `MIN_ODDS` and `worth` in
+`nba_edge/accumulator.py`. The app has no SportyBet odds. The proposals of the AI System Operator are unchanged: it takes the
+strongest saved predictions, whatever they pay.
+
+**Fill my slip** (3, 5 or 10 legs) takes the most likely selections of the Builder's list, one per match and from different
+leagues: the best of each league, then each league's second best. It leaves out the college winners that SportyBet probably
+locks, never removes a picked leg, and says so when the list has fewer. The percentage on each button multiplies the stated
+chances. Beside them the Builder says how often such football picks won on past matches.
+
+**Speed.** The pages share one football table and one pool of the next month (`goals` and `acc_pool` in
+`nba_edge/ui/terminal_view.py`), each worked out at most once in ten minutes. The long list of names in the Builder's "Find a
+leg by name" is only sent when it is opened: a tap on a phone sends less than before, also with a month of matches.
 
 ## Names as on SportyBet
 

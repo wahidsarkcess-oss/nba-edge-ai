@@ -201,7 +201,7 @@ def test_the_app_replaces_a_module_from_before_the_update(db, late, page, monkey
     """Streamlit Cloud reads the pages anew after an update, but keeps the modules it has already loaded."""
     monkeypatch.delattr(A, "_edge_source_mtime")
     monkeypatch.setattr(A, "label", lambda r: "the old label")
-    at = _open("terminal_overview").switch_page(f"app_pages/{page}.py").run()                # through streamlit_app.py
+    at = _open("terminal_overview", acc_by_name=True).switch_page(f"app_pages/{page}.py").run()    # through streamlit_app.py
     assert not at.exception, at.exception
     shown = _all(at)
     assert f"{kickoff_gh(late)} · {SPORTY} vs Barcelona · " in shown and "the old label" not in shown

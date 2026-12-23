@@ -1,7 +1,7 @@
 """The operator's structured request: a strict schema, validated before anything is retrieved.
 
-Every value is either typed by the user or a documented default from the existing Accumulator Lab (5-day window,
-0.70 minimum leg probability, at most 20 legs). Defaults that were used are listed in ``defaults_used`` so the
+Every value is either typed by the user or a documented default (a 5-day window; from the existing Accumulator Lab, 0.70
+minimum leg probability and at most 20 legs). Defaults that were used are listed in ``defaults_used`` so the
 interpretation shown to the user never hides one. ``from_dict`` is the only way structured input from anywhere other
 than ``parser`` (for example a future AI provider) may enter: unknown fields and wrong types are refused, never
 guessed.
@@ -18,10 +18,13 @@ from pathlib import Path
 API = 5   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
-# the Accumulator Lab's settings (app_pages/accumulator.py): days slider 1-5 (default 5), minimum leg probability
-# slider 0.50-0.99 (default 0.70), at most 20 legs
+# the window is the operator's own: it only offers saved predictions, which are made about 36 hours before kick-off, so the
+# Accumulator Builder's month would bring it nothing more. The Accumulator Lab's settings (app_pages/accumulator.py):
+# minimum leg probability slider 0.50-0.99 (default 0.70), at most 20 legs
 DEFAULT_DAYS = 5
 MAX_DAYS = 5
+WHY_DAYS = ("only saved predictions are offered here, and those are made about 36 hours before kick-off; the Accumulator "
+            "Builder shows football goals up to a month ahead")
 DEFAULT_MIN_PROB = 0.70
 MIN_PROB_RANGE = (0.50, 0.99)
 MAX_LEGS = 20
@@ -248,7 +251,7 @@ def validate(c: Constraints) -> Constraints:
     if c.scope not in SCOPES:
         p.append(f"unknown date scope {c.scope!r}")
     if not isinstance(c.days, int) or isinstance(c.days, bool) or not 1 <= c.days <= MAX_DAYS:
-        p.append(f"the window must be 1 to {MAX_DAYS} days (the Accumulator Lab's range)")
+        p.append(f"the window must be 1 to {MAX_DAYS} days ({WHY_DAYS})")
     if c.count is not None and (not isinstance(c.count, int) or isinstance(c.count, bool)
                                 or not 1 <= c.count <= MAX_LEGS):
         p.append(f"the number of selections must be 1 to {MAX_LEGS} (the Accumulator Lab's limit)")
@@ -363,7 +366,8 @@ def describe(c: Constraints) -> list[str]:
     elif c.scope == "tomorrow":
         lines.append(f"Dates: tomorrow in {c.timezone} time only")
     else:
-        lines.append(f"Dates: the next {c.days} day{'s' if c.days != 1 else ''} from now{tag('days')}")
+        lines.append(f"Dates: the next {c.days} day{'s' if c.days != 1 else ''} from now"
+                     f"{' (default)' if 'days' in d else ''}")
     if c.count is not None:
         lines.append(f"Selections: the first {c.count} that qualify, in the system's own order")
     lines.append(f"Minimum system probability per selection: {c.min_prob:.0%}{tag('min_prob')}")

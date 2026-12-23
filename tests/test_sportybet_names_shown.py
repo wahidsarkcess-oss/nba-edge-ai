@@ -75,10 +75,11 @@ def _fill(db_path, t, created=None):
 
 @pytest.fixture
 def db(db_path):
-    """The match still to come is today (a New York day, as the pages count)."""
-    et = datetime.now(ZoneInfo("America/New_York"))
-    left = datetime.combine(et.date() + timedelta(days=1), time(0), et.tzinfo) - et
-    return _fill(db_path, (et + left / 2).astimezone(UTC))
+    """The match still to come is today, both in New York (as most pages count) and in Ghana (as Home counts)."""
+    now = datetime.now(UTC)
+    midnight = min(datetime.combine(now.astimezone(z).date() + timedelta(days=1), time(0), z).astimezone(UTC)
+                   for z in (ZoneInfo("America/New_York"), UTC))
+    return _fill(db_path, now + (midnight - now) / 2)
 
 
 def _open(page, **session) -> AppTest:

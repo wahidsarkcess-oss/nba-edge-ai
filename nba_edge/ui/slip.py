@@ -3,8 +3,8 @@
 They are the keys of the shared pool (``accumulator.pool``) in ``st.session_state["acc_legs"]``, which is also the key of
 the Accumulator Builder's own list. ``keep()``, called once per run by ``streamlit_app.py``, carries them from page to page
 (Streamlit forgets a widget's value on a page that does not draw the widget) and leaves them on this device in one small
-cookie, so closing the app does not lose them: only their keys and kick-off times, for two days at most, and no leg whose
-game has started. Nothing here predicts, saves an accumulator or bets.
+cookie, so closing the app does not lose them: only their keys and kick-off times, for a month at most (as far ahead as
+the Builder looks), and no leg whose game has started. Nothing here predicts, saves an accumulator or bets.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ MAX_LEGS = 20
 LOWEST = 0.50                         # no leg below this chance is offered anywhere: the lowest the Builder can be set to
 BUILDER, SPORTYBET = "app_pages/accumulator.py", "app_pages/mixed_slip.py"
 STARTS = "edge_leg_starts"            # {key: kick-off, in minutes since 1970} of the legs picked on this visit
-COOKIE, COOKIE_DAYS = "edge_legs", 2
+COOKIE, COOKIE_DAYS = "edge_legs", 31
 _READ = "edge_legs_read"              # this visit has already read the cookie
 _LEG = re.compile(r"([A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)+)@(\d{1,9})")      # one leg in the cookie, and nothing else
 
@@ -126,8 +126,8 @@ def add_buttons(room: list, get_pool: Callable[[], pd.DataFrame]) -> None:
     except Exception as exc:  # noqa: BLE001 - the cards themselves are already there
         st.caption(f"The Add buttons could not be shown ({type(exc).__name__}: {exc}).")
         return
-    blocked = blocker(pool)
-    rows = {r["key"]: r for r in pool.to_dict("records")}
+    blocked, asked = blocker(pool), {key for picks, *_ in room for key, _ in picks}
+    rows = {r["key"]: r for r in pool[pool.index.isin(asked)].to_dict("records")}
     for picks, name, place in room:
         for i, (key, side) in enumerate(picks):
             if (r := rows.get(key)) is None:

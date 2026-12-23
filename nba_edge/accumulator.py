@@ -2,8 +2,8 @@
 
 Pool of legs (upcoming only):
 * soccer goals markets - every Goals Screener market for fixtures in the window. A market whose estimate was saved
-  (``goals_predictions``, ~36 h ahead) shows the saved estimate and price; later fixtures show the screener's current
-  estimate. Over 2.5 / Under 3.5 carry the bookmaker price when that is the posted total line;
+  (``goals_predictions``, ~36 h ahead) shows the saved estimate and price; later fixtures, up to a month ahead, show the
+  screener's current estimate. Over 2.5 / Under 3.5 carry the bookmaker price when that is the posted total line;
 * soccer match result - home / draw / away and double chance from the soccer model (predicted ~36 h ahead), with
   DraftKings prices for home / draw / away;
 * NBA, NFL, NHL and college basketball - the model's pick with the price saved at prediction (~24-36 h ahead).
@@ -276,6 +276,27 @@ def pool(days: int = 5, now: datetime | None = None, db_path: Path | None = None
     for c in ("beats_market", "neutral"):
         out[c] = out[c].eq(True)
     return out.sort_values(["prob", "t"], ascending=[False, True]).reset_index(drop=True)
+
+
+MIN_ODDS = 1.25      # what the pages offer first: a pick that pays less, such as Under 5.5 goals at 1.03, adds little
+
+
+def worth(p: pd.DataFrame) -> pd.Series:
+    """The decimal odds each selection counts with: the stored bookmaker price, or 1 / its chance where there is none. For
+    football goals the lower of the two: their chance is mostly the league's average, and a bookmaker that pays much more
+    than it is worth is usually right (``leagues.goals.MODEL_WEIGHT_DEFAULT``)."""
+    fair, price = 1 / p["prob"].astype(float), pd.to_numeric(p["price"], errors="coerce")
+    sides = p["side"] if "side" in p else [None] * len(p)
+    goals = np.array([kind(*x) == "Football goals" for x in zip(p["sport"], sides)], dtype=bool)
+    return price.where(price.notna() & ~(goals & (price > fair)), fair).round(2)
+
+
+def spread(p: pd.DataFrame, picked: pd.DataFrame | None = None) -> pd.DataFrame:
+    """The same selections in another order: the first one of every league, then every league's second, and so on, so
+    that the legs of a slip do not all hang on one league. ``picked``: legs that are taken already count for theirs."""
+    taken = {} if picked is None else picked["competition"].value_counts().to_dict()
+    turn = p.groupby("competition").cumcount() + [taken.get(c, 0) for c in p["competition"]]
+    return p.loc[turn.sort_values(kind="stable").index]
 
 
 def beats(x) -> bool:

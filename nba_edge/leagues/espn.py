@@ -66,6 +66,7 @@ def parse_event(league: str, ev: dict) -> dict | None:
         "away_score": _float(a.get("score")) if final else None,
         "spread_home": None, "total_line": None, "ml_home": None, "ml_away": None, "ml_draw": None,
         "odds_provider": None, "total_over": None, "total_under": None,
+        "time_tbd": comp.get("timeValid") is False,   # the day is known, the time is ESPN's stand-in (not stored)
     }
     odds = (comp.get("odds") or [None])[0]
     if odds:
@@ -146,8 +147,8 @@ def fetch_day(league: str, d: date, session: requests.Session | None = None, tim
 
 def fetch_range(league: str, start: date, end: date, pause: float = 0.15, log=print) -> list[dict]:
     """Every game from ``start`` to ``end`` (inclusive): one request per day, or per month for leagues with
-    ``month_queries`` (only used for spans of 2 months or more, e.g. backfills)."""
-    if LEAGUES[league].get("month_queries") and (end - start).days > 60:
+    ``month_queries`` (only used for spans of more than two weeks: backfills and the fixtures of the next month)."""
+    if LEAGUES[league].get("month_queries") and (end - start).days > 14:
         out, (y, m) = [], (start.year, start.month)
         with requests.Session() as s:
             while (y, m) <= (end.year, end.month):

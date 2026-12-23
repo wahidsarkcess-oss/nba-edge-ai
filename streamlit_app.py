@@ -96,8 +96,8 @@ PERSONAL_NAV = {
           "Is this price good? Pick a football or NBA game and line, type SportyBet's odds and see good price, fair "
           "or skip, with the lowest odds worth taking."),
         P("app_pages/accumulator.py", "Accumulator Builder", ":material/playlist_add_check:",
-          "Combine selections from any sport over the next 1-5 days: combined probability, fair price, combined "
-          "bookmaker price and a history check."),
+          "Combine selections from any sport, football goals up to a month ahead, at the smallest odds you choose: "
+          "combined probability, fair price, combined bookmaker price and a history check."),
         P("app_pages/mixed_slip.py", "My Slips", ":material/receipt:",
           "Mixed SportyBet slip: your Accumulator Builder legs as one basketball + football slip to recreate on SportyBet "
           "Ghana, with saved slips and booking codes: a copy-ready checklist in SportyBet's own words, SportyBet odds you enter, checks for each leg and a link to reopen "

@@ -562,7 +562,8 @@ def start_time_check(leg: dict, f: dict, now: pd.Timestamp) -> tuple[str, str]:
     if ft is not None and abs((ft - t).total_seconds()) / 60 > kickoff_moved_minutes():
         return WARN, (f"The fixture list now has kick-off at {ft:%b %d %H:%M} UTC, not {t:%b %d %H:%M} UTC. "
                       "Check the time before you rely on this leg.")
-    return PASS, f"Kicks off in {_hours(t, now):.0f} hours."
+    hours = _hours(t, now)
+    return PASS, f"Kicks off in {hours:.0f} hours." if hours < 72 else f"Kicks off in {hours / 24:.0f} days."
 
 
 def settlement_check(leg: dict, f: dict) -> tuple[str, str]:

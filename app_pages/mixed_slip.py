@@ -30,8 +30,8 @@ access.require("internal_pages")
 # order, same window) to survive this page's reruns and the way back. No other Accumulator setting is touched.
 st.session_state["acc_legs"] = list(st.session_state.get("acc_legs") or [])
 LEGS = st.session_state["acc_legs"]
-_days = st.session_state.get("acc_days", 5)
-DAYS = _days if isinstance(_days, int) and not isinstance(_days, bool) and 1 <= _days <= 5 else 5
+_days = st.session_state.get("acc_days", V.POOL_DAYS)
+DAYS = _days if isinstance(_days, int) and not isinstance(_days, bool) and _days in V.DAYS else V.POOL_DAYS
 if "acc_days" in st.session_state and DAYS == _days:
     st.session_state["acc_days"] = DAYS
 
