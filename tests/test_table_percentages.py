@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from nba_edge.leagues import daily
 from nba_edge.markets import lines
 from tests import test_leagues as college
+from tests.test_college_over_under import _put
 from tests.test_lines import _pred, _q, patch  # noqa: F401 - patch: made-up predictions and prices for the lines page
 from tests.test_sportybet_names_shown import _game, _open, _own_files, db  # noqa: F401
 
@@ -86,11 +86,16 @@ def test_a_top_ten_estimate_reads_as_its_chance(db):  # noqa: F811 - the importe
     assert f'<div class="k">Chance</div><div class="v">{best:.0%}</div>' in card
 
 
+def test_a_college_chance_reads_as_one(db_path):
+    _put(db_path)
+    table = _open("leagues", lg_league="ncaab").dataframe[-1]
+    column = json.loads(table.proto.columns)["Chance"]["type_config"]                   # "percent" multiplies by 100
+    assert table.value["Chance"].tolist() == [.66] and column["format"] == "percent"
+
+
 def test_other_leagues_and_nba_lines(db_path, patch):  # noqa: F811 - the imported fixture
-    college._history(db_path)
-    college.store.upsert_games([college._upcoming("U1", "T11", "T0")], db_path)
-    assert daily.predict("ncaab", db_path, college.NOW) == 1
-    [chance] = _bars(_open("leagues", lg_league="ncaab"))["Prob."]
+    _put(db_path, league="nfl", pred=(27., 20.), line=43.5)
+    [chance] = _bars(_open("leagues", lg_league="nfl"))["Prob."]
     assert 50 < chance < 100
     patch([_pred()], [_q(1, "total", "over", 225.5, 1.87, "2026-11-19T14:30:00Z"),
                       _q(1, "total", "under", 225.5, 1.95, "2026-11-19T14:30:00Z")])

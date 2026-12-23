@@ -2,7 +2,7 @@
 
 Configured by ``NBA_EDGE_NTFY_TOPIC`` (a long random topic name - anyone who knows it can read the messages)
 and optionally ``NBA_EDGE_NTFY_SERVER`` (default https://ntfy.sh). Without a topic nothing is sent.
-Notification failures never fail a pipeline job.
+Notification failures never fail a pipeline job. A long text is sent as several numbered messages (``parts``).
 
 Messages: new predictions after the daily run, yesterday's settled record after the daily report (plus a
 weekly summary of the previous Monday-Sunday with Monday's report), and an urgent alert when a job fails.
@@ -18,6 +18,7 @@ spread/total edge of that many points in ``value`` mode); unset or 0 sends every
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timedelta
 from statistics import median
 from zoneinfo import ZoneInfo
@@ -30,6 +31,9 @@ from nba_edge.db import read_sql
 
 ET = ZoneInfo("America/New_York")   # a day of games
 GH = ZoneInfo("Africa/Accra")       # the times in the messages: SportyBet Ghana's clock
+PART = 2500      # bytes of text in one message: an iPhone notification has room for 4 KB in all, title and links
+                 # included, and an ntfy server turns a text of more than 4 KB into an attached file
+MOST_PARTS = 6   # a text that needs more (a very long error) stays one message
 
 
 def configured() -> bool:
@@ -45,22 +49,78 @@ def app_link(page: str | None) -> str | None:
     return f"{base}/{page.strip('/')}"
 
 
+def _size(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _cut(block: str) -> list[str]:
+    """A block in pieces of at most ``PART`` bytes, cut between two lines, else between two words."""
+    pieces = []
+    while _size(block) > PART:
+        head = block.encode("utf-8")[:PART].decode("utf-8", "ignore")
+        at = max(head.rfind("\n"), 0) or max(head.rfind(" "), 0) or len(head)
+        pieces.append(head[:at].rstrip())
+        block = block[at:].lstrip()
+    return [*pieces, block]
+
+
+def parts(message: str) -> list[str]:
+    """The message as it is, or a long one as texts of at most ``PART`` bytes and about the same length. They are cut at
+    blank lines, so a game stays in one piece, and a heading stays with the lines below it."""
+    if _size(message) <= PART:
+        return [message]
+    blocks, heading = [], False
+    for block in message.split("\n\n"):
+        if heading:
+            blocks[-1] += f"\n\n{block}"
+        else:
+            blocks.append(block)
+        heading = block.startswith("**") and "\n" not in block   # one line in bold
+    blocks = [piece for block in blocks for piece in _cut(block) if piece]
+
+    def fill(size: int) -> list[str]:
+        texts = blocks[:1]
+        for block in blocks[1:]:
+            if _size(texts[-1]) + 2 + _size(block) <= size:
+                texts[-1] += f"\n\n{block}"
+            else:
+                texts.append(block)
+        return texts
+
+    fewest = len(fill(PART))
+    if fewest > MOST_PARTS:
+        return [message]
+    # the smallest size that needs no extra message: parts of similar length, not a full one and a tiny rest
+    return next(texts for size in range(max(map(_size, blocks)), PART + 1) if len(texts := fill(size)) == fewest)
+
+
 def send(title: str, message: str, priority: str = "default", tags: str = "basketball",
          page: str | None = None) -> bool:
+    """Send a message, a long one as numbered parts. True when the server took all of it."""
     topic = os.environ.get("NBA_EDGE_NTFY_TOPIC", "").strip()
     if not topic:
         return False
     server = os.environ.get("NBA_EDGE_NTFY_SERVER", "https://ntfy.sh").rstrip("/")
-    headers = {"Title": title.encode("utf-8"), "Priority": priority, "Tags": f"agent,{tags}", "Markdown": "yes"}
+    headers = {"Priority": priority, "Tags": f"agent,{tags}", "Markdown": "yes"}
     link = app_link(page)
     if link:   # tap the notification (or its button) to open that page of the app
         headers["Click"] = link
         headers["Actions"] = f"view, Open in app, {link}"
-    try:
-        r = requests.post(f"{server}/{topic}", data=message.encode("utf-8"), timeout=15, headers=headers)
-        return r.status_code < 300
-    except requests.RequestException:
-        return False
+    # A phone lists the newest message on top, by the second. So part 1 goes last, and with two seconds before and after
+    # each part every other message comes above or below them, never between.
+    texts, taken = parts(message), []
+    pause = 2 if len(texts) > 1 else 0
+    for n in range(len(texts), 0, -1):
+        time.sleep(pause)
+        name = title if len(texts) == 1 else f"({n}/{len(texts)}) {title}"
+        try:
+            r = requests.post(f"{server}/{topic}", data=texts[n - 1].encode("utf-8"), timeout=15,
+                              headers={"Title": name.encode("utf-8"), **headers})
+            taken.append(r.status_code < 300)
+        except requests.RequestException:
+            taken.append(False)
+    time.sleep(pause)
+    return all(taken)
 
 
 def min_edge_pp() -> float:
