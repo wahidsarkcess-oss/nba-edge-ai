@@ -72,7 +72,7 @@ def test_the_other_legs_stay_as_they_were(db_path):
     assert len(p) - len(old) == 5 and p["prob"].is_monotonic_decreasing
     # exactly the stored chances of the picked sides, likeliest first
     assert old["prob"].round(2).tolist() == sorted([.95, .85, .75, .65, .55, .55, .9], reverse=True)
-    assert set(old["side"]) == {"home", "away"} and list(p.columns) == [*A.COLS, *A.NBA_EXTRA]
+    assert set(old["side"]) == {"home", "away"} and list(p.columns) == [*A.COLS, *A.NBA_EXTRA, *A.COLLEGE_EXTRA]
 
 
 @pytest.mark.parametrize(("side", "want"), [
@@ -172,6 +172,45 @@ def test_sportybets_words_for_college_legs(db_path):
     assert M.settle([rec], db_path)[0]["status"] == "won"
 
 
+def test_a_winner_on_a_neutral_court_is_named_by_team(db_path):
+    """SportyBet can have the two teams the other way round there (New Mexico vs Boise State, Dec 23 2026), and its
+    winner buttons only say Home and Away: the app's own side would lead to the wrong team."""
+    _put(db_path, neutral=1)
+    _put(db_path, "away", p=.2, neutral=1)
+    _put(db_path, "home court", p=.2)
+    p = A.pool(2, NOW, db_path)
+    assert p.set_index("key")["neutral"].to_dict() == {
+        WINNER: True, KEY: True, "ncaab:away:pick": True, "ncaab:away:points": True, "ncaab:home court:pick": False,
+        "ncaab:home court:points": False}
+    legs, _ = M.build([WINNER, "ncaab:away:pick", "ncaab:home court:pick", KEY], p)
+    check = " (neutral court: Home if SportyBet lists them first, else Away)"
+    assert legs["sb_pick"].tolist() == [AUBURN + check, LEHIGH + check, f"Away ({LEHIGH})", "Over 141.5"]
+    assert legs["slip_outcome"].tolist() == [AUBURN, LEHIGH, f"Away: {LEHIGH}", "Over 141.5"]
+    assert legs["side"].tolist() == ["home", "away", "away", "over141.5"] and legs["supported"].all()
+    two, _ = M.build(["ncaab:away:pick"], p)
+    assert f"Winner (incl. overtime): {LEHIGH}{check} @ 2.25" in M.checklist_text(
+        M.validate(two, {"ncaab:away:pick": "2.25"}, now=NOW))
+    _final(db_path, "away", 70, 72)                                             # the leg itself is the app's, as before
+    assert M.settle([M.new_record(M.validate(two, {"ncaab:away:pick": "2.25"}, now=NOW), "BC123", 5.)],
+                    db_path)[0]["status"] == "won"
+
+
+@pytest.mark.parametrize("neutral", [None, np.nan, 0, False, ""])
+def test_only_a_known_neutral_court_changes_the_words(neutral):
+    leg = {"key": "ncaab:g:pick", "match_key": "ncaab:g", "sport": "NCAAB", "competition": "College basketball",
+           "match": f"{LEHIGH} @ {AUBURN}", "t": pd.Timestamp(TIP), "market": f"{AUBURN} to win", "side": "home",
+           "prob": .8, "price": 1.2, "source": "model"}
+    for r in (leg, leg | {"neutral": neutral}):
+        [got] = M.build([leg["key"]], pd.DataFrame([r]))[0].to_dict("records")
+        assert (got["sb_pick"], got["slip_outcome"]) == (f"Home ({AUBURN})", f"Home: {AUBURN}")
+
+
+def test_a_neutral_court_matters_for_college_only(db_path):
+    """The NFL has official home teams there too, and is not on My Slips."""
+    _put(db_path, league="nfl", neutral=1)
+    assert A.pool(2, NOW, db_path)["neutral"].tolist() == [False]
+
+
 def test_other_sports_points_stay_unsupported():
     assert M.describe("NBA", "over220.5", "B @ A") == (None, None, "unsupported_market")
     assert M.sportybet_wording("NBA", "over220.5", "B @ A") == (None, None, None)
@@ -185,8 +224,19 @@ def test_my_slips_shows_the_leg(db):  # noqa: F811 - the imported fixture
     assert "Over/Under (incl. overtime)" in text and "USA - NCAA, Regular Season" in text and "Blocked" not in text
     at.text_input(key="mix_odds_ncaab:locked:points").set_value("1.39").run()
     assert not at.exception and any("Every picked leg passed" in s.value for s in at.success)
+    nearest = "If SportyBet doesn't list a college Over/Under line, take the nearest one."
+    assert any(c.value.startswith(nearest) for c in at.caption)
+    winner = _open("mixed_slip", acc_legs=["ncaab:open:pick"])
+    assert "Home (Memphis Tigers)" in _all(winner) and not any(c.value.startswith(nearest) for c in winner.caption)
     empty = _open("mixed_slip")
     assert any("No legs picked yet." in i.value for i in empty.info)
+
+
+def test_my_slips_on_a_neutral_court(db, late):  # noqa: F811 - the imported fixtures
+    _put(db, "vegas", "Boise State Broncos", "New Mexico Lobos", t=late, p=.45, price=(2.25, 1.6), neutral=1)
+    text = _all(_open("mixed_slip", acc_legs=["ncaab:vegas:pick"]))
+    assert "New Mexico Lobos (neutral court: Home if SportyBet lists them first, else Away)" in text
+    assert "Away (New" not in text and "Away: New" not in text and "Blocked" not in text
 
 
 # ---------------------------------------------------------------- the Builder

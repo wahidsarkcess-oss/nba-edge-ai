@@ -158,6 +158,13 @@ void), even if the bookmaker's line moves later. My Slips takes college legs too
 app on December 23 2026. The leg checks judge them by their own record. The AI System Operator and Mixed Accumulators still
 use NBA and football only.
 
+*What SportyBet showed for one college game* (New Mexico vs Boise State, December 23 2026). Its Over/Under list ran from
+156.5 to 170.5, exactly 7 points each side of the middle line of 163.5. So the app's line is the last one on its side, and
+it can be missing when SportyBet's middle line is not the app's bookmaker's; the pages and the phone message say to take
+the nearest. The game was on a neutral court, and SportyBet had the two teams the other way round from ESPN. Its winner
+buttons only say Home and Away, so for a college winner on a neutral court My Slips names the team first and says when its
+button is Home.
+
 **NHL.** Same daily cycle with a hockey model (`nba_edge/leagues/hockey.py`): shots-on-goal team ratings, goalie
 save percentage shrunk toward the league (2,000 prior shots), the probable starting goalie from ESPN's scoreboard
 (else the team's usual starter), expected goals scaled to league scoring (adds empty-net goals back) and a Poisson

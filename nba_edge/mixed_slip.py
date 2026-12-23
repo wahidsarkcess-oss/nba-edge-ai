@@ -183,8 +183,9 @@ def _teams(sport: str, match: str) -> tuple[str, str]:
     return "home team", "away team"
 
 
-def describe(sport: str, side: str, match: str) -> tuple[str | None, str | None, str | None]:
-    """(market to find, outcome to pick, unsupported reason) for one leg. Unknown combinations are not guessed."""
+def describe(sport: str, side: str, match: str, neutral: bool = False) -> tuple[str | None, str | None, str | None]:
+    """(market to find, outcome to pick, unsupported reason) for one leg. Unknown combinations are not guessed. The
+    winner of a game on a ``neutral`` court is named without Home or Away, see ``sportybet_wording``."""
     if sport not in SPORTS:
         return None, None, "unsupported_soccer_pick" if sport in _SOCCER_SHORTS else "unsupported_sport"
     if sport == "NCAAB" and (points := A.points_line(side)):
@@ -195,6 +196,8 @@ def describe(sport: str, side: str, match: str) -> tuple[str | None, str | None,
         return None, None, "unsupported_market"
     home, away = _teams(sport, match)
     market, outcome = table[side]
+    if neutral and side in ("home", "away"):
+        outcome = f"{{{side}}}"
     return market, outcome.format(home=home, away=away), None
 
 
@@ -209,10 +212,12 @@ def sportybet_match(sport: str | None, match: str | None) -> str | None:
 
 
 def sportybet_wording(sport: str | None, side: str | None, match: str | None,
-                      competition: str | None = None) -> tuple[str | None, str | None, str | None]:
+                      competition: str | None = None, neutral: bool = False
+                      ) -> tuple[str | None, str | None, str | None]:
     """(where to look, market heading, button to tap) in SportyBet's own words, or (None, None, None) for a leg the
-    slip does not support. Home and Away carry the team's name so the right button is clear even if SportyBet lists
-    the teams in another order."""
+    slip does not support. Home and Away carry the team's name. On a ``neutral`` court the name comes first and the text
+    says when the button is Home: SportyBet had New Mexico as Home against Boise State on Dec 23 2026, ESPN as Away, and
+    its winner buttons show no names."""
     table = SB_SOCCER if sport == "Soccer" else SB_NBA if sport in SB_BASKETBALL else {}
     if sport == "NCAAB" and (points := A.points_line(side)):
         table = {side: (playable.MARKET, f"{points[0].title()} {points[1]:g}")}
@@ -220,7 +225,8 @@ def sportybet_wording(sport: str | None, side: str | None, match: str | None,
         return None, None, None
     home, away = _teams(sport, match)
     market, pick = table[side]
-    pick = {"Home": f"Home ({home})", "Away": f"Away ({away})"}.get(pick, pick)
+    if team := {"Home": home, "Away": away}.get(pick):
+        pick = f"{team} (neutral court: Home if SportyBet lists them first, else Away)" if neutral else f"{pick} ({team})"
     where = (f"Football > {competition or 'its league'}" if sport == "Soccer" else
              f"Basketball > {SB_BASKETBALL[sport]}")
     return where, market, pick
@@ -277,15 +283,15 @@ def build(acc_legs: Iterable[str] | None, pool: pd.DataFrame | None) -> tuple[pd
         r = by_key[k]
         fields = {c: _text(r.get(c)) for c in ("match_key", "sport", "match", "side")}
         fields["prob"] = _prob(r.get("prob"))
-        bad = [c for c, v in fields.items() if v is None]
+        bad, neutral = [c for c, v in fields.items() if v is None], r.get("neutral") == 1
         if bad:
             market, outcome, reason = None, None, "malformed_leg"
         else:
-            market, outcome, reason = describe(fields["sport"], fields["side"], fields["match"])
+            market, outcome, reason = describe(fields["sport"], fields["side"], fields["match"], neutral)
         t = _kickoff(r.get("t"))
         sb = N.row({c: fields[c] for c in ("match_key", "match")} | {"competition": _text(r.get("competition"))})
         where, sb_market, sb_pick = (None, None, None) if reason else sportybet_wording(
-            fields["sport"], fields["side"], sb["match"], sb["competition"])
+            fields["sport"], fields["side"], sb["match"], sb["competition"], neutral)
         rows.append({"key": k, "match_key": fields["match_key"], "sport": fields["sport"],
                      "sportybet_sport": SPORTS.get(fields["sport"]), "competition": _text(r.get("competition")),
                      "match": fields["match"], "t": pd.NaT if t is None else t, "market": _text(r.get("market")),

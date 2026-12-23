@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import access
+from nba_edge import accumulator as A
 from nba_edge import mixed_slip as M
 from nba_edge import mixed_slip_store as S
 from nba_edge import sportybet_names as N
@@ -456,6 +457,9 @@ def _builder(load_error: str | None) -> None:
                    else
                    "Legs that have passed so far. The slip is not ready, so this is not the whole slip:")
         st.code(checklist, language=None, wrap_lines=True)
+        if any(A.points_line(side) for side in usable["side"]):
+            st.caption("If SportyBet doesn't list a college Over/Under line, take the nearest one. The app settles the leg "
+                       "at the line shown here.")
         st.caption(f"SportyBet's wording was read on its public pages on {M.SPORTYBET_WORDING_CHECKED} (college "
                    f"basketball: in its app on {M.COLLEGE_WORDING_CHECKED}) and can change. Football teams and leagues "
                    "are named as SportyBet writes them, where the app knows it. Times are Ghana time, the same as "

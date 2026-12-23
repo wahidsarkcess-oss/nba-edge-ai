@@ -263,7 +263,8 @@ def test_today_shows_the_clearest_over_unders_first(db):
     shown = _cards(at)
     assert shown.index("Over 141.5") < shown.index("Under 155.5") < shown.index("Duke Blue Devils")
     assert "SportyBet probably locks it" in shown and "price 1.25 at DraftKings" in shown
-    assert any("7 points safer than that line. About 2 out of 3 land." in c.value for c in at.caption)
+    assert any("7 points safer than that line. About 2 out of 3 land. If SportyBet doesn't list the line, take the "
+               "nearest." in c.value for c in at.caption)
     assert _stored(db) == stored
 
 
