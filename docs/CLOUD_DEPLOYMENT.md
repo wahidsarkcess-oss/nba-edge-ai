@@ -123,10 +123,20 @@ settles finished games and predicts each game tipping off within 36 hours once (
 the price at that moment). The model is a ridge-fitted offense/defense team rating with home court; tuned on
 2025-26 and tested on 2026-27 games (79% of winners, 67% when both teams have 5+ games; 60-80% confidence ran
 6-8 points high). The first run backfills the previous and current season (~300 ESPN requests, a few minutes).
-After the daily run a phone message lists today's games (the 12 most confident with prices), and the results
-message adds the college record. Picks are in **tracking mode**: no edge is claimed until the live record against
-DraftKings shows one. Leagues: repository variable `NBA_EDGE_LEAGUES` (default `ncaab`; `none` turns it off).
-Backtests: `python -m nba_edge.leagues.cli backtest ncaab --seasons 2026`.
+After the daily run a phone message lists today's games, and the results message adds the college record. Picks are in
+**tracking mode**: no edge is claimed until the live record against DraftKings shows one. Leagues: repository variable
+`NBA_EDGE_LEAGUES` (default `ncaab`; `none` turns it off). Backtests: `python -m nba_edge.leagues.cli backtest ncaab
+--seasons 2026`.
+
+*Over/Under first for college games* (`nba_edge/leagues/playable.py`). SportyBet locks the winner when one team is
+almost sure to win, and those games were the surest picks of the message. So every college game with a bookmaker's
+line also gets an Over/Under pick: the side of the model's projected total, 7 points on the safe side of the line
+(148.5 gives Over 141.5 or Under 155.5), with the chance read from the line. On 6,960 games (November 2025 to
+December 22 2026, each predicted from earlier games only) 66.6% of these picks landed. At the bookmaker's own line the
+model's side landed 50%. The message lists the 12 clearest, then up to 8 winners with a price of at least 1.05, because
+a lower or missing price means that SportyBet probably locks the winner. Today and More Leagues show the same picks,
+Home's summary leaves locked winners out, and the Accumulator Builder marks them. Stored predictions and accumulator
+rules are unchanged. No over/under prices are stored, so no value is claimed.
 
 **NHL.** Same daily cycle with a hockey model (`nba_edge/leagues/hockey.py`): shots-on-goal team ratings, goalie
 save percentage shrunk toward the league (2,000 prior shots), the probable starting goalie from ESPN's scoreboard

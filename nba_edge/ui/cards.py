@@ -200,6 +200,47 @@ def league_card(r: dict) -> str:
             f'{"" if final else _directions(r, r.get("league"), home, away, side)}</div>')
 
 
+def playable_card(r: dict) -> str:
+    """A college game with the picks of ``leagues.playable.add``: the Over/Under, which SportyBet leaves open, beside
+    the winner, which it often locks. A game without a bookmaker's line gets the ``league_card``."""
+    if not isinstance(r.get("play"), str):
+        return league_card(r)
+    from nba_edge.leagues import playable
+    from nba_edge.leagues.picks import pick_of
+    home, away = (r.get(f"{s}_name") or r[f"{s}_abbr"] for s in ("home", "away"))
+    side, prob, _, _ = pick_of(r)
+    price, over, t = _num(r.get("win_price")), _num(r.get("correct")) is not None, _start(r)
+    if over:
+        note = ""
+    elif r["win_open"]:
+        note = f" · price {price:.2f} at {_e(r['book'])}"
+    else:
+        note = " · SportyBet probably locks it"
+
+    def box(head: str, pick: str, text: str, won) -> str:
+        res = "" if won is None else (' <span class="edge-chip green">Won</span>' if won else
+                                      ' <span class="edge-chip red">Lost</span>')
+        return (f'<div class="edge-stat"><div class="k">{head}</div><div class="v">{_e(pick)}</div>'
+                f'<div class="edge-meta">{text}{res}</div></div>')
+
+    line = [f"Pred {float(r['pred_home_pts']):.0f}–{float(r['pred_away_pts']):.0f}"]
+    if over:
+        hs, as_ = float(r["home_score"]), float(r["away_score"])
+        line.append(f"Final <b>{hs:.0f}–{as_:.0f}</b> ({hs + as_:.0f} points)")
+    spread = "" if _num(r.get("spread_home")) is None else f'{_e(home)} {float(r["spread_home"]):+g}, '
+    line.append(f"At {_e(r['book'])}: {spread}O/U {float(r['main_line']):g}")
+    find = "" if over or pd.isna(t) or t <= pd.Timestamp.now("UTC") else playable.directions(r)
+    neutral = " · neutral" if int(r.get("neutral") or 0) else ""
+    return (f'<div class="edge-card"><div class="edge-card-head"><div>'
+            f'<div class="edge-teams">{_e(home)}<span class="at">vs</span>{_e(away)}</div>'
+            f'<div class="edge-meta">{_when(r)}{neutral}</div></div><span class="edge-chip gray">tracking</span></div>'
+            f'<div class="edge-stats edge-stats-2">'
+            + box("Over / Under", r["play"], f'{float(r["play_prob"]):.0%} likely', _num(r.get("play_won")))
+            + box("Winner", home if side == "home" else away, f"{prob:.0%} likely{note}", _num(r.get("correct")))
+            + f'</div><div class="edge-meta">{" · ".join(line)}</div>'
+            + (f'<div class="edge-meta">{_e(find)}</div>' if find else "") + "</div>")
+
+
 def goal_card(r: dict) -> str:
     """One match of the goals Top 10 (a row of ``goals.top_picks`` with its ``rank``): the pick and its chance first,
     then the match and what to search and tap on SportyBet while it has not started."""

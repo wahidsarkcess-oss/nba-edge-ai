@@ -471,9 +471,10 @@ def note(league: str, match: str) -> str:
     return f"SportyBet may write {' and '.join(unsure)} differently." if unsure else ""
 
 
-def find(league: str, match: str, *steps: str) -> str:
-    """How to get to a pick on SportyBet: 'On SportyBet: search "Benfica", then 1X2, then Draw.', and ``note``."""
-    path = ", then ".join([f'search "{search(league, match)}"', *steps])
+def find(league: str, match: str, *steps: str, words=()) -> str:
+    """How to get to a pick on SportyBet: 'On SportyBet: search "Benfica", then 1X2, then Draw.', and ``note``. ``words``
+    are search words that are already known, any of which finds the match."""
+    path = ", then ".join(["search " + " or ".join(f'"{w}"' for w in words or [search(league, match)]), *steps])
     return f"On SportyBet: {path}. {note(league, match)}".rstrip()
 
 

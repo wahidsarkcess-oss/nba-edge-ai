@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge.db import read_sql
-from nba_edge.leagues import LEAGUES
+from nba_edge.leagues import LEAGUES, playable
 from nba_edge.ui import cards, ghana
 from nba_edge.ui import data as D
 
@@ -88,11 +88,18 @@ for league in ("nfl", "nhl", "ncaab"):
     st.subheader(f"{icon} {cfg['label']}", divider="orange")
     v = v.drop_duplicates("game_id", keep="last")
     conf = v["home_win_prob"].where(v["home_win_prob"] >= 0.5, 1 - v["home_win_prob"])
-    top = v.assign(_c=conf).sort_values("_c", ascending=False)
-    shown = top.head(8) if league == "ncaab" else top
-    st.markdown(cards.cards_html(shown, cards.league_card), unsafe_allow_html=True)
+    if league in playable.LEAGUES:   # SportyBet locks the surest winners: the clearest Over/Under picks come first
+        top = playable.add(v).assign(_c=conf).sort_values(["play_lean", "_c"], ascending=False)
+        shown, card = top.head(8), cards.playable_card
+        st.caption("SportyBet locks the winner when one team is almost sure to win, so each game also gets an "
+                   f"Over/Under pick once the bookmaker's line is out, {playable.STEP} points safer than that line. "
+                   "About 2 out of 3 land.")
+    else:
+        top = shown = v.assign(_c=conf).sort_values("_c", ascending=False)
+        card = cards.league_card
+    st.markdown(cards.cards_html(shown, card), unsafe_allow_html=True)
     if len(top) > len(shown):
-        st.caption(f"Most confident {len(shown)} of {len(top)} games - all of them on More Leagues.")
+        st.caption(f"The {len(shown)} clearest of {len(top)} games - all of them on More Leagues.")
 
 # ---------------------------------------------------------------- soccer goals top 10
 st.subheader(":material/sports_soccer: Soccer goals - Top 10", divider="orange")

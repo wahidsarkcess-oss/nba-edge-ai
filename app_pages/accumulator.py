@@ -8,6 +8,7 @@ import streamlit as st
 
 from nba_edge import accumulator as A
 from nba_edge import sportybet_names as N
+from nba_edge.leagues import playable
 from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import terminal_view as V
 
@@ -22,6 +23,17 @@ st.caption("Combine legs from the next 1-5 days - soccer goals markets, soccer r
 
 def _pool(days: int) -> pd.DataFrame:
     return V.acc_pool(V.key(), days)     # one cached pool shared by every page that shows selections
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _shut(db: str, days: int) -> set:
+    """Keys of the college winners that SportyBet probably locks: marked in the lists, otherwise like any leg."""
+    p = _pool(days)
+    return set(p.loc[playable.shut(p), "key"]) if len(p) else set()
+
+
+def _label(r: dict, shut: set) -> str:
+    return A.label(r) + (" · SportyBet probably locks this winner" if r["key"] in shut else "")
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -75,7 +87,7 @@ def _more() -> None:
     st.session_state["acc_show"] = st.session_state.get("acc_show", PAGE) + PAGE
 
 
-def add_list(v: pd.DataFrame, allp: pd.DataFrame) -> None:
+def add_list(v: pd.DataFrame, allp: pd.DataFrame, shut: set) -> None:
     """Tap-to-add list (works on phones, where the dropdown is hard to use): one Add button per selection."""
     from nba_edge.linked_legs import can_link
     picked = st.session_state["acc_legs"]
@@ -86,7 +98,7 @@ def add_list(v: pd.DataFrame, allp: pd.DataFrame) -> None:
     with st.expander(f"Add legs ({len(picked)}/{MAX_LEGS} picked)", expanded=True, icon=":material/add_circle:"):
         for r in v.head(show).to_dict(orient="records"):
             with st.container(horizontal=True, vertical_alignment="center", key=f"acc_row_{r['key']}"):
-                st.markdown(A.label(N.row(r)), width="stretch")
+                st.markdown(_label(N.row(r), shut), width="stretch")
                 if r["key"] in picked:
                     st.button("Added", key=f"acc_add_{r['key']}", icon=":material/check:", disabled=True)
                 else:
@@ -140,11 +152,15 @@ def build() -> None:
     allp, shown = p.set_index("key"), seen.set_index("key")
     # legs live in session state so they survive filter changes and can be added with a tap (phones)
     st.session_state["acc_legs"] = [k for k in st.session_state.get("acc_legs", []) if k in allp.index]
-    add_list(v, allp)
+    shut = _shut(V.key(), days)
+    add_list(v, allp, shut)
     picked = st.session_state["acc_legs"]
+
+    def leg_name(k: str) -> str:
+        return _label({**shown.loc[k].to_dict(), "key": k}, shut) if k in shown.index else k
+
     chosen = st.multiselect("Your legs", list(dict.fromkeys([*picked, *v["key"]])),
-                            max_selections=MAX_LEGS, key="acc_legs",
-                            format_func=lambda k: A.label(shown.loc[k].to_dict()) if k in shown.index else k,
+                            max_selections=MAX_LEGS, key="acc_legs", format_func=leg_name,
                             placeholder="Tap Add above, or search here")
     legs = allp.loc[[k for k in chosen if k in allp.index]].reset_index()
     if legs.empty:

@@ -176,8 +176,9 @@ def test_cycle_backfills_when_empty_and_enabled_leagues(db_path, monkeypatch):
     assert daily.enabled_leagues() == ["ncaab"]
 
 
-def test_picks_message_and_results_line(db_path):
-    from nba_edge.leagues import messages
+def test_picks_message_and_results_line(db_path, monkeypatch):
+    from nba_edge.leagues import messages, playable
+    monkeypatch.setattr(playable, "LEAGUES", ())        # as for the other leagues; college: test_college_over_under.py
     _history(db_path)
     store.upsert_games([_upcoming("U1", "T11", "T0"), _upcoming("U2", "T1", "T10", tip="2025-12-13T20:00Z")], db_path)
     daily.predict("ncaab", db_path, NOW)

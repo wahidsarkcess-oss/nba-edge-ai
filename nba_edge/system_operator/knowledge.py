@@ -497,8 +497,11 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
         p = pool_fn(w.pool_days) if pool_fn is not None else A.pool(w.pool_days, now=_now(now), db_path=db_path)
         t = pd.to_datetime(p["t"], utc=True, errors="coerce") if len(p) else pd.Series(dtype="datetime64[ns, UTC]")
         p = p[(t >= w.start) & (t < w.end)] if len(p) else p
+        from nba_edge.leagues import playable
+        shut = playable.shut(p, db_path)
+        p = p[~shut]
         if not len(p):
-            lines.append(f"Today ({day_label}): no selections kick off.")
+            lines.append(f"Today ({day_label}): no {'other ' if shut.any() else ''}selections kick off.")
         else:
             best = N.rows(p.sort_values("prob", ascending=False, kind="stable").drop_duplicates("match_key"))
             sports = ", ".join(f"{n} {s}" for s, n in best["sport"].value_counts().items())
@@ -513,6 +516,10 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
             table = pd.DataFrame({"Kick-off (Ghana)": pd.to_datetime(top["t"], utc=True).dt.strftime("%H:%M"),
                                   "Sport": top["sport"], "Match": top["match"], "Selection": top["market"],
                                   "Stated chance": top["prob"], "Price": top["price"], "Source": top["source"]})
+        if shut.any():
+            lines.append(f"Left out: {int(shut.sum())} college basketball winner(s) that SportyBet probably locks (no "
+                         f"price, or one under {playable.SHORTEST:.2f}). Today and More Leagues have an Over/Under pick "
+                         "for college games.")
     except Exception as e:  # noqa: BLE001 - one part failing must not hide the others
         lines.append(f"Today's selections could not be read ({type(e).__name__}: {e}).")
     # 2. yesterday's settled predictions

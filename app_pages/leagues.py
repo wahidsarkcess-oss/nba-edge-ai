@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import sportybet_names as N
-from nba_edge.leagues import LEAGUES
+from nba_edge.leagues import LEAGUES, playable
 from nba_edge.leagues.daily import MODEL_VERSION, load_predictions
 from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import cards
@@ -21,9 +21,13 @@ st.caption("Predictions from a team-rating model (offense / defense ratings with
            "prediction time; no edge over the market is claimed until the live record shows one.")
 
 
+COLLEGE = LEAGUE in playable.LEAGUES   # SportyBet often locks the winner here: every game also gets an Over/Under pick
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def _load(league: str) -> pd.DataFrame:
-    return load_predictions(league)
+    rows = load_predictions(league)
+    return playable.add(rows) if league in playable.LEAGUES else rows
 
 
 p = _load(LEAGUE)
@@ -71,48 +75,89 @@ with st.container(horizontal=True, vertical_alignment="bottom"):
     only_odds = st.toggle("Only games with odds", key="lg_odds")
 v = p[p["game_date"] == day]
 if only_odds:
-    v = v[v["ml_home"].notna()]
+    v = v[v["ml_home"].notna() | (v["play"].notna() if COLLEGE else False)]
 v = v.sort_values(["tipoff_utc", "prediction_id"])
 st.caption(f"{len(v)} game(s) · model {MODEL_VERSION[LEAGUE]} · start times are Ghana time. The dates are US "
            "dates, so a game in the first hours after midnight in Ghana is listed under the day before.")
 v = N.rows(v)          # football names as on SportyBet
 home, away = (v[f"{s}_name"].fillna(v[f"{s}_abbr"]) for s in ("home", "away"))
 games = dict(zip(v["game_id"], home + " vs " + away))
-st.markdown(cards.cards_html(v, cards.league_card), unsafe_allow_html=True)
+st.markdown(cards.cards_html(v, cards.playable_card if COLLEGE else cards.league_card), unsafe_allow_html=True)
 
 # ---------------------------------------------------------------- over / under (separate section)
 from nba_edge.leagues.totals import add_over_under, summary as _ou_summary  # noqa: E402
 
+
+def _college_over_under() -> None:
+    st.caption("SportyBet locks the winner when one team is almost sure to win, but leaves Over/Under open. Each pick "
+               f"is the app's side at a line {playable.STEP} points safer than the bookmaker's (ESPN / DraftKings), as "
+               "far as SportyBet's list of lines went when it was checked. The chance is read from the bookmaker's "
+               "line. On 6,960 college games from November 2025 to December 2026, 67% of these picks landed. At the "
+               "bookmaker's own line the app's side landed only 50%, a coin flip. **Tracking only:** no over/under "
+               "prices are stored, so no edge is claimed.")
+    t = playable.tally(p)
+    with st.container(horizontal=True):
+        st.metric("O/U picks", f"{t['picks']:,}", border=True)
+        st.metric("O/U record", f"{t['wins']}-{t['losses']}" if t["graded"] else "-", border=True,
+                  help="The same rule on every finished game stored here, at the last line before the game.")
+        st.metric("O/U hit rate", f"{t['hit_rate']:.1%}" if t["graded"] else "-", border=True,
+                  help="A price of 1.50 needs 67% to break even, one of 1.39 needs 72%.")
+    ou = v[v["play"].notna()]
+    if ou.empty:
+        st.info("No over/under lines for the games on this date.", icon=":material/info:")
+        return
+    total = ou["home_score"].astype(float) + ou["away_score"].astype(float)
+    st.dataframe(pd.DataFrame({
+        "Game": ou["game_id"].map(games), "Pick": ou["play"], "Chance": ou["play_prob"].round(2),
+        "Start (Ghana)": ou["tipoff_utc"].map(kickoff_gh), "Bookmaker's line": ou["main_line"],
+        "Model total": ou["pred_total"], "Final total": total,
+        "Correct": ou["play_won"].map({1.0: "✅", 0.0: "❌"})}),
+        hide_index=True, width="stretch", row_height=66, column_config={          # over 64 px: text wraps
+            "Game": st.column_config.TextColumn(width=180), "Pick": st.column_config.TextColumn(width=100),
+            "Chance": st.column_config.NumberColumn(format="percent", width=75),
+            "Bookmaker's line": st.column_config.NumberColumn(format="%g"),
+            "Model total": st.column_config.NumberColumn(format="%.0f"),
+            "Final total": st.column_config.NumberColumn(format="%.0f")})
+
+
+def _over_under() -> None:
+    st.caption("The model's projected total against the bookmaker's over/under line at prediction time (ESPN / "
+               "DraftKings). Probability from the league model's score distribution (normal for basketball, Poisson "
+               "goals for hockey). **Tracking only:** no over/under prices are stored, so no edge is claimed.")
+    ou_all = _ou_summary(LEAGUE)
+    with st.container(horizontal=True):
+        st.metric("O/U picks", f"{ou_all['picks']:,}", border=True)
+        st.metric("O/U record", f"{ou_all['wins']}-{ou_all['losses']}"
+                  + (f"-{ou_all['pushes']}" if ou_all["pushes"] else "") if ou_all["graded"] else "-", border=True,
+                  help="Wins-losses(-pushes) of settled over/under leans.")
+        st.metric("O/U hit rate", f"{ou_all['hit_rate']:.1%}" if ou_all["hit_rate"] is not None else "-", border=True,
+                  help="About 52.4% is needed to break even at typical -110 prices.")
+    ou = add_over_under(v)
+    ou = ou[ou["ou_side"].notna()]
+    if ou.empty:
+        st.info("No over/under lines for the games on this date.", icon=":material/info:")
+    else:
+        dec = LEAGUES[LEAGUE].get("decimals", 0)
+        table = pd.DataFrame({
+            "Game": ou["game_id"].map(games), "Start (Ghana)": ou["tipoff_utc"].map(kickoff_gh),
+            "Line": ou["total_line"],
+            "Model total": ou["pred_total"].round(dec), "Lean": ou["ou_side"].str.title(), "Prob.": ou["ou_prob"],
+            "Model - line": ou["ou_edge"], "Final total": ou["ou_actual"], "Result": ou["ou_result"].str.title(),
+            "Correct": ou["ou_correct"].map({1.0: "✅", 0.0: "❌"}),
+        })
+        st.dataframe(table, hide_index=True, width="stretch", column_config={
+            "Line": st.column_config.NumberColumn(format="%g"),
+            "Model total": st.column_config.NumberColumn(format=f"%.{dec}f"),
+            "Prob.": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
+            "Model - line": st.column_config.NumberColumn(format="%+.1f"),
+            "Final total": st.column_config.NumberColumn(format="%.0f")})
+
+
 st.subheader(":material/swap_vert: Over / Under", divider="orange")
-st.caption("The model's projected total against the bookmaker's over/under line at prediction time (ESPN / "
-           "DraftKings). Probability from the league model's score distribution (normal for basketball, Poisson "
-           "goals for hockey). **Tracking only:** no over/under prices are stored, so no edge is claimed.")
-ou_all = _ou_summary(LEAGUE)
-with st.container(horizontal=True):
-    st.metric("O/U picks", f"{ou_all['picks']:,}", border=True)
-    st.metric("O/U record", f"{ou_all['wins']}-{ou_all['losses']}" + (f"-{ou_all['pushes']}" if ou_all["pushes"] else "")
-              if ou_all["graded"] else "-", border=True, help="Wins-losses(-pushes) of settled over/under leans.")
-    st.metric("O/U hit rate", f"{ou_all['hit_rate']:.1%}" if ou_all["hit_rate"] is not None else "-", border=True,
-              help="About 52.4% is needed to break even at typical -110 prices.")
-ou = add_over_under(v)
-ou = ou[ou["ou_side"].notna()]
-if ou.empty:
-    st.info("No over/under lines for the games on this date.", icon=":material/info:")
+if COLLEGE:
+    _college_over_under()
 else:
-    dec = LEAGUES[LEAGUE].get("decimals", 0)
-    table = pd.DataFrame({
-        "Game": ou["game_id"].map(games), "Start (Ghana)": ou["tipoff_utc"].map(kickoff_gh),
-        "Line": ou["total_line"],
-        "Model total": ou["pred_total"].round(dec), "Lean": ou["ou_side"].str.title(), "Prob.": ou["ou_prob"],
-        "Model - line": ou["ou_edge"], "Final total": ou["ou_actual"], "Result": ou["ou_result"].str.title(),
-        "Correct": ou["ou_correct"].map({1.0: "✅", 0.0: "❌"}),
-    })
-    st.dataframe(table, hide_index=True, width="stretch", column_config={
-        "Line": st.column_config.NumberColumn(format="%g"),
-        "Model total": st.column_config.NumberColumn(format=f"%.{dec}f"),
-        "Prob.": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
-        "Model - line": st.column_config.NumberColumn(format="%+.1f"),
-        "Final total": st.column_config.NumberColumn(format="%.0f")})
+    _over_under()
 
 # ---------------------------------------------------------------- football: score model markets (research view)
 if LEAGUES[LEAGUE].get("three_way"):
