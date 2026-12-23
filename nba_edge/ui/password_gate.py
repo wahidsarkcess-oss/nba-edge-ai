@@ -6,18 +6,22 @@ nothing else (no data, no navigation) renders until the session has passed the g
 lasts for the browser session (closing the tab or the app restarting asks again).
 
 Two experiences (``nba_edge.access``): this password opens the personal workspace; an optional second secret,
-``NBA_EDGE_PRO_PASSWORD``, opens NBA EDGE Pro. The gate records which role the session signed in with.
+``NBA_EDGE_PRO_PASSWORD``, opens NBA EDGE Pro. The gate records which role the session signed in with, and which page
+the address named, so that a link (a phone message's) opens its page after signing in instead of the start page:
+``streamlit_app.py`` goes there only if that role's menu has the page.
 """
 
 from __future__ import annotations
 
 import os
 import time
+from urllib.parse import urlsplit
 
 import streamlit as st
 
 SECRET = "NBA_EDGE_APP_PASSWORD"
 _OK, _FAILS = "_gate_ok", "_gate_fails"
+LINK = "_gate_link"     # the page named in the address when the app was opened; "" for the start page
 
 
 def configured_password() -> str | None:
@@ -43,6 +47,14 @@ def _check() -> None:
     st.session_state["_gate_input"] = ""
 
 
+def _linked_page() -> str:
+    """"goals_screener" for the address "https://.../goals_screener"."""
+    try:
+        return urlsplit(st.context.url or "").path.rstrip("/").rpartition("/")[2]
+    except Exception:  # noqa: BLE001 - signing in must never fail because of the address
+        return ""
+
+
 def require_password() -> None:
     """Stop the script unless no password is configured or this session already entered it."""
     from nba_edge import access
@@ -51,6 +63,8 @@ def require_password() -> None:
     if st.session_state.get(_OK) and st.session_state.get(access.ROLE_KEY) in access.ROLES:
         return
     st.session_state[_OK] = False      # signed in before roles existed: sign in again to get a role
+    if LINK not in st.session_state:
+        st.session_state[LINK] = _linked_page()
     from nba_edge.ui import theme
     st.html(theme.CSS)                 # same look on the sign-in screen
     _, mid, _ = st.columns([1, 2, 1])

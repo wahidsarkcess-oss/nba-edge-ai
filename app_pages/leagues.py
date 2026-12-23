@@ -9,8 +9,11 @@ import streamlit as st
 from nba_edge import sportybet_names as N
 from nba_edge.leagues import LEAGUES, playable
 from nba_edge.leagues.daily import MODEL_VERSION, load_predictions
+from nba_edge.leagues.performance import summary as _perf
+from nba_edge.leagues.picks import add_pick, pick_of
 from nba_edge.mixed_slip import kickoff_gh
-from nba_edge.ui import cards
+from nba_edge.ui import cards, slip
+from nba_edge.ui import terminal_view as V
 
 ET = ZoneInfo("America/New_York")
 
@@ -36,33 +39,32 @@ if p.empty:
             "then predicts every game in the next 36 hours.", icon=":material/info:")
     st.stop()
 
-settled = p[p["correct"].notna()]
-with st.container(horizontal=True):
-    st.metric("Predictions", f"{len(p):,}", border=True)
-    st.metric("Settled", f"{len(settled):,}", border=True)
-    st.metric("Record", f"{int(settled['correct'].sum())}-{int(len(settled) - settled['correct'].sum())}"
-              if len(settled) else "-", border=True)
-    st.metric("Accuracy", f"{settled['correct'].mean():.1%}" if len(settled) else "-", border=True)
-from nba_edge.leagues.performance import summary as _perf
-
-perf = _perf(LEAGUE)
-with st.container(horizontal=True):
-    st.metric("Flat-stake profit", f"{perf['profit']:+.2f}u" if perf["bets"] else "-", border=True,
-              help="1 unit on every settled pick that had a moneyline price when it was made.")
-    st.metric("ROI", f"{perf['roi_pct']:+.1f}%" if perf["roi_pct"] is not None else "-", border=True)
-    st.metric("Beat the close", f"{perf['beat_close_rate']:.0%}" if perf["beat_close_rate"] is not None else "-",
-              border=True, help="Share of settled picks whose price at prediction beat the last pregame price.")
-    st.metric("Avg CLV", f"{perf['avg_clv_pct']:+.2f}%" if perf["avg_clv_pct"] is not None else "-", border=True,
-              help="Mean of price at prediction / closing price - 1.")
-
-if len(settled):
-    from nba_edge.leagues.picks import add_pick
-    conf = add_pick(settled)["pick_prob"]   # three-way (soccer) picks can be below 50%
-    bins = [0.33, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0] if LEAGUES[LEAGUE].get("three_way") else [0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
-    by = (settled.assign(conf=conf, bucket=pd.cut(conf, bins))
-          .groupby("bucket", observed=True).agg(games=("correct", "size"), stated=("conf", "mean"),
-                                                actual=("correct", "mean")).reset_index())
-    with st.expander("Record by confidence", icon=":material/insights:"):
+settled, perf = p[p["correct"].notna()], _perf(LEAGUE)
+won, n = int(settled["correct"].sum()), len(settled)
+# folded, so that the games start on the first screen of a phone
+with st.expander(f"Record so far: {won}-{n - won} ({won / n:.1%} right)" if n else "Record: no pick has settled yet",
+                 icon=":material/insights:"):
+    with st.container(horizontal=True):
+        st.metric("Predictions", f"{len(p):,}", border=True)
+        st.metric("Settled", f"{n:,}", border=True)
+        st.metric("Record", f"{won}-{n - won}" if n else "-", border=True)
+        st.metric("Accuracy", f"{won / n:.1%}" if n else "-", border=True)
+    with st.container(horizontal=True):
+        st.metric("Flat-stake profit", f"{perf['profit']:+.2f}u" if perf["bets"] else "-", border=True,
+                  help="1 unit on every settled pick that had a moneyline price when it was made.")
+        st.metric("ROI", f"{perf['roi_pct']:+.1f}%" if perf["roi_pct"] is not None else "-", border=True)
+        st.metric("Beat the close", f"{perf['beat_close_rate']:.0%}" if perf["beat_close_rate"] is not None else "-",
+                  border=True, help="Share of settled picks whose price at prediction beat the last pregame price.")
+        st.metric("Avg CLV", f"{perf['avg_clv_pct']:+.2f}%" if perf["avg_clv_pct"] is not None else "-", border=True,
+                  help="Mean of price at prediction / closing price - 1.")
+    if n:
+        conf = add_pick(settled)["pick_prob"]   # three-way (soccer) picks can be below 50%
+        bins = [0.33, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0] if LEAGUES[LEAGUE].get("three_way") else [0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+        by = (settled.assign(conf=conf, bucket=pd.cut(conf, bins))
+              .groupby("bucket", observed=True).agg(games=("correct", "size"), stated=("conf", "mean"),
+                                                    actual=("correct", "mean")).reset_index())
+        by["bucket"] = [f"{b.left:.0%} to {b.right:.0%}" for b in by["bucket"]]
+        st.markdown("**Record by confidence**")
         st.dataframe(by, hide_index=True, column_config={
             "bucket": "Model confidence", "stated": st.column_config.NumberColumn("Stated", format="percent"),
             "actual": st.column_config.NumberColumn("Actual", format="percent")})
@@ -82,7 +84,18 @@ st.caption(f"{len(v)} game(s) · model {MODEL_VERSION[LEAGUE]} · start times ar
 v = N.rows(v)          # football names as on SportyBet
 home, away = (v[f"{s}_name"].fillna(v[f"{s}_abbr"]) for s in ("home", "away"))
 games = dict(zip(v["game_id"], home + " vs " + away))
-st.markdown(cards.cards_html(v, cards.playable_card if COLLEGE else cards.league_card), unsafe_allow_html=True)
+
+
+def _pick(r: dict) -> list[tuple[str, str]]:
+    """The card's pick in the Accumulator Builder: (key, side)."""
+    if COLLEGE:
+        return [(f"{LEAGUE}:{r['game_id']}:points", str(r["play"]).lower().replace(" ", ""))]
+    side = pick_of(r)[0]
+    return [(f"{LEAGUE}:{r['game_id']}:{side if LEAGUES[LEAGUE].get('three_way') else 'pick'}", side)]
+
+
+room = slip.card_list(v, cards.playable_card if COLLEGE else cards.league_card, _pick,
+                      f"league_{LEAGUE}")
 
 # ---------------------------------------------------------------- over / under (separate section)
 from nba_edge.leagues.totals import add_over_under, summary as _ou_summary  # noqa: E402
@@ -195,3 +208,5 @@ if LEAGUES[LEAGUE].get("three_way"):
             "Over 2.5": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
             "Home 2+ goals": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
             "Away 2+ goals": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1)})
+
+slip.add_buttons(room, lambda: V.acc_pool(V.key(), V.POOL_DAYS))

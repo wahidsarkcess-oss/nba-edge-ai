@@ -21,16 +21,10 @@ def _pool(days: int) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def _shut(db: str, days: int) -> set:
+def _shut(db: str) -> set:
     """Keys of the college winners that SportyBet probably locks: marked in the lists, otherwise like any leg."""
-    p = _pool(days)
+    p = _pool(V.POOL_DAYS)
     return set(p.loc[playable.shut(p), "key"]) if len(p) else set()
-
-
-@st.cache_data(ttl=600, show_spinner=False)
-def _goals():
-    from nba_edge.leagues.goals import screen
-    return screen()
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -51,7 +45,7 @@ def _slips():
 def _calibration():
     from nba_edge import acc_quality as Q
     try:
-        return Q.calibration_table(Q.calibration_rows(goals_df=_goals())), None
+        return Q.calibration_table(Q.calibration_rows(goals_df=V.goals(V.key()))), None
     except Exception as exc:  # noqa: BLE001 - the checks still run, calibration shows as unknown
         return {}, f"{type(exc).__name__}: {exc}"
 
@@ -64,8 +58,11 @@ def _checks(legs: pd.DataFrame):
 
 
 ICON_PAIR = {"same_match_linked": "🔗", "same_match_unlinked": "⛔", "same_team": "⚠️"}
-PAGE, ALL = 15, "All"
+PAGE, ALL, FILL = 15, "All", (3, 5, 10)
 USUAL_CHANCE, COLLEGE_CHANCE = 0.70, 0.65     # the slider's start, and where it goes for college Over/Unders
+# the most likely legs at 70% or more, one per match, on past days: docs/audit/09_ACCUMULATOR_QUALITY.md
+PAST = ("Slips like these have won less often: 3 legs 79% instead of 89%, 5 legs 59% instead of 83% (November 15 to "
+        "December 16).")
 
 
 def _more() -> None:
@@ -88,27 +85,45 @@ def _note(r: dict, shut: set) -> str:
     return " · SportyBet probably locks this winner" if r["key"] in shut else ""
 
 
+def _fill(new: list[tuple], size: int) -> None:
+    st.session_state[slip.KEY] = now = [*slip.legs(), *(k for k, _ in new)]
+    slip.remember(new)
+    if len(now) < size:
+        st.session_state["acc_short"] = (len(now), size)
+
+
+def fill_row(v: pd.DataFrame, allp: pd.DataFrame, shut: set, past: str) -> None:
+    """One tap fills the slip up to 3, 5 or 10 legs with the most likely selections of the list below, one per match.
+    Nothing picked is taken out, and winners that SportyBet probably locks are left alone. ``past``: how such slips did."""
+    picked = allp.loc[slip.legs()]
+    free = v[~v["key"].isin(shut) & ~v["match_key"].isin(picked["match_key"])].drop_duplicates("match_key")
+    st.caption("**Fill my slip** with the most likely ones below, one per match. The % is the stated chance that all of "
+               f"them win. {past}")
+    with st.container(horizontal=True, key="acc_fill"):
+        for size in FILL:
+            new = free.head(max(0, size - len(picked)))
+            chance = float(picked["prob"].prod() * new["prob"].prod())
+            tail = f" · {chance:.0%}" if chance >= .005 else " · under 1%"
+            if len(picked) + len(new) != size or picked["match_key"].duplicated().any():     # too few, or linked legs
+                tail = ""
+            st.button(f"{size} legs{tail}", key=f"acc_fill_{size}", on_click=_fill,
+                      args=(list(zip(new["key"], new["t"])), size), disabled=new.empty)
+    if short := st.session_state.pop("acc_short", None):
+        st.caption(f"Only {short[0]} instead of {short[1]}: the list has no more selections from other matches. Lower "
+                   "the minimum chance or choose another kind for more.")
+
+
 def add_list(v: pd.DataFrame, allp: pd.DataFrame, shut: set) -> None:
     """Tap-to-add list (works on phones, where the dropdown is hard to use): one button per selection, which takes the
     leg out again when it is tapped a second time."""
-    from nba_edge.linked_legs import can_link
-    picked = slip.legs()
-    rows = allp.loc[picked].to_dict("records") if picked else []
-    used = {r["match_key"] for r in rows}
-    unlinkable = {r["match_key"] for r in rows if not can_link(r.get("sport"), r.get("side"))}
-    show = st.session_state.get("acc_show", PAGE)
+    blocked, show = slip.blocker(allp), st.session_state.get("acc_show", PAGE)
     with st.container(border=True, key="acc_list"):
         for r in v.head(show).to_dict(orient="records"):
-            on = r["key"] in picked
-            same = not on and r["match_key"] in used and (r["match_key"] in unlinkable
-                                                          or not can_link(r.get("sport"), r.get("side")))
+            same = blocked(r)
             note = _note(r, shut) + (" · you have a leg from this game" if same else "")
             with st.container(horizontal=True, wrap=False, vertical_alignment="center", key=f"acc_row_{r['key']}"):
                 st.markdown(cards.leg_row(N.row(r), note), unsafe_allow_html=True, width="stretch")
-                st.button("Added" if on else "Add", key=f"acc_add_{r['key']}", on_click=slip.toggle, args=(r["key"],),
-                          icon=":material/check:" if on else ":material/add:", type="primary" if on else "secondary",
-                          disabled=same or (not on and len(picked) >= slip.MAX_LEGS),
-                          help="One leg per match for this market" if same else None)
+                slip.button(r, f"acc_add_{r['key']}", same)
         if len(v) > show:
             st.button(f"Show more ({len(v) - show:,} left)", key="acc_more", on_click=_more,
                       icon=":material/expand_more:")
@@ -122,6 +137,7 @@ def build():
     """The Build tab. Returns its slow last part (the leg checks and the history check), to run once everything else on
     the page is drawn, or None."""
     state = st.session_state
+    top = st.empty()                          # the slip so far, filled in once its chance is known
     head = st.container()                     # the quick filter needs the pool, which needs the days chosen below it
     ahead = state.get("acc_days", 5)
     with st.expander(f"Filters: next {ahead} day{'s' if ahead > 1 else ''}, "
@@ -130,8 +146,8 @@ def build():
             days = st.select_slider("Days ahead", options=[1, 2, 3, 4, 5], value=5, key="acc_days")
             min_p = st.slider("Minimum leg probability", 0.50, 0.99, 0.70, 0.01, format="%.2f", key="acc_min")
         more = st.container(horizontal=True, vertical_alignment="bottom")
-    p = _pool(days)
-    if p.empty:
+    p, whole = _pool(days), _pool(V.POOL_DAYS)     # the filters are for the list: picked legs can be from any day
+    if p.empty and not whole["key"].isin(slip.legs()).any():
         st.info("No upcoming selections in this window yet.", icon=":material/info:")
         return
     seen = N.rows(p)          # the same selections with team and league names as on SportyBet: for showing only
@@ -165,10 +181,10 @@ def build():
     if find:                  # found by either name: ESPN's (stored) or SportyBet's (shown)
         v = v[v["match"].str.contains(find, case=False, na=False, regex=False)
               | seen.loc[v.index, "match"].str.contains(find, case=False, na=False, regex=False)]
-    shut = _shut(V.key(), days)
+    shut = _shut(V.key())
     locked = v["key"].isin(shut)
     v = pd.concat([v[~locked], v[locked]])
-    said = f"{len(v):,} selections, most likely first."
+    said = f"{len(v):,} selections, most likely first." if len(v) else "No selection matches these filters."
     if locked.any():
         said += f" College winners that SportyBet probably locks ({int(locked.sum())}) are at the end."
     if kind == A.COLLEGE_POINTS:
@@ -177,10 +193,12 @@ def build():
     elif hidden := int(((kinds == A.COLLEGE_POINTS) & (p["prob"] < min_p)).sum()):
         said += f" {hidden} college Over/Unders are about 66% likely each: tap {A.COLLEGE_POINTS} to see them."
     st.caption(said)
-    allp, shown = p.set_index("key"), seen.set_index("key")
+    allp, shown = whole.set_index("key"), (seen if len(p) == len(whole) else N.rows(whole)).set_index("key")
     # legs live in session state so they survive filter changes and can be added with a tap (phones)
     state["acc_legs"] = [k for k in state.get("acc_legs", []) if k in allp.index]
-    add_list(v, allp, shut)
+    if len(v):
+        fill_row(v, allp, shut, PAST if kind in (ALL, "Football goals") else "")
+        add_list(v, allp, shut)
     with st.expander("About these selections", icon=":material/info:"):
         st.markdown(
             "- Winners and results appear about 24-36 hours before kick-off, football goals markets for all five "
@@ -205,6 +223,9 @@ def build():
                                 max_selections=slip.MAX_LEGS, key="acc_legs", format_func=leg_name,
                                 placeholder="Type a team")
     legs = allp.loc[[k for k in chosen if k in allp.index]].reset_index()
+    slip.remember(zip(legs["key"], legs["t"]))
+    n = f"**{len(legs)} leg{'s' if len(legs) != 1 else ''} picked**"
+    top.caption("Your slip is empty: tap Add on the picks you like." if legs.empty else f"{n} · [See them](#your-legs)")
     if legs.empty:
         st.info("Tap Add on the selections above. Your legs and their combined chance appear here.",
                 icon=":material/playlist_add:")
@@ -221,6 +242,8 @@ def build():
         st.error("These legs can't all win together (two legs from the same match rule each other out).",
                  icon=":material/error:")
         return
+    top.caption(f"{n} · **{c['prob']:.0%}** that {'all of them win' if len(legs) > 1 else 'it wins'} · "
+                "[See them](#your-legs)")
     with st.container(horizontal=True):
         st.metric("Legs", c["legs"], border=True)
         st.metric("Combined probability", f"{c['prob']:.1%}", border=True,
@@ -262,7 +285,7 @@ def build():
             quality_panel(legs, c)
             h = None
             if (legs["sport"] == "Soccer").any():        # it is about football goals picks only
-                h = A.history_check(_goals(), c["legs"], since=(datetime.now(UTC) - timedelta(days=120)).date())
+                h = A.history_check(V.goals(V.key()), c["legs"], since=(datetime.now(UTC) - timedelta(days=120)).date())
             if h:
                 st.caption(f"**History check:** over the last 120 days, a {c['legs']}-leg accumulator of each day's "
                            f"strongest soccer goals picks won **{h['wins']} of {h['days']} days ({h['win_rate']:.0%})**, "
@@ -367,8 +390,8 @@ def saved() -> None:
 def _replay():
     from nba_edge import acc_eval as E
     from nba_edge import acc_quality as Q
-    legs = E.history_legs(goals_df=_goals())
-    cal = Q.calibration_rows(goals_df=_goals())
+    legs = E.history_legs(goals_df=V.goals(V.key()))
+    cal = Q.calibration_rows(goals_df=V.goals(V.key()))
     return (E.replay_table(legs, cal_rows=cal), E.replay_table(legs, priced_only=True),
             str(legs["day"].min()) if len(legs) else None, str(legs["day"].max()) if len(legs) else None)
 

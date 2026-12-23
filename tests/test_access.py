@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from nba_edge import access
@@ -41,6 +42,33 @@ def _login(password: str) -> AppTest:
 
 def _texts(at: AppTest) -> str:
     return " ".join([m.value for m in at.markdown] + [c.value for c in at.caption] + [i.value for i in at.info])
+
+
+@pytest.mark.parametrize(("linked", "password", "title"), [
+    ("goals_screener", OWNER, "Goals Screener"), ("performance_record", PRO_PW, "Performance Record"),
+    ("goals_screener", PRO_PW, "Match Centre"),            # not in that menu: the start page, as without a link
+    ("no_such_page", OWNER, "Home"), ("", OWNER, "Home")])
+def test_a_link_opens_its_page_after_signing_in(gated, monkeypatch, linked, password, title):
+    monkeypatch.setattr(password_gate, "_linked_page", lambda: linked)
+    sent, real = [], st.switch_page
+    monkeypatch.setattr(st, "switch_page", lambda p, **kw: (sent.append(p.url_path), real(p, **kw)))
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    assert [t.label for t in at.text_input] == ["Password"] and not at.sidebar.children       # nothing before signing in
+    monkeypatch.setattr(password_gate, "_linked_page", lambda: "")       # the browser's address has changed by then
+    for typed in ("wrong", password):
+        at.text_input[0].input(typed)
+        at.button[0].click().run()
+    assert not at.exception and at.title[0].value == title
+    assert sent == ([linked] if title in ("Goals Screener", "Performance Record") else [])     # else no "page not found"
+    at.switch_page("app_pages/match_centre.py").run()                    # and it is followed only once
+    assert at.run().title[0].value == "Match Centre"
+
+
+def test_the_page_in_the_address(monkeypatch):
+    for url, page in (("https://x.streamlit.app/goals_screener", "goals_screener"), ("https://x.streamlit.app/~/+/leagues/", "leagues"),
+                      ("https://x.streamlit.app/", ""), ("https://x.streamlit.app", ""), (None, ""), (7, "")):
+        monkeypatch.setattr(password_gate, "st", SimpleNamespace(context=SimpleNamespace(url=url)))
+        assert password_gate._linked_page() == page
 
 
 # ------------------------------------------------------------------ rules (pure)

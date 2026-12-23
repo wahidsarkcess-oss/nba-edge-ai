@@ -10,7 +10,7 @@ import streamlit as st
 from nba_edge import sportybet_names as N
 from nba_edge import terminal as T
 from nba_edge.mixed_slip import kickoff_gh
-from nba_edge.ui import ghana, glass
+from nba_edge.ui import ghana, glass, slip
 from nba_edge.ui import terminal_view as V
 
 if not hasattr(T, "headline_prob"):   # Streamlit Cloud kept the modules from before an update: load the new files once
@@ -29,7 +29,8 @@ offset = {"Yesterday": (-1, -1), "Tomorrow": (1, 1), "Next 3 days": (0, 2)}.get(
 start, end = today + pd.Timedelta(days=offset[0]), today + pd.Timedelta(days=offset[1])
 
 allp = N.rows(V.predictions(db, start, end))          # names, order and scores as on SportyBet
-with st.container(horizontal=True, vertical_alignment="bottom"):
+with st.expander("More filters and a table view", icon=":material/tune:"), st.container(
+        horizontal=True, vertical_alignment="bottom"):
     conf = st.multiselect("Confidence", ["strong", "moderate", "lean", "toss-up"], key="term_pr_conf",
                           placeholder="Any confidence")
     comps = sorted(allp["competition"].dropna().unique()) if len(allp) else []
@@ -53,7 +54,18 @@ if view.empty:
 nba, fb = view[view["sport"] == "NBA"], view[view["sport"] == "Football"]
 pct = st.column_config.NumberColumn(format="percent")
 
-if layout != "Table":   # glass prediction cards: the same stored rows, one card per game
+
+def _pick(r: dict) -> list[tuple[str, str]]:
+    """The card's pick in the Accumulator Builder: (key, side)."""
+    if r["sport"] == "NBA":           # an upcoming game's card shows the combined chance when there is one
+        p = r["p_home"] if pd.isna(r["combined_p_home"]) else r["combined_p_home"]
+        return [(f"nba:{r['game_id']}:pick", "home" if p >= 0.5 else "away")]
+    side = max((s for s in ("home", "draw", "away") if pd.notna(r[f"p_{s}"])), key=lambda s: r[f"p_{s}"])
+    return [(f"{r['league']}:{r['game_id']}:{side}", side)]
+
+
+if layout != "Table":   # glass prediction cards: the same stored rows, one card per game, those still to play first
+    room = []
     for label, rows, k in (("NBA", nba, "pc_nba"), ("Football", fb, "pc_fb")):
         if len(rows):
             st.subheader(f"{label} · {len(rows)}")
@@ -64,9 +76,10 @@ if layout != "Table":   # glass prediction cards: the same stored rows, one card
                     st.caption(f"On {rec['games']} finished games with odds, the combined chance picked {c['won']:.0%} "
                                f"of winners and the model alone {m['won']:.0%} (average error {c['brier']:.3f} "
                                f"against {m['brier']:.3f}, lower is better).")
-            glass.prediction_cards(rows, key=k)
+            room += slip.card_list(rows.sort_values("status", kind="stable"), glass.prediction_card_html, _pick, k)
     st.caption("Gold cards are strong-confidence picks. Badges show team initials (no logos are stored). Values "
                "the system did not store show as Not available.")
+    slip.add_buttons(room, lambda: V.acc_pool(db, V.POOL_DAYS))
     st.stop()
 
 if len(nba):

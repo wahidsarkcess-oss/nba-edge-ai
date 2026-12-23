@@ -237,7 +237,8 @@ def test_the_navigation_is_parsed_never_run(tmp_path):
     nav = tmp_path / "app.py"
     nav.write_text('raise SystemExit("never executed")\n'
                    'PERSONAL_NAV = {"Lab": [P("app_pages/x.py", "X Page", ":material/x:", "Shows X.")]}\n')
-    assert K.nav(nav) == [{"section": "Lab", "path": "app_pages/x.py", "title": "X Page", "help": "Shows X."}]
+    assert K.nav(nav) == [{"section": "Lab", "path": "app_pages/x.py", "title": "X Page", "icon": ":material/x:",
+                           "help": "Shows X."}]
 
 
 # ---------------------------------------------------------------- read-only and freshness guard

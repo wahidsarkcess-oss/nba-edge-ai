@@ -5,6 +5,11 @@
 
 import streamlit as st
 
+from nba_edge.after_update import renew
+
+if renew() and len(st.session_state):   # before every other import: after an update they must find the new files, no reboot
+    st.rerun()                          # somebody had the app open: from the top, with this file as it is now
+
 from nba_edge.db import init_db
 
 st.set_page_config(page_title="NBA EDGE AI", page_icon=":material/sports_basketball:", layout="wide")
@@ -12,7 +17,7 @@ st.set_page_config(page_title="NBA EDGE AI", page_icon=":material/sports_basketb
 # Public deployment: nothing below runs until a password is entered. NBA_EDGE_APP_PASSWORD opens the personal
 # workspace, NBA_EDGE_PRO_PASSWORD (optional) opens NBA EDGE Pro (nba_edge/access.py).
 from nba_edge import access
-from nba_edge.ui.password_gate import require_password
+from nba_edge.ui.password_gate import LINK, require_password
 
 require_password()
 
@@ -78,6 +83,9 @@ PERSONAL_NAV = {
         P("app_pages/terminal_overview.py", "Home", ":material/space_dashboard:",
           "Today's NBA and football fixtures, predictions available, uncertainty warnings, data freshness and "
           "model health.", default=True),
+        P("app_pages/today.py", "Today (all sports)", ":material/today:",
+          "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
+          "the soccer goals Top 10."),
         P("app_pages/terminal_predictions.py", "Picks", ":material/online_prediction:",
           "Every stored prediction: win / draw / away chances, score and totals, confidence, model agreement and "
           "lineup status."),
@@ -117,9 +125,6 @@ PERSONAL_NAV = {
         P("app_pages/edge_today.py", "Today's Edge", ":material/bolt:",
           "The one page for game day: is there an edge yet, today's bets (often none), the lowest price worth "
           "taking, a check for your bookmaker's price and the record against Pinnacle's closing line."),
-        P("app_pages/today.py", "Today (all sports)", ":material/today:",
-          "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
-          "the soccer goals Top 10."),
         P("app_pages/search.py", "Search", ":material/search:",
           "Find any page by name or what it does, an NBA team by name, nickname or code, and the stored "
           "predictions for a team's recent and upcoming games."),
@@ -251,6 +256,10 @@ MAIN_PAGES = len(PERSONAL_NAV["Main"])
 page = st.navigation(PERSONAL_NAV if ROLE == access.PERSONAL else PRO_NAV, position="sidebar",
                      expanded=MAIN_PAGES if ROLE == access.PERSONAL else True)
 access.require_page(page)
+if _link := st.session_state.pop(LINK, ""):   # opened with a link to a page, then signed in: go there if the menu has it
+    _menu = [p for pages in PERSONAL_NAV.values() for p in pages] if ROLE == access.PERSONAL else PRO_NAV
+    if _named := next((p for p in _menu if p.url_path == _link != page.url_path), None):
+        st.switch_page(_named)
 if _go := st.session_state.pop("edge_search_go", ""):   # typed in the sidebar search box
     st.session_state["search_q"] = _go
     st.session_state["edge_search_close"] = True   # on a phone the Search page closes the menu drawer
@@ -262,6 +271,8 @@ with st.sidebar:
 from nba_edge import acc_quality, accumulator, mixed_slip, sportybet_names
 from nba_edge.leagues import playable
 from nba_edge.ui import cards, fresh, ghana, glass, palette, spotlight, theme, tour
+from nba_edge.ui import slip as picked
+from nba_edge.ui import terminal_view as view
 
 # Streamlit Cloud pulls new commits without restarting the Python process, so modules that were already
 # imported keep their old code. Reload the presentation modules whenever their file changed on disk.
@@ -272,9 +283,12 @@ fresh.reloaded(ghana)
 fresh.reloaded(glass)
 fresh.reloaded(palette)   # chart colours: pages read them by name, so a kept old copy would miss new ones
 fresh.reloaded(sportybet_names)
-for _rules in (playable, accumulator, mixed_slip, acc_quality):   # each after the ones it imports
+for _rules in (playable, accumulator, mixed_slip, acc_quality, picked, view):   # each after the ones it imports
     fresh.reloaded(_rules)
-theme.apply(page, theme.MOBILE_TABS if ROLE == access.PERSONAL else theme.PRO_TABS)
+if access.signed_in_role() == access.PERSONAL:   # also while previewing Pro, so that the legs are still there afterwards
+    picked.keep()
+theme.apply(page, theme.MOBILE_TABS if ROLE == access.PERSONAL else theme.PRO_TABS,
+            {picked.BUILDER: len(picked.waiting())})
 tour = fresh.reloaded(tour)
 tour.offer(ROLE == access.PERSONAL)   # first-visit walkthrough of the main pages, and "Take the tour" in the menu
 if ROLE == access.PERSONAL:   # small section label above the title ("NBA Centre", "Value Scanner", ...)

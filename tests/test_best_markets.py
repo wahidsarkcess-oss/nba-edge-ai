@@ -111,7 +111,7 @@ def test_page_shows_a_match_and_says_so_when_nothing_clears_the_bar(db_path, mon
     page = str(Path(__file__).resolve().parent.parent / "app_pages" / "best_markets.py")
     at = AppTest.from_file(page, default_timeout=60).run()
     assert not at.exception
-    text = " ".join(m.value for m in at.markdown)
+    text = " ".join(h.proto.body for h in at.get("html"))
     assert "Over 1.5 goals" in text and "82%" in text and "needs odds above 1.22" in text and "A &lt;b&gt;" in text
     at.multiselect(key="bm_lines").set_value(["u25"]).run()
     assert not at.exception and any("No game in this period" in i.value for i in at.info)

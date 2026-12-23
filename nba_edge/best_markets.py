@@ -20,6 +20,7 @@ every goal line (590 matches) and on NBA totals (191 games), checked Dec 22 2026
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -58,7 +59,8 @@ def goal_means(df: pd.DataFrame, now=None) -> pd.Series:
     if "updated_at" in df:   # only upcoming matches can have odds that are out of date
         at = pd.to_datetime(df["updated_at"], utc=True, errors="coerce", format="mixed")
         old = (df["status"] != "final") & ~((now - at) <= pd.Timedelta(hours=PC.MAX_ODDS_HOURS))
-    return pd.Series([None if o else PC.goals_mean(ln, a, b) for o, ln, a, b in
+    mean = lru_cache(maxsize=None)(PC.goals_mean)      # thousands of matches share a few hundred lines and prices
+    return pd.Series([None if o else mean(ln, a, b) for o, ln, a, b in
                       zip(old, df["total_line"], df["total_over"], df["total_under"])], index=df.index, dtype=float)
 
 

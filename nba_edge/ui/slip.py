@@ -1,39 +1,182 @@
 """The legs picked for the next accumulator, shared by every page that shows or changes them.
 
 They are the keys of the shared pool (``accumulator.pool``) in ``st.session_state["acc_legs"]``, which is also the key of
-the Accumulator Builder's own list. Nothing here predicts, saves or bets.
+the Accumulator Builder's own list. ``keep()``, called once per run by ``streamlit_app.py``, carries them from page to page
+(Streamlit forgets a widget's value on a page that does not draw the widget) and leaves them on this device in one small
+cookie, so closing the app does not lose them: only their keys and kick-off times, for two days at most, and no leg whose
+game has started. Nothing here predicts, saves an accumulator or bets.
 """
 
 from __future__ import annotations
 
+import os
+import re
+import time
+from collections.abc import Callable, Iterable
+
+import pandas as pd
 import streamlit as st
 from streamlit.errors import StreamlitPageNotFoundError
 
+from nba_edge import sportybet_names as N
+
+_edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 KEY = "acc_legs"
 MAX_LEGS = 20
+LOWEST = 0.50                         # no leg below this chance is offered anywhere: the lowest the Builder can be set to
 BUILDER, SPORTYBET = "app_pages/accumulator.py", "app_pages/mixed_slip.py"
+STARTS = "edge_leg_starts"            # {key: kick-off, in minutes since 1970} of the legs picked on this visit
+COOKIE, COOKIE_DAYS = "edge_legs", 2
+_READ = "edge_legs_read"              # this visit has already read the cookie
+_LEG = re.compile(r"([A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)+)@(\d{1,9})")      # one leg in the cookie, and nothing else
 
 
 def legs() -> list[str]:
     return list(st.session_state.get(KEY) or [])
 
 
-def toggle(key: str) -> None:
+def remember(starts: Iterable[tuple]) -> None:
+    """Keep the kick-off times of legs, given as (key, start) pairs."""
+    known = dict(st.session_state.get(STARTS) or {})
+    for key, start in starts:
+        t = pd.to_datetime(start, utc=True, errors="coerce")
+        if pd.notna(t):
+            known[key] = int(t.timestamp() // 60)
+    st.session_state[STARTS] = known
+
+
+def toggle(key: str, start=None) -> None:
     """Add the leg, or take it out again if it is picked. More than ``MAX_LEGS`` are never added."""
     now = legs()
     if key in now:
         st.session_state[KEY] = [k for k in now if k != key]
     elif len(now) < MAX_LEGS:
         st.session_state[KEY] = [*now, key]
+        remember([(key, start)])
 
 
 def clear() -> None:
     st.session_state[KEY] = []
 
 
-def link(path: str, label: str, icon: str) -> None:
+def waiting() -> list[str]:
+    """The picked legs without those whose game has started (as far as their kick-off is known)."""
+    starts, now = st.session_state.get(STARTS) or {}, time.time() / 60
+    return [k for k in legs() if starts.get(k, now + 1) > now]
+
+
+# ---------------------------------------------------------------- one leg per match, and the button to add one
+def blocker(pool: pd.DataFrame) -> Callable[[dict], bool]:
+    """A test for the rows of ``pool`` (indexed by key): does a picked leg from the same match rule this one out? One
+    leg per match, except full-time football legs, which the score model can combine."""
+    from nba_edge.linked_legs import can_link
+    picked = legs()
+    rows = pool[pool.index.isin(picked)].to_dict("records")
+    used = {r["match_key"] for r in rows}
+    alone = {r["match_key"] for r in rows if not can_link(r.get("sport"), r.get("side"))}
+
+    def blocked(r: dict) -> bool:
+        return r["key"] not in picked and r["match_key"] in used and (
+            r["match_key"] in alone or not can_link(r.get("sport"), r.get("side")))
+    return blocked
+
+
+def button(r: dict, key: str, blocked: bool = False, name: bool = False) -> None:
+    """Add this selection to the picked legs, or take it out again with a second tap. ``name=True``: the button fills the
+    width and says what it adds in SportyBet's words, or why it can't."""
+    picked = legs()
+    on = r["key"] in picked
+    label = "Added" if on else "Add"
+    if name:
+        label = "You have a leg from this game" if blocked else f"{label}: {N.row(r)['market']}"
+    st.button(label, key=key, on_click=toggle, args=(r["key"], r.get("t")),
+              icon=":material/check:" if on else ":material/add:", type="primary" if on else "secondary",
+              disabled=blocked or (not on and len(picked) >= MAX_LEGS), width="stretch" if name else "content",
+              help="One leg per match for this market" if blocked else None)
+
+
+def _more(place: str, shown: int) -> None:
+    st.session_state[f"{place}_shown"] = shown
+
+
+def card_list(rows: pd.DataFrame, html: Callable[[dict], str], picks: Callable[[dict], list[tuple[str, str]]], place: str,
+              first: int = 8) -> list:
+    """Draw a card (``html``) per row, the ``first`` ones and more on request, with room for Add buttons under each.
+    ``picks`` gives the pool key and the side of each pick the card shows. Pass the result to ``add_buttons``."""
+    room, shown = [], st.session_state.get(f"{place}_shown", first)
+    with st.container(key=f"edge_grid_{place}"):
+        for i, r in enumerate(rows.head(shown).to_dict("records")):
+            with st.container(key=f"edge_pick_{place}_{i}"):
+                st.html(html(r))
+                room.append((picks(r), f"{place}_add_{i}", st.container(horizontal=True)))
+    if len(rows) > shown:
+        st.button(f"Show more ({len(rows) - shown:,} left)", key=f"{place}_more", on_click=_more,
+                  args=(place, shown + 2 * first), icon=":material/expand_more:")
+    return room
+
+
+def add_buttons(room: list, get_pool: Callable[[], pd.DataFrame]) -> None:
+    """The Add buttons of ``card_list``, drawn last because the pool can take a few seconds. A pick gets one only if the
+    pool has exactly that pick, at ``LOWEST`` or more. If the pool has another side or line for the game, or a lower
+    chance, a short note says so; a game that has started (or is too far away) has neither."""
+    if not room:
+        return
+    try:
+        pool = get_pool().set_index("key", drop=False)
+    except Exception as exc:  # noqa: BLE001 - the cards themselves are already there
+        st.caption(f"The Add buttons could not be shown ({type(exc).__name__}: {exc}).")
+        return
+    blocked = blocker(pool)
+    rows = {r["key"]: r for r in pool.to_dict("records")}
+    for picks, name, place in room:
+        for i, (key, side) in enumerate(picks):
+            if (r := rows.get(key)) is None:
+                continue
+            with place:
+                if r["side"] != side:         # such as an NBA card with the combined chance: the Builder has the model's
+                    st.caption(f"The Builder has {N.row(r)['market']} for this game, so no Add button.")
+                elif not r["prob"] >= LOWEST:
+                    st.caption(f"Under {LOWEST:.0%} in the Builder, so no Add button.")
+                else:
+                    button(r, f"{name}_{i}", blocked(r), name=True)
+
+
+# ---------------------------------------------------------------- from page to page, and until the next visit
+def _on_device() -> str | None:
+    return st.context.cookies.get(COOKIE)     # None without a browser (tests, bare mode)
+
+
+def _cookie() -> str:
+    """The cookie's value: "key@minutes" of every leg still to start (0: start unknown), joined by "~"."""
+    starts = st.session_state.get(STARTS) or {}
+    return "~".join(x for k in waiting() if _LEG.fullmatch(x := f"{k}@{starts.get(k, 0)}"))
+
+
+def _read(value) -> dict[str, int]:
+    """{key: minutes} of a cookie's legs that have not started, in the order they were picked."""
+    found = [m for x in str(value or "").split("~")[:MAX_LEGS] if (m := _LEG.fullmatch(x))]
+    return {m[1]: int(m[2]) for m in found if int(m[2]) == 0 or int(m[2]) > time.time() / 60}
+
+
+def keep() -> None:
+    """Once per run, before the page: bring back the legs this device had, keep the picked ones on every page, and
+    leave them on this device for the next visit."""
+    s = st.session_state
+    if not s.get(_READ):
+        s[_READ] = True
+        if KEY not in s and (back := _read(_on_device())):
+            s[KEY], s[STARTS] = list(back), {k: m for k, m in back.items() if m}
+    if KEY in s:
+        s[KEY] = legs()
+    value = _cookie()
+    with st.container(key="edge_keep"):       # hidden; always there, so that nothing on the page moves
+        st.html(f"<script>document.cookie = '{COOKIE}={value}; Max-Age={COOKIE_DAYS * 86400 if value else 0}; "
+                "Path=/; SameSite=Lax';</script>", unsafe_allow_javascript=True)
+
+
+def link(path: str, label: str, icon: str, **kw) -> None:
     """A link to another page of the app, or nothing if this menu does not have that page."""
     try:
-        st.page_link(path, label=label, icon=icon)
+        st.page_link(path, label=label, icon=icon, **kw)
     except StreamlitPageNotFoundError:
         pass

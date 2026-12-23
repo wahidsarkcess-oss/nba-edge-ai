@@ -3,6 +3,7 @@ football fixtures, how many have a stored prediction, games carrying uncertainty
 is and the health of the models. Stored records only."""
 
 import importlib
+import re
 
 import pandas as pd
 import streamlit as st
@@ -11,7 +12,7 @@ from nba_edge import sportybet_names as N
 from nba_edge import terminal as T
 from nba_edge.active_models import short_version
 from nba_edge.mixed_slip import kickoff_gh
-from nba_edge.ui import ghana, glass
+from nba_edge.ui import cards, ghana, glass, slip, theme
 from nba_edge.ui import terminal_view as V
 
 if not hasattr(T, "headline_prob"):   # Streamlit Cloud kept the module from before an update: load the new file once
@@ -30,22 +31,76 @@ def _glance(db_key: str, hour: str):
     return E.K.briefing(pool_fn=lambda days: V.acc_pool(db_key, days), include_slips=storage.configured())
 
 
-# ---- today at a glance: the same read-only briefing as "What's today looking like?" in the AI System Operator
-with st.container(border=True, key="term_ov_glance"):
+# ---- today at a glance: the same read-only briefing as "What's today looking like?" in the AI System Operator, short:
+# what needs a look first, the strongest selections with a button each, and the long lines folded away
+GO_TO = (("app_pages/terminal_predictions.py", "Picks", ":material/online_prediction:"),
+         ("app_pages/best_markets.py", "Best Markets", ":material/verified_user:"),
+         ("app_pages/risky_picks.py", "Risky Picks", ":material/local_fire_department:"),
+         ("app_pages/leagues.py", "More Leagues", ":material/sports:"),
+         ("app_pages/goals_screener.py", "Goals Screener", ":material/sports_soccer:"),
+         ("app_pages/price_check.py", "Price Check", ":material/price_check:"),
+         ("app_pages/terminal_performance.py", "Results", ":material/query_stats:"),
+         ("app_pages/ai_operator.py", "Ask the AI Operator", ":material/smart_toy:"))
+
+
+def _bullets(lines: list[str]) -> str:
+    return "\n".join(f"    - {x.strip()}" if x.startswith("  ") else f"- {x}" for x in lines)
+
+
+def _strongest(keys: list[str]) -> None:
+    """The briefing's strongest selections with their Add buttons (the picked legs are shared with the Builder)."""
+    pool = V.acc_pool(db, V.POOL_DAYS)
+    pool = pool.set_index("key", drop=False)
+    keys = [k for k in keys if k in pool.index]           # the pool can be a few minutes newer than the summary
+    if not keys:
+        return
+    st.subheader("Strongest today", anchor=False)
+    blocked = slip.blocker(pool)
+    with st.container(border=True, key="home_strongest"):
+        for r in N.rows(pool.loc[keys]).to_dict("records"):
+            with st.container(horizontal=True, wrap=False, vertical_alignment="center", key=f"acc_row_{r['key']}"):
+                st.markdown(cards.leg_row(r), unsafe_allow_html=True, width="stretch")
+                slip.button(r, key=f"home_add_{r['key']}", blocked=blocked(r))
+    guessed = pool.loc[keys, "source"] == "goals screener"
+    if guessed.any():
+        st.caption(f"{'These' if guessed.all() else 'The football ones of these'} are goals-screener estimates, not "
+                   "saved predictions.")
+    n = len(slip.waiting())
+    slip.link(slip.BUILDER, f"Your {n} picked leg{'s' if n > 1 else ''} in the Accumulator Builder" if n else
+              "More selections in the Accumulator Builder", ":material/playlist_add_check:")
+
+
+def _glance_card() -> None:
     try:
         g = _glance(db, pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d %H"))
-        st.markdown(f"**Today at a glance** · {g.title.removeprefix('Daily briefing: ')}")
-        st.markdown("\n".join(f"    - {x.strip()}" if x.startswith("  ") else f"- {x}" for x in g.lines))
-        if g.table is not None and len(g.table):
-            with st.expander("Today's strongest selections", icon=":material/format_list_numbered:"):
-                st.dataframe(g.table, hide_index=True, width="stretch", column_config={
-                    "Stated chance": st.column_config.NumberColumn(format="percent"),
-                    "Price": st.column_config.NumberColumn(format="%.2f")})
-        st.caption("The system's existing predictions and stored records; nothing is predicted or saved here.")
-        st.page_link("app_pages/ai_operator.py", label="Ask the AI System Operator", icon=":material/smart_toy:")
+        keys = list(getattr(g, "keys", ()))     # a summary kept from before an update has none
+        rest = g.lines[1 + len(keys):]
+        long = [x for x in rest if x.startswith(("Left out:", "Yesterday", "Data:"))]
+        first = re.sub(r"^Today \([^)]*\): ", "", g.lines[0]).removesuffix(" Strongest, one per match:")
+        short = [first[:1].upper() + first[1:], *(x for x in rest if x not in long),
+                 *(x.split(". ")[0].rstrip(".") + "." for x in long if x.startswith("Data:"))]
+        with st.container(border=True, key="term_ov_glance"):
+            st.markdown(f"**Today at a glance** · {g.title.removeprefix('Daily briefing: ')}")
+            st.markdown(_bullets(short))
+            with st.expander("Yesterday's results and more", icon=":material/history:"):
+                st.markdown(_bullets(long))
+                if g.table is not None and len(g.table):
+                    st.markdown("**Today's strongest selections**")
+                    st.dataframe(g.table, hide_index=True, width="stretch", column_config={
+                        "Stated chance": st.column_config.NumberColumn(format="percent"),
+                        "Price": st.column_config.NumberColumn(format="%.2f")})
+            st.caption("The system's existing predictions and stored records; nothing is predicted or saved here.")
+        _strongest(keys)
     except Exception as exc:  # noqa: BLE001 - the home page must always open
         st.caption(f"Today at a glance could not be shown ({type(exc).__name__}: {exc}). The rest of the page is "
                    "unaffected.")
+
+
+_glance_card()
+st.subheader("Go to", anchor=False)
+theme.tiles(GO_TO, "home")
+
+st.subheader("The day's games", anchor=False)
 today = T.et_day()
 day = V.day_picker("term_ov_day", today)
 st.caption(f"Games from {ghana.hours(day)}. Read-only: nothing here places a bet.")
@@ -77,8 +132,6 @@ if len(best):
     st.html(glass.prediction_cards_html(best))
     st.page_link("app_pages/terminal_predictions.py", label="Every prediction for this day",
                  icon=":material/online_prediction:")
-st.page_link("app_pages/risky_picks.py", label="Risky football picks (up to ten a day)",
-             icon=":material/local_fire_department:")
 
 tab_fx, tab_warn, tab_fresh, tab_model = st.tabs(
     ["Fixtures", "Uncertainty", "Data freshness", "Model health"],

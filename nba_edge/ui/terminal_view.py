@@ -3,7 +3,8 @@ heavier engines and small tables. Read-only: nothing here writes, places bets or
 
 from __future__ import annotations
 
-from datetime import date
+import os
+from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 import streamlit as st
@@ -12,6 +13,7 @@ from nba_edge import terminal as T
 from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui.data import db_key
 
+_edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 KIND_BADGE = {"prediction": ("Prediction", "blue", ":material/schedule:"),
               "settled": ("Settled result", "green", ":material/task_alt:"),
               "hypothetical": ("Hypothetical", "orange", ":material/science:")}
@@ -163,10 +165,29 @@ def movement(db: str, game_id: str) -> pd.DataFrame:
     return M.book_movement(game_id)
 
 
+@st.cache_data(ttl=600, show_spinner="Screening football fixtures...")
+def goals(db: str) -> pd.DataFrame:
+    """Every football fixture with the goals screener's estimates (``leagues.goals.screen``): the slowest part of several
+    pages, worked out once for all of them."""
+    from nba_edge.leagues.goals import screen
+    return screen()
+
+
+POOL_DAYS = 5
+
+
 @st.cache_data(ttl=600, show_spinner="Collecting selections...")
-def acc_pool(db: str, days: int) -> pd.DataFrame:
+def _acc_pool(db: str) -> tuple[datetime, pd.DataFrame]:
     from nba_edge import accumulator as A
-    return A.pool(days)
+    now = datetime.now(UTC)
+    return now, A.pool(POOL_DAYS, now=now, goals=lambda: goals(db))
+
+
+def acc_pool(db: str, days: int) -> pd.DataFrame:
+    """The shared pool of selections (``accumulator.pool``) for the next ``days`` days, at most five. It is collected
+    once for the longest window; a shorter one is a part of it."""
+    now, p = _acc_pool(db)
+    return p if days >= POOL_DAYS else p[p["t"] <= now + timedelta(days=days)].reset_index(drop=True)
 
 
 @st.cache_data(ttl=60, show_spinner=False)

@@ -254,9 +254,13 @@ def db(db_path, late):  # noqa: F811 - the imported fixture
     return db_path
 
 
+def _cards(at) -> str:
+    return "".join(h.proto.body for h in at.get("html") if "edge-teams" in h.proto.body)
+
+
 def test_today_shows_the_clearest_over_unders_first(db):
     stored, at = _stored(db), _open("today")
-    [shown] = [m.value for m in at.markdown if "Auburn Tigers" in m.value]
+    shown = _cards(at)
     assert shown.index("Over 141.5") < shown.index("Under 155.5") < shown.index("Duke Blue Devils")
     assert "SportyBet probably locks it" in shown and "price 1.25 at DraftKings" in shown
     assert any("7 points safer than that line. About 2 out of 3 land." in c.value for c in at.caption)
@@ -267,14 +271,18 @@ def test_today_counts_the_games_it_leaves_out(db, late):  # noqa: F811 - the imp
     for i in range(6):
         _put(db, f"m{i}", f"Team{i} One", f"Team{i} Two", t=late, pred=(80. + i, 70.))
     at = _open("today")
-    [shown] = [m.value for m in at.markdown if "Auburn Tigers" in m.value]
-    assert shown.count('class="edge-teams"') == 8 and "Duke Blue Devils" not in shown
-    assert any(c.value == "The 8 clearest of 9 games - all of them on More Leagues." for c in at.caption)
+    assert _cards(at).count('class="edge-teams"') == 6 and "Duke Blue Devils" not in _cards(at)
+    assert any(c.value == "The 6 clearest of 9 games. Tap College basketball at the top to see them all."
+               for c in at.caption)
+    at.pills(key="td_show").set_value("College basketball").run()                          # 8 at first, then the rest
+    assert _cards(at).count('class="edge-teams"') == 8 and "Duke Blue Devils" not in _cards(at)
+    at.button(key="ncaab_more").click().run()
+    assert _cards(at).count('class="edge-teams"') == 9 and "Duke Blue Devils" in _cards(at) and not at.exception
 
 
 def test_more_leagues_shows_the_picks_and_their_record(db):
     at = _open("leagues", lg_league="ncaab")
-    [shown] = [m.value for m in at.markdown if "Auburn Tigers" in m.value]
+    shown = _cards(at)
     assert "Over 141.5" in shown and "Under 155.5" in shown and "Pick <b>Duke Blue Devils</b>" in shown
     numbers = {m.label: m.value for m in at.metric}
     assert (numbers["O/U picks"], numbers["O/U record"], numbers["O/U hit rate"]) == ("4", "1-1", "50.0%")
@@ -283,14 +291,14 @@ def test_more_leagues_shows_the_picks_and_their_record(db):
                      ].tolist() == ["Over 141.5", .66, 148.5, 160]
     assert "Prob." not in table and "Duke Blue Devils vs Army Black Knights" not in table.index
     at.toggle(key="lg_odds").set_value(True).run()
-    assert not at.exception and not any("Duke Blue Devils" in m.value for m in at.markdown)
-    assert any("Auburn Tigers" in m.value for m in at.markdown)        # it has a line, though the winner has no price
+    assert not at.exception and "Duke Blue Devils" not in _cards(at)
+    assert "Auburn Tigers" in _cards(at)                               # it has a line, though the winner has no price
 
 
 def test_more_leagues_on_a_day_that_is_over(db, late):  # noqa: F811 - the imported fixture
     day = (late - timedelta(days=3, hours=5)).date().isoformat()
     at = _open("leagues", lg_league="ncaab", lg_day_ncaab=day)
-    [shown] = [m.value for m in at.markdown if "Yale Bulldogs" in m.value]
+    shown = _cards(at)
     assert shown.count("Won</span>") == 3 and shown.count("Lost</span>") == 1              # both winners, one Over
     table = at.dataframe[-1].value.set_index("Game")
     assert table["Final total"].tolist() == [142, 130] and table["Correct"].tolist() == ["✅", "❌"]

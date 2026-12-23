@@ -74,13 +74,14 @@ def nba_games(now, hours: float = 96, db_path: Path | None = None) -> pd.DataFra
 
 def _centre(q: pd.DataFrame, first: str, second: str, sd: float) -> float | None:
     """Median over bookmakers of the total (or home margin) their latest main line and prices point to."""
-    out = []
-    for _, d in q.groupby("bookmaker"):
-        last = d[d["snapshot_id"] == d["snapshot_id"].iloc[-1]].drop_duplicates("selection", keep="last")
-        s = last.set_index("selection")
-        if not {first, second} <= set(s.index):
+    out, books = [], {}
+    for book, *quote in zip(*(q[c] for c in ("bookmaker", "snapshot_id", "selection", "line", "decimal_odds"))):
+        books.setdefault(book, []).append(quote)
+    for book, quotes in books.items():
+        last = {selection: (line, odds) for snap, selection, line, odds in quotes if snap == quotes[-1][0]}
+        if pd.isna(book) or not {first, second} <= set(last):
             continue
-        a, b, line = (float(x) for x in (s.at[first, "decimal_odds"], s.at[second, "decimal_odds"], s.at[first, "line"]))
+        a, b, line = float(last[first][1]), float(last[second][1]), float(last[first][0])
         if not (a > 1 and b > 1 and math.isfinite(line)):
             continue
         p = (1 / a) / (1 / a + 1 / b)

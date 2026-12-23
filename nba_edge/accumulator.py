@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -78,12 +79,12 @@ def _saved_goals(db_path) -> dict:
     return {(r["league"], str(r["game_id"]), r["market"]): r for r in p.to_dict(orient="records")}
 
 
-def _soccer_goals(now, end, db_path) -> pd.DataFrame:
+def _soccer_goals(now, end, db_path, goals=None) -> pd.DataFrame:
     """Goals legs. A market with a saved goals prediction (made ~36 h before kick-off) shows that record's
     probability, price and kick-off (source "goals record", traceable like the model's result legs); every other
     market shows the screener's current estimate (source "goals screener", not traceable)."""
     from nba_edge.leagues.goals import EXTRA, MARKETS, leg_price, screen
-    df = screen(db_path=db_path)
+    df = goals() if goals else screen(db_path=db_path)
     if df.empty:
         return pd.DataFrame(columns=COLS)
     up = df[(df["status"] == "scheduled") & (df["t"] > now) & (df["t"] <= end)]
@@ -256,11 +257,13 @@ def _nba_prices(p: pd.DataFrame, db_path) -> dict:
     return {k: float(v) for k, v in best.items()}
 
 
-def pool(days: int = 5, now: datetime | None = None, db_path: Path | None = None) -> pd.DataFrame:
-    """Every selectable leg tipping off in the next ``days`` days, most likely first."""
+def pool(days: int = 5, now: datetime | None = None, db_path: Path | None = None,
+         goals: Callable[[], pd.DataFrame] | None = None) -> pd.DataFrame:
+    """Every selectable leg tipping off in the next ``days`` days, most likely first. ``goals`` can give a stored
+    ``leagues.goals.screen()`` table, so that the pages of the app do not each work it out again."""
     now = now or datetime.now(UTC)
     end = now + timedelta(days=days)
-    parts = [f(now, end, db_path) for f in (_nba_picks, _league_picks, _soccer_goals)]
+    parts = [_nba_picks(now, end, db_path), _league_picks(now, end, db_path), _soccer_goals(now, end, db_path, goals)]
     parts = [x for x in parts if not x.empty]
     if not parts:
         return pd.DataFrame(columns=COLS)

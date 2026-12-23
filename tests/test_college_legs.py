@@ -332,7 +332,7 @@ def test_an_update_reaches_a_running_app(monkeypatch):
     fresh.reloaded(A)
     assert done == [A]
     main = (ROOT / "streamlit_app.py").read_text(encoding="utf-8")
-    assert "for _rules in (playable, accumulator, mixed_slip, acc_quality):" in main
+    assert "for _rules in (playable, accumulator, mixed_slip, acc_quality, picked, view):" in main
 
 
 def test_the_phones_tab_bar_is_not_caught_in_a_moving_box():

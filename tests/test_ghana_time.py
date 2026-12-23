@@ -122,7 +122,7 @@ def test_the_phone_messages_say_the_same_time(db, late, monkeypatch):
 
 
 def test_nba_games_on_the_today_page(db, late):
-    html = next(m.value for m in _open("today").markdown if "Boston Celtics" in m.value)
+    html = next(h.proto.body for h in _open("today").get("html") if "Boston Celtics" in h.proto.body)
     assert f"{kickoff_gh(late)} (Ghana time) · pick <b>Boston Celtics</b>" in html
     assert late.astimezone(ghana.ET).date().isoformat() not in html
 
@@ -133,7 +133,7 @@ def test_other_leagues_list_us_dates_and_show_ghana_time(db_path):
     assert daily.predict("ncaab", db_path, college.NOW) == 1
     at = _open("leagues", lg_league="ncaab")
     assert at.selectbox(key="lg_day_ncaab").value == "2025-12-13"                       # the evening of the 13th there
-    [card] = [m.value for m in at.markdown if "edge-teams" in m.value]
+    [card] = [h.proto.body for h in at.get("html") if "edge-teams" in h.proto.body]
     assert 'T11<span class="at">vs</span>T0' in card and "Sun Dec 14 0:30 (Ghana time)" in card     # home first
     assert at.dataframe[-1].value[["Game", "Start (Ghana)"]].to_numpy().tolist() == [["T11 vs T0", "Sun Dec 14 0:30"]]
 

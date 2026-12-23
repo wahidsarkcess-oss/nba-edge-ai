@@ -354,14 +354,15 @@ def test_prediction_cards_show_stored_values_only(seeded, monkeypatch):
 
 def test_accumulator_hands_legs_to_the_builder_without_saving(db_path, monkeypatch):
     from nba_edge import accumulator as A
+    soon = pd.Timestamp.now(tz="UTC") + pd.Timedelta(hours=3)
     legs = pd.DataFrame([
         {"key": "soccer:1:over", "match_key": "soccer:1", "sport": "Soccer", "competition": "Premier League",
-         "match": "A v B", "t": pd.Timestamp("2030-01-01T15:00Z"), "market": "Over 1.5 goals", "side": "over",
+         "match": "A v B", "t": soon, "market": "Over 1.5 goals", "side": "over",
          "prob": 0.8, "price": 1.3, "source": "goals", "value": None, "beats_market": False},
         {"key": "nba:2:home", "match_key": "nba:2", "sport": "NBA", "competition": "NBA", "match": "C @ D",
-         "t": pd.Timestamp("2030-01-01T23:00Z"), "market": "D to win", "side": "home", "prob": 0.7, "price": 1.5,
+         "t": soon, "market": "D to win", "side": "home", "prob": 0.7, "price": 1.5,
          "source": "model", "value": None, "beats_market": False}])
-    monkeypatch.setattr(A, "pool", lambda days=5, now=None, db_path=None: legs)
+    monkeypatch.setattr(A, "pool", lambda days=5, now=None, db_path=None, goals=None: legs)
     saved = []
     monkeypatch.setattr(A, "save_slip", lambda *a, **k: saved.append(a))
     at = _goto(_app(), "terminal_accumulators")
