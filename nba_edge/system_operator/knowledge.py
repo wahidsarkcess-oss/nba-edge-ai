@@ -51,6 +51,7 @@ class Answer:
     lines: list[str] = field(default_factory=list)
     table: pd.DataFrame | None = None
     source: str = ""
+    keys: list[str] = field(default_factory=list)     # the shared pool's keys of the selections listed, if any
 
 
 # ---------------------------------------------------------------- recognising a question
@@ -163,7 +164,7 @@ def _pct(x) -> str:
 
 # ---------------------------------------------------------------- pages
 def nav(nav_file: Path | None = None) -> list[dict]:
-    """[{section, title, path, help}] for every page of the personal workspace, read from the navigation in
+    """[{section, title, path, icon, help}] for every page of the personal workspace, read from the navigation in
     ``streamlit_app.py`` (its source is parsed, never run)."""
     tree = ast.parse(Path(nav_file or NAV_FILE).read_text(encoding="utf-8"))
     out = []
@@ -178,7 +179,7 @@ def nav(nav_file: Path | None = None) -> list[dict]:
                     continue
                 vals = [a.value if isinstance(a, ast.Constant) else None for a in call.args[:4]]
                 if all(isinstance(v, str) for v in vals):
-                    out.append({"section": section, "path": vals[0], "title": vals[1], "help": vals[3]})
+                    out.append({"section": section, "path": vals[0], "title": vals[1], "icon": vals[2], "help": vals[3]})
     return out
 
 
@@ -488,7 +489,7 @@ def briefing(db_path=None, now=None, saved_loaders=None, pool_fn=None, include_s
 def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, include_slips: bool = True) -> Answer:
     """Today's strongest existing selections, yesterday's settled results, slips still pending and stale data. Each
     part is read on its own: one that cannot be read is said plainly and the others are still shown."""
-    lines, table = [], None
+    lines, table, keys = [], None, []
     w = _today_window(now)
     day_label = w.label.removeprefix("today ").strip("()")                  # "Fri 18 Dec, Africa/Accra time"
     # 1. today's strongest selections: the existing pool, one per match, most likely first (nothing is predicted)
@@ -512,6 +513,7 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
                 screener = r.get("source") == "goals screener"
                 note = " - goals-screener estimate, not a saved prediction" if screener else ""
                 lines.append(f"  {r['match']} - {r['market']}: {_pct(r['prob'])}{price}{note}")
+                keys.append(r["key"])
             top = best.head(10)
             table = pd.DataFrame({"Kick-off (Ghana)": pd.to_datetime(top["t"], utc=True).dt.strftime("%H:%M"),
                                   "Sport": top["sport"], "Match": top["match"], "Selection": top["market"],
@@ -561,7 +563,7 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
     day = _now(now).astimezone(ZoneInfo(w.tz))
     return Answer("briefing", f"Daily briefing: {day:%A %d %B %Y}", lines, table,
                   "The system's existing predictions and stored records only; nothing new is predicted, saved or "
-                  "sent. Ask 'Give me 5 legs for today' to build a slip from today's selections.")
+                  "sent. Ask 'Give me 5 legs for today' to build a slip from today's selections.", keys)
 
 
 def _help_answer() -> Answer:

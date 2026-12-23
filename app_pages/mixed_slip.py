@@ -24,9 +24,9 @@ from nba_edge.ui import terminal_view as V
 
 access.require("internal_pages")
 
-# The Accumulator Builder keeps its picked legs in "acc_legs" and its day window in "acc_days". Streamlit forgets a
-# widget's value on pages that do not draw that widget, so both are re-stored here unchanged (same keys, same order,
-# same window) to survive this page's reruns and the way back. No other Accumulator setting is touched.
+# The Accumulator Builder keeps its picked legs in "acc_legs" and the day window of its list in "acc_days". Streamlit
+# forgets a widget's value on pages that do not draw that widget, so both are re-stored here unchanged (same keys, same
+# order, same window) to survive this page's reruns and the way back. No other Accumulator setting is touched.
 st.session_state["acc_legs"] = list(st.session_state.get("acc_legs") or [])
 LEGS = st.session_state["acc_legs"]
 _days = st.session_state.get("acc_days", 5)
@@ -66,8 +66,8 @@ st.caption("Turn the legs you picked in the Accumulator Builder into one slip to
 st.warning(NOT_VERIFIED, icon=":material/gpp_maybe:")
 
 
-def _pool(days: int) -> pd.DataFrame:
-    return V.acc_pool(V.key(), days)     # one cached pool shared by every page that shows selections
+def _pool() -> pd.DataFrame:
+    return V.acc_pool(V.key(), V.POOL_DAYS)     # one cached pool shared by every page that shows selections
 
 
 def _odds_key(key: str) -> str:
@@ -422,7 +422,7 @@ def _builder(load_error: str | None) -> None:
         picked_legs.link(picked_legs.BUILDER, "Open the Accumulator Builder", ":material/playlist_add_check:")
         return
     readable = [k for k in LEGS if isinstance(k, str) and k.strip()]
-    slip, missing = M.build(readable, _pool(DAYS))
+    slip, missing = M.build(readable, _pool())
     shown = N.rows(slip)            # football names as on SportyBet, for showing only: a saved slip keeps its own
     _remember(shown)
     missing = [k for k in LEGS if k not in readable] + missing
@@ -446,6 +446,21 @@ def _builder(load_error: str | None) -> None:
                       help="Product of the stored reference prices. Not SportyBet's odds.")
             st.metric("Combined SportyBet odds (you entered)", _fmt(s["sportybet_odds"]), border=True,
                       help="Product of the SportyBet odds you typed for every leg.")
+    usable = v[~v["blocking"]]
+    checklist = M.checklist_text(usable)
+    if checklist:
+        st.caption("Legs to add on SportyBet, in SportyBet's own words (tap the copy icon, then add each leg on "
+                   "SportyBet and check its total):" if ready else
+                   "Legs to add on SportyBet, in SportyBet's own words. Tap the copy icon, find each leg there and "
+                   "type its odds below. The slip is not ready until every leg has its odds:" if len(usable) == total
+                   else
+                   "Legs that have passed so far. The slip is not ready, so this is not the whole slip:")
+        st.code(checklist, language=None, wrap_lines=True)
+        st.caption(f"SportyBet's wording was read on its public pages on {M.SPORTYBET_WORDING_CHECKED} (college "
+                   f"basketball: in its app on {M.COLLEGE_WORDING_CHECKED}) and can change. Football teams and leagues "
+                   "are named as SportyBet writes them, where the app knows it. Times are Ghana time, the same as "
+                   "SportyBet Ghana shows.")
+
     if ready:
         st.success("Every picked leg passed the app's checks and has SportyBet odds. Recreate this slip on SportyBet "
                    "and compare SportyBet's total before you book. The app has not checked it with SportyBet.",
@@ -494,16 +509,6 @@ def _builder(load_error: str | None) -> None:
     st.dataframe(table, hide_index=True, width="stretch", key="mix_table",
                  column_config={"Reference price (app)": st.column_config.NumberColumn(format="%.2f"),
                                 "SportyBet odds (you entered)": st.column_config.NumberColumn(format="%.2f")})
-    usable = v[~v["blocking"]]
-    checklist = M.checklist_text(usable)
-    if checklist:
-        st.caption("Legs to add on SportyBet, in SportyBet's own words (tap the copy icon, then add each leg on "
-                   "SportyBet and check its total):" if ready else
-                   "Legs that have passed so far. The slip is not ready, so this is not the whole slip:")
-        st.code(checklist, language=None, wrap_lines=True)
-        st.caption(f"SportyBet's wording was read on its public pages on {M.SPORTYBET_WORDING_CHECKED} (college "
-                   f"basketball: in its app on {M.COLLEGE_WORDING_CHECKED}) and can change. Football teams and leagues are named as SportyBet writes them, where the app knows it. "
-                   "Times are Ghana time, the same as SportyBet Ghana shows.")
     st.caption(f"{s['limitation']} Market names above are plain descriptions; SportyBet's own wording can differ. "
                "Reference prices come from the app's odds source, not SportyBet. Nothing on this page places a bet "
                "or moves money.")

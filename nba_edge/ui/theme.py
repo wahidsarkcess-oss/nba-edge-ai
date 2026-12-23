@@ -12,14 +12,16 @@ from __future__ import annotations
 from pathlib import Path
 
 import streamlit as st
+from streamlit.errors import StreamlitPageNotFoundError
 
-# bottom tab bar on phones: (page file, label, icon)
+# bottom tab bar on phones: (page file, label, icon). From the day's picks to the slip, then everything else: "More" opens
+# the Search page, which lists every page of the app
 MOBILE_TABS = (
     ("app_pages/terminal_overview.py", "Home", ":material/space_dashboard:"),
-    ("app_pages/terminal_predictions.py", "Picks", ":material/online_prediction:"),
-    ("app_pages/best_markets.py", "Best", ":material/verified_user:"),
-    ("app_pages/price_check.py", "Price", ":material/price_check:"),
-    ("app_pages/terminal_performance.py", "Results", ":material/query_stats:"),
+    ("app_pages/today.py", "Today", ":material/today:"),
+    ("app_pages/accumulator.py", "Builder", ":material/playlist_add_check:"),
+    ("app_pages/mixed_slip.py", "My Slips", ":material/receipt:"),
+    ("app_pages/search.py", "More", ":material/apps:"),
 )
 PRO_TABS = (
     ("app_pages/match_centre.py", "Games", ":material/stadium:"),
@@ -62,17 +64,31 @@ GLASS_JS = """<script>
 </script>"""
 
 
-def apply(current_page=None, tabs=MOBILE_TABS) -> None:
+def apply(current_page=None, tabs=MOBILE_TABS, counts: dict[str, int] | None = None) -> None:
     """Inject the app styles and the phone tab bar (call once per run, before ``page.run()``).
-    ``current_page`` (the ``st.navigation`` result) highlights its tab; ``tabs`` are the role's tab pages."""
+    ``current_page`` (the ``st.navigation`` result) highlights its tab; ``tabs`` are the role's tab pages; ``counts``
+    ({page file: number}) puts a number on a tab, such as the picked legs on the Builder's."""
     st.html(css() + GLASS_JS, unsafe_allow_javascript=True)
     current = getattr(current_page, "url_path", None)
     with st.container(key="edge_mobile_nav", horizontal=True):
         for i, (path, label, icon) in enumerate(tabs):
             slug = path.rsplit("/", 1)[-1].removesuffix(".py")
             active = current == slug or (current == "" and i == 0)
+            if n := (counts or {}).get(path):
+                label += f" :orange-badge[{n}]"
             with st.container(key="edge_tab_active" if active else f"edge_tab_{i}"):
                 st.page_link(path, label=label, icon=icon, help="")  # no page tooltip on tap
+
+
+def tiles(pages, key: str) -> None:
+    """A grid of large links to pages of the app, two per row on a phone: (page file, title, icon) of each. A page
+    that this menu does not have is left out."""
+    with st.container(horizontal=True, key=f"edge_tiles_{key}"):
+        for path, title, icon in pages:
+            try:
+                st.page_link(path, label=title, icon=icon, help="", width="stretch")   # no page tooltip on tap
+            except StreamlitPageNotFoundError:
+                pass
 
 
 def page_kicker(text: str) -> None:

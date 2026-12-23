@@ -1,5 +1,8 @@
 """Search: find any page of the app by name or purpose, an NBA team by name, nickname or code, and the stored
-predictions of a team's recent and upcoming games (NBA and football). Read-only; stored records only."""
+predictions of a team's recent and upcoming games (NBA and football). With nothing typed it lists every page of the app
+("More" in the phone's tab bar opens it). Read-only; stored records only."""
+
+import importlib
 
 import pandas as pd
 import streamlit as st
@@ -7,11 +10,15 @@ import streamlit as st
 from nba_edge import search as S
 from nba_edge import sportybet_names as N
 from nba_edge import terminal as T
-from nba_edge.system_operator import knowledge as K
+from nba_edge.system_operator import freshness as op_fresh
 from nba_edge.teams import NBA_TEAMS
 from nba_edge.ui import data as D
-from nba_edge.ui import ghana, glass
+from nba_edge.ui import ghana, glass, theme
 from nba_edge.ui import terminal_view as V
+
+if op_fresh.outdated():               # Streamlit Cloud keeps old modules after an update: reload them once
+    op_fresh = importlib.reload(op_fresh)
+K = op_fresh.current_modules()[0].K
 
 PAST_DAYS, NEXT_DAYS = 14, 3
 # Sent from the sidebar box on a phone: the menu drawer would stay open over the results, so close it (and the
@@ -37,9 +44,12 @@ else:
     st.query_params.pop("q", None)
 
 if len(S.norm(query)) < S.MIN_CHARS:
-    st.caption("Type at least two letters. Search covers every page (by name or what it does), NBA teams by name, "
-               "nickname or code, and the stored predictions for any team's games from the last two weeks and the "
-               "next three days.")
+    st.caption("Type at least two letters to find a page, a team, or a team's games from the last two weeks and the "
+               "next three days. Or tap a page:")
+    every = K.nav()
+    for i, section in enumerate(dict.fromkeys(p["section"] for p in every)):
+        st.subheader("Main pages" if section == "Main" else section, anchor=False)
+        theme.tiles([(p["path"], p["title"], p["icon"]) for p in every if p["section"] == section], str(i))
     st.stop()
 
 found_pages = S.pages(query, K.nav())

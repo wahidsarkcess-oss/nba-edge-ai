@@ -231,6 +231,30 @@ Over 0.5 (see `nba_edge/leagues/goals.py` for the method and its validation).
 clock of SportyBet Ghana. "Today", each day's Top 10 and its record still follow the US Eastern day, as stored: 5:00 to
 5:00 the next morning in Ghana (4:00 during US summer time), and the pages say so (`nba_edge/ui/ghana.py`).
 
+## From a pick to a slip, on a phone
+
+**The bar at the bottom.** Home, Today (every sport on one page), Builder (with the number of picked legs), My Slips and
+More. More is the Search page: with nothing typed it lists every page of the menu.
+
+**One list of picked legs** (`nba_edge/ui/slip.py`). Home, Today, Picks, Best Markets, Goals Screener and More Leagues have an
+Add button for each pick, and these pages, the Accumulator Builder and My Slips share the same legs. A pick gets a button only
+if the shared pool (`accumulator.pool`) has exactly that side and line at 50% or more, the lowest the Builder can be set to.
+When the Builder has another side or a lower chance, a line under the card says so: an NBA card shows the combined chance, the
+Builder the model's own, and the two can pick different teams. Risky Picks has no buttons, because most of its picks are under
+50%.
+
+The legs stay from page to page, whichever days the Builder's list shows. They also stay on the device for two days, in one
+cookie (`edge_legs`) that holds only their keys and kick-off times and drops a leg once its game has started. A phone and a
+computer each have their own. Nothing is stored in the data store before "Save accumulator" is tapped.
+
+**Fill my slip** (3, 5 or 10 legs) takes the most likely selections of the Builder's list, one per match. It leaves out the
+college winners that SportyBet probably locks, never removes a picked leg, and says so when the list has fewer. The percentage
+on each button multiplies the stated chances. On past days such slips won less often: three legs 79% instead of 89%, five legs
+59% instead of 83% (November 15 to December 16, `docs/audit/09_ACCUMULATOR_QUALITY.md`); the Builder says so beside the buttons.
+
+**Speed.** The pages share one football table and one pool of the next five days (`goals` and `acc_pool` in
+`nba_edge/ui/terminal_view.py`), each worked out at most once in ten minutes.
+
 ## Names as on SportyBet
 
 Every game is shown with the home team first ("Boston Celtics vs Miami Heat"), also in the US sports, whose games are

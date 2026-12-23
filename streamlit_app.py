@@ -78,6 +78,9 @@ PERSONAL_NAV = {
         P("app_pages/terminal_overview.py", "Home", ":material/space_dashboard:",
           "Today's NBA and football fixtures, predictions available, uncertainty warnings, data freshness and "
           "model health.", default=True),
+        P("app_pages/today.py", "Today (all sports)", ":material/today:",
+          "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
+          "the soccer goals Top 10."),
         P("app_pages/terminal_predictions.py", "Picks", ":material/online_prediction:",
           "Every stored prediction: win / draw / away chances, score and totals, confidence, model agreement and "
           "lineup status."),
@@ -117,9 +120,6 @@ PERSONAL_NAV = {
         P("app_pages/edge_today.py", "Today's Edge", ":material/bolt:",
           "The one page for game day: is there an edge yet, today's bets (often none), the lowest price worth "
           "taking, a check for your bookmaker's price and the record against Pinnacle's closing line."),
-        P("app_pages/today.py", "Today (all sports)", ":material/today:",
-          "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
-          "the soccer goals Top 10."),
         P("app_pages/search.py", "Search", ":material/search:",
           "Find any page by name or what it does, an NBA team by name, nickname or code, and the stored "
           "predictions for a team's recent and upcoming games."),
@@ -262,6 +262,8 @@ with st.sidebar:
 from nba_edge import acc_quality, accumulator, mixed_slip, sportybet_names
 from nba_edge.leagues import playable
 from nba_edge.ui import cards, fresh, ghana, glass, palette, spotlight, theme, tour
+from nba_edge.ui import slip as picked
+from nba_edge.ui import terminal_view as view
 
 # Streamlit Cloud pulls new commits without restarting the Python process, so modules that were already
 # imported keep their old code. Reload the presentation modules whenever their file changed on disk.
@@ -272,9 +274,12 @@ fresh.reloaded(ghana)
 fresh.reloaded(glass)
 fresh.reloaded(palette)   # chart colours: pages read them by name, so a kept old copy would miss new ones
 fresh.reloaded(sportybet_names)
-for _rules in (playable, accumulator, mixed_slip, acc_quality):   # each after the ones it imports
+for _rules in (playable, accumulator, mixed_slip, acc_quality, picked, view):   # each after the ones it imports
     fresh.reloaded(_rules)
-theme.apply(page, theme.MOBILE_TABS if ROLE == access.PERSONAL else theme.PRO_TABS)
+if access.signed_in_role() == access.PERSONAL:   # also while previewing Pro, so that the legs are still there afterwards
+    picked.keep()
+theme.apply(page, theme.MOBILE_TABS if ROLE == access.PERSONAL else theme.PRO_TABS,
+            {picked.BUILDER: len(picked.waiting())})
 tour = fresh.reloaded(tour)
 tour.offer(ROLE == access.PERSONAL)   # first-visit walkthrough of the main pages, and "Take the tour" in the menu
 if ROLE == access.PERSONAL:   # small section label above the title ("NBA Centre", "Value Scanner", ...)

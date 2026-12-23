@@ -9,6 +9,7 @@ import streamlit as st
 
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES
+from nba_edge.ui import terminal_view as V
 
 st.caption("Settled picks only, graded from final scores. **Stated** is the average probability the model gave its "
            "picks; a well-calibrated model's hit rate sits close to it. ROI is a flat 1 unit at the price saved with "
@@ -30,8 +31,8 @@ def _load():
     nba = read_sql("SELECT game_date, tipoff_utc, home_win_prob, correct FROM predictions WHERE correct IS NOT NULL")
     from nba_edge.leagues.performance import bets
     lg = pd.concat([bets(k) for k in LEAGUES], ignore_index=True)
-    from nba_edge.leagues.goals import screen, value_record
-    return nba, lg, screen(), value_record()
+    from nba_edge.leagues.goals import value_record
+    return nba, lg, V.goals(V.key()), value_record()
 
 
 nba, lg, goals_df, vr = _load()

@@ -187,8 +187,8 @@ def test_every_page_is_in_the_sidebar_exactly_once():
     assert re.findall(r'^    "([^"]+)": \[', personal, re.M) == SECTIONS     # main pages, the terminal, the 12 APEX centres
     first = {s: re.findall(r'P\("app_pages/(\w+)\.py"', personal.split(f'"{s}": [')[1].split("],")[0])
              for s in SECTIONS}
-    assert first["Main"] == ["terminal_overview", "terminal_predictions", "best_markets", "price_check", "accumulator",
-                             "mixed_slip", "terminal_performance"]
+    assert first["Main"] == ["terminal_overview", "today", "terminal_predictions", "best_markets", "price_check",
+                             "accumulator", "mixed_slip", "terminal_performance"]
     assert first["Prediction Terminal"] == ["terminal_models", "terminal_markets", "terminal_accumulators",
                                             "terminal_data_health"]
     assert first["Overview"][0] == "dashboard" and first["Live Centre"] == ["live"]

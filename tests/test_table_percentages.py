@@ -80,7 +80,7 @@ def test_a_top_ten_estimate_reads_as_its_chance(db):  # noqa: F811 - the importe
     from nba_edge.leagues import goals
     best = goals.screen(["laliga"], db).set_index("game_id").loc["up", "best_prob"]
     [table] = [d for d in _open("goals_screener").dataframe if "Best selection" in d.value]
-    [card] = [m.value for m in _open("today").markdown if "Screens passed" in m.value]
+    [card] = [h.proto.body for h in _open("today").get("html") if "Screens passed" in h.proto.body]
     column = json.loads(table.proto.columns)["Estimate"]["type_config"]                 # "percent" multiplies by 100
     assert 0.5 < best < 1 and table.value["Estimate"].tolist() == [best] and column["format"] == "percent"
     assert f'<div class="k">Chance</div><div class="v">{best:.0%}</div>' in card

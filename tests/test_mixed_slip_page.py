@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PAGE = str(ROOT / "app_pages" / "mixed_slip.py")
 APP = str(ROOT / "streamlit_app.py")
 T = pd.Timestamp("2030-01-05T20:00:00Z")
+SOON = (pd.Timestamp.now(tz="UTC") + pd.Timedelta(hours=30)).floor("h")     # inside the shortest window used here
 
 
 def _row(key, sport, match, market, side, prob, price=float("nan"), t=T, competition=None):
@@ -91,7 +92,7 @@ def test_every_leg_shows_sport_event_market_selection_kickoff_and_status(monkeyp
     legs = [NBA["key"], EPL["key"], GHA["key"], NHL["key"], "epl:99:o15"]   # last one has left the pool
     at, calls = _page(monkeypatch, [NBA, EPL, GHA, NHL], legs, days=3)
     text = _text(at)
-    assert calls == [3]                                                 # the Accumulator Builder's own window
+    assert calls == [5]                                      # the pool of every page, whatever the Builder's list shows
     assert at.session_state["acc_legs"] == legs                         # the selection is never changed
     for expected in ("Sport: Basketball (NBA)", "Boston Celtics vs New York Knicks", "Winner, including overtime",
                      "Selection: Home: Boston Celtics", "Sport: Football (Soccer)", "Arsenal vs Everton",
@@ -284,15 +285,17 @@ def test_partial_totals_are_never_shown_as_the_whole_slip(monkeypatch):
     at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()
     assert not _combined_shown(at)
     assert "shown only once every picked leg is ready" in _text(at)
-    assert "The slip is not ready, so this is not the whole slip" in _text(at)
+    assert "The slip is not ready until every leg has its odds" in _text(at)
     at.text_input(key=f"mix_odds_{EPL['key']}").input("1.80").run()
     assert at.success and _combined_shown(at)
     assert _metric(at, "Combined SportyBet odds (you entered)") == f"{1.45 * 1.80:.2f}"
-    assert "Legs to add on SportyBet" in _text(at) and "not the whole slip" not in _text(at)
+    assert "Legs to add on SportyBet" in _text(at) and "The slip is not ready" not in _text(at)
+    at, _ = _page(monkeypatch, [NBA, EPL, NHL], [NBA["key"], EPL["key"], NHL["key"]])                  # one is blocked
+    assert "The slip is not ready, so this is not the whole slip" in _text(at) and "Bruins" not in at.code[0].value
 
 
 def _app_with_legs(monkeypatch, calls):
-    pool = pd.DataFrame([NBA, EPL, NHL], columns=A.COLS)
+    pool = pd.DataFrame([{**r, "t": SOON} for r in (NBA, EPL, NHL)], columns=A.COLS)
 
     def fake_pool(days=5, **k):
         calls.append(days)
@@ -334,8 +337,7 @@ def test_day_window_is_kept_and_other_accumulator_settings_reset_as_before(db_pa
     at.switch_page("app_pages/mixed_slip.py").run()
     at.text_input(key=f"mix_odds_{NBA['key']}").input("1.45").run()      # reruns on this page keep the window
     at.text_input(key=f"mix_odds_{NBA['key']}").input("1.50").run()
-    assert not at.exception and calls and set(calls) == {2}
-    assert at.session_state["acc_days"] == 2
+    assert not at.exception and calls and at.session_state["acc_days"] == 2
     at.switch_page("app_pages/accumulator.py").run()
     assert not at.exception, at.exception
     assert at.select_slider(key="acc_days").value == 2                  # the approved change

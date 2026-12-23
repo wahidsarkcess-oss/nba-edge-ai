@@ -20,23 +20,23 @@ PERSONAL_STEPS = (
      ("A sports analytics terminal. The prediction models make the calls, the market supplies the prices and "
       "every result is tracked. This tour takes under a minute."), None),
     (":material/space_dashboard:", "Home: today at a glance",
-     ("Today's NBA and football fixtures, how many predictions are ready, uncertainty warnings, data freshness "
-      "and model health."), "app_pages/terminal_overview.py"),
-    (":material/online_prediction:", "Picks: every prediction",
-     "Win, draw and away chances, projected scores and totals, confidence and how strongly the models agree.",
-     "app_pages/terminal_predictions.py"),
-    (":material/verified_user:", "Best: the likeliest lines",
-     ("Over and Under lines for football goals and NBA points above the chance you choose, with the odds each one "
-      "needs."), "app_pages/best_markets.py"),
-    (":material/price_check:", "Price: is this price good?",
-     "Type the odds SportyBet offers and see good price, fair or skip before you decide.",
-     "app_pages/price_check.py"),
-    (":material/query_stats:", "Results: the honest record",
-     "Daily, weekly and monthly results by sport, market and model, with return simulations and drawdown.",
-     "app_pages/terminal_performance.py"),
+     ("The day in short, the five strongest selections with an Add button each, your slips that are still open, and "
+      "links to the other daily pages."), "app_pages/terminal_overview.py"),
+    (":material/today:", "Today: every sport on one page",
+     ("The day's picks as cards. Tap a sport at the top to see only that one, and Add under a card to put its pick in "
+      "your slip."), "app_pages/today.py"),
+    (":material/playlist_add_check:", "Builder: put a slip together",
+     ("Tap Add on the legs you like, or fill the slip with the most likely ones, and see the chance that all of them "
+      "win. The number on the tab counts your picked legs."), "app_pages/accumulator.py"),
+    (":material/receipt:", "My Slips: from the app to SportyBet",
+     "Your legs in SportyBet's own words, to find and tap there. Save the booking code to follow the slip.",
+     "app_pages/mixed_slip.py"),
+    (":material/apps:", "More: everything else",
+     ("Search for a page or a team, or choose from the list of every page: Risky Picks, Best Markets, Price Check, "
+      "Results and all the others."), "app_pages/search.py"),
     (":material/menu:", "Finding your way",
-     ("On iPhone, the five main pages sit in the tab bar at the bottom. The menu at the top left adds "
-      "the Accumulator Builder and My Slips; tap View more there, or search, for every other page. Replay this tour any time from the menu."), None),
+     ("On a phone, these five pages sit in the bar at the bottom. The menu at the top left has them too, with View more "
+      "for every other page. Replay this tour any time from the menu."), None),
 )
 PRO_STEPS = (
     (":material/waving_hand:", "Welcome to NBA EDGE Pro",

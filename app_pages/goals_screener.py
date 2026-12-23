@@ -9,9 +9,10 @@ import streamlit as st
 from nba_edge import sportybet_names as N
 from nba_edge.leagues import LEAGUES, SOCCER
 from nba_edge.leagues.goals import (EXTRA, INDICATORS, MARKETS, TOP_MIN_PASSES, VALUE_MIN_EDGE_PP, market_calibration,
-                                    reason, screen, top_picks, top_record, track_record, value_label, value_record)
+                                    reason, top_picks, top_record, track_record, value_label, value_record)
 from nba_edge.mixed_slip import kickoff_gh, sportybet_wording
-from nba_edge.ui import ghana
+from nba_edge.ui import ghana, slip
+from nba_edge.ui import terminal_view as V
 
 ET = ZoneInfo("America/New_York")   # the day of the lists and of the Top 10 record; times are shown in Ghana time
 
@@ -22,12 +23,7 @@ st.caption("Every fixture is screened the same way from data available before ki
            "league. Screens are filters, not guarantees. **Informational only - not betting advice.**")
 
 
-@st.cache_data(ttl=600, show_spinner="Screening fixtures...")
-def _screen() -> pd.DataFrame:
-    return screen()
-
-
-df = _screen()
+df = V.goals(V.key())
 if df.empty:
     st.info("No soccer data yet. The pipeline loads two seasons per competition on its first runs.",
             icon=":material/info:")
@@ -37,6 +33,9 @@ now = datetime.now(UTC)
 tab_top, tab_league, tab_cup, tab_market, tab_record = st.tabs([
     ":material/star: Top 10", ":material/stadium: Leagues", ":material/emoji_events: Cups & international",
     ":material/price_check: Market check", ":material/fact_check: Track record"])
+
+
+room = []         # where the reports' Add buttons go, drawn last (see ui.slip.add_buttons)
 
 
 def fixtures_view(kind: str, key: str) -> None:
@@ -65,14 +64,14 @@ def fixtures_view(kind: str, key: str) -> None:
         st.info("No fixtures for this selection.", icon=":material/info:")
         return
     show = st.session_state.get(f"{key}_n", 20)
-    for r in v.head(show).to_dict(orient="records"):
-        report_card(r)
+    for i, r in enumerate(v.head(show).to_dict(orient="records")):
+        report_card(r, f"{key}_{i}")
     if len(v) > show:
         st.button(f"Show more ({len(v) - show} left)", key=f"{key}_more",
                   on_click=lambda: st.session_state.update({f"{key}_n": show + 20}))
 
 
-def report_card(r: dict) -> None:
+def report_card(r: dict, place: str) -> None:
     match = f"{r['home_name']} vs {r['away_name']}"
     with st.container(border=True):
         st.markdown(f"**{N.text(r['league'], match, match)}**  \n"
@@ -91,13 +90,15 @@ def report_card(r: dict) -> None:
                         f"**Screens passed:** {passes}")
             _, market, button = sportybet_wording("Soccer", r["best"], match)
             st.caption(N.find(r["league"], match, market, button))
+            room.append(([(f"{r['league']}:{r['game_id']}:{r['best']}", r["best"])], f"{place}_add",
+                         st.container(horizontal=True)))
             st.caption(f"Reason: {reason(r)}")
             if value_label(r):
                 ln = r["total_line"]
                 st.caption(f"Market (DraftKings, no-vig): Over {ln:g} **{r['mkt_over']:.0%}** · Under {ln:g} "
                            f"**{r['mkt_under']:.0%}** vs estimate {r['est_over']:.0%} / {r['est_under']:.0%}. The market "
                            f"also prices team strength, so it is the better estimate for this line.")
-        with st.expander("Other markets: Over 0.5, Under 4.5 / 5.5, double chance", expanded=True):
+        with st.expander("Other markets: Over 0.5, Under 4.5 / 5.5, double chance"):
             st.dataframe(pd.DataFrame({"Market": list(EXTRA.values()),
                                        "Estimated probability": [r[f"p_{m}"] for m in EXTRA]}),
                          hide_index=True, width="stretch", column_config={
@@ -153,8 +154,8 @@ with tab_top:
                 "Match": st.column_config.TextColumn(width=165), "Best selection": st.column_config.TextColumn(width=105),
                 "Estimate": st.column_config.NumberColumn(format="percent", width=75)})
         st.caption("Full reports:")
-        for r in top.to_dict(orient="records"):
-            report_card(r)
+        for i, r in enumerate(top.to_dict(orient="records")):
+            report_card(r, f"gs_top_{i}")
 
 with tab_league:
     fixtures_view("league", "gs_league")
@@ -229,3 +230,5 @@ with tab_record:
         st.dataframe(by, hide_index=True, column_config={
             "passes": "Screens passed", "hit_rate": st.column_config.NumberColumn("Hit rate", format="percent"),
             "avg_estimate": st.column_config.NumberColumn("Avg. estimate", format="percent")})
+
+slip.add_buttons(room, lambda: V.acc_pool(V.key(), V.POOL_DAYS))

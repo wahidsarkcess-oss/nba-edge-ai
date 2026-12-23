@@ -296,8 +296,8 @@ def test_pick_and_chance_stand_beside_the_match_on_a_phone(db, page, pick, chanc
 def test_the_top_ten_on_today_is_cards(db):  # noqa: F811 - the imported fixture
     at = _open("today")
     assert not at.dataframe
-    [card] = [m.value for m in at.markdown if "Screens passed" in m.value]
-    assert '<div class="edge-teams">1. ' in card and "On SportyBet: search" in card
+    first = next(h.proto.body for h in at.get("html") if "Screens passed" in h.proto.body)
+    assert '<div class="edge-teams">1. ' in first and "On SportyBet: search" in first
 
 
 # ---------------------------------------------------------------- phone messages and the AI operator

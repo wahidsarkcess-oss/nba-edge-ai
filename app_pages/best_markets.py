@@ -10,12 +10,12 @@ from nba_edge import best_markets as B
 from nba_edge import price_check
 from nba_edge import sportybet_names as N
 from nba_edge.mixed_slip import kickoff_gh
-from nba_edge.ui import fresh
+from nba_edge.ui import fresh, slip
+from nba_edge.ui import terminal_view as V
 
 fresh.reloaded(price_check)   # Streamlit Cloud keeps old modules after an update; Best Markets reads its odds here
 B = fresh.reloaded(B)
 
-PAGE = 20
 now = datetime.now(UTC)
 
 st.caption("Only the lines most likely to land. Pick the lowest chance you accept: each game then shows the "
@@ -24,10 +24,9 @@ st.caption("Only the lines most likely to land. Pick the lowest chance you accep
            "not betting advice.")
 
 
-@st.cache_data(ttl=600, show_spinner="Screening football fixtures...")
+@st.cache_data(ttl=600, show_spinner=False)
 def _football() -> pd.DataFrame:
-    from nba_edge.leagues.goals import screen
-    df = screen()
+    df = V.goals(V.key())
     if df.empty:
         return df
     keep = ["league", "game_id", "t", "status", "home_name", "away_name", "home_score", "away_score", "total_line",
@@ -38,6 +37,15 @@ def _football() -> pd.DataFrame:
 @st.cache_data(ttl=300, show_spinner=False)
 def _nba() -> pd.DataFrame:
     return B.nba_games()
+
+
+@st.cache_data(ttl=300, show_spinner="Looking for the likeliest lines...")
+def _picks(db: str, sport: str, bar: float, lines: list[str] | None) -> pd.DataFrame:
+    parts = [B.football_picks(_football(), bar, lines)] if sport != "NBA" else []
+    if sport != "Football" and len(games := _nba()):
+        parts.append(B.nba_picks(games, bar))
+    parts = [p for p in parts if len(p)]
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=[*B.COLUMNS, "won"])
 
 
 with st.container(horizontal=True, vertical_alignment="bottom"):
@@ -53,15 +61,7 @@ if sport != "NBA":
                            help="Choose Under 2.5 here to see only that line. It rarely reaches 80%, so lower the "
                                 "chance to 60-70% to find matches.") or None
 
-parts = []
-if sport != "NBA":
-    parts.append(B.football_picks(_football(), bar, lines))
-if sport != "Football":
-    games = _nba()
-    if len(games):
-        parts.append(B.nba_picks(games, bar))
-parts = [p for p in parts if len(p)]
-picks = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=[*B.COLUMNS, "won"])
+picks = _picks(V.key(), sport, bar, lines)
 up = B.upcoming(picks, now, {"24 hours": 24, "3 days": 72, "7 days": 168}[window])
 
 
@@ -87,6 +87,13 @@ def _card(g: pd.DataFrame) -> str:
             f'<div class="edge-meta">{html.escape(find)}</div></div>')
 
 
+def _legs(r: dict) -> list[tuple[str, str]]:
+    """The card's lines in the Accumulator Builder, which has these football lines but no NBA totals: (key, side)."""
+    lines = [(p, f"{p['side'][0]}{p['line']:g}".replace(".", "")) for p in r["lines"].to_dict("records")]     # o15
+    return [(f"{p['league']}:{p['game_id']}:{market}", market) for p, market in lines if p["sport"] == "Football"]
+
+
+room = []
 matches = [g for _, g in up.groupby(["t", "sport", "league", "game_id"], sort=False)]
 if not matches:
     st.info("No game in this period has a line above this chance. Try a lower chance or a longer period.",
@@ -94,12 +101,7 @@ if not matches:
 else:
     st.caption(f"{len(matches)} game(s), {len(up)} line(s). **Needs odds above** is the break-even price: at lower "
                "odds the bet loses money over time even if the chance is right.")
-    show = st.session_state.get("bm_n", PAGE)
-    st.markdown('<div class="edge-cards">' + "".join(_card(g) for g in matches[:show]) + "</div>",
-                unsafe_allow_html=True)
-    if len(matches) > show:
-        st.button(f"Show more ({len(matches) - show} left)", key="bm_more",
-                  on_click=lambda: st.session_state.update(bm_n=show + PAGE))
+    room = slip.card_list(pd.DataFrame({"lines": matches}), lambda r: _card(r["lines"]), _legs, "bm")
 
 st.subheader("Has this worked before?", divider="orange")
 rec = B.record(picks, now - timedelta(days=365))
@@ -116,5 +118,7 @@ else:
         "avg_chance": st.column_config.NumberColumn("Stated chance", format="percent")})
 st.caption("Chances come from bookmaker odds (margin removed) when recent ones are stored, the same as on Price Check. "
            "Otherwise football uses the competition's scoring average and the NBA uses the app's own model, which have "
-           "been less accurate. Combining picks lowers the chance quickly: five picks at 80% all "
-           "land about 33% of the time if they are unrelated.")
+           "been less accurate. The Accumulator Builder always shows the Goals Screener's own estimate, so its chance for "
+           "the same line can differ a little. Combining picks lowers the chance quickly: five picks at 80% all land "
+           "about 33% of the time if they are unrelated.")
+slip.add_buttons(room, lambda: V.acc_pool(V.key(), V.POOL_DAYS))

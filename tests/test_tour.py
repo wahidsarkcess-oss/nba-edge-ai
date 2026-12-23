@@ -83,12 +83,12 @@ def test_open_this_page_goes_there_and_the_tour_resumes_from_the_menu(db_path):
     at = _app()
     _button(at, "edge_tour_next").click().run()
     _button(at, "edge_tour_next").click().run()
-    assert "Picks: every prediction" in _heads(at)
+    assert "Today: every sport on one page" in _heads(at)
     _button(at, "edge_tour_go").click().run()
-    assert not at.exception and at.title[0].value == "Picks"
-    assert "Picks: every prediction" not in _heads(at)                      # out of the way to look at the page
+    assert not at.exception and at.title[0].value == "Today (all sports)"
+    assert "Today: every sport on one page" not in _heads(at)                      # out of the way to look at the page
     at.sidebar.button(key="edge_tour_open").click().run()
-    assert "Picks: every prediction" in _heads(at)                          # carries on where it paused
+    assert "Today: every sport on one page" in _heads(at)                          # carries on where it paused
 
 
 def test_finish_on_the_last_step(db_path):
