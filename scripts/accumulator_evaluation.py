@@ -3,7 +3,7 @@
     python scripts/accumulator_evaluation.py [--since 2026-11-15] [--saved accumulators.json]
 
 Prints: calibration of each sport's probability source, saved accumulators (legs, leg accuracy, combined chance
-against results, EV, hypothetical return, maximum drawdown), a replay of the builder's defaults on past days
+against results, EV, hypothetical return, maximum drawdown), a replay of the most likely legs of past days
 (stated and record-adjusted combined chance), whether linking same-match football legs helps, and each market's
 own record. Results are in docs/audit/09_ACCUMULATOR_QUALITY.md.
 """
@@ -49,7 +49,7 @@ def main() -> None:
     except Exception as exc:  # noqa: BLE001
         print(f"  not available: {exc}")
 
-    print("\n== Replay of the builder's defaults on past days")
+    print("\n== Replay of the most likely legs of past days")
     legs = E.history_legs(since=a.since, goals_df=goals)
     print(f"  {len(legs):,} settled legs, {legs['day'].min()} to {legs['day'].max()}")
     for priced in (False, True):

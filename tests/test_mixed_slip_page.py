@@ -92,7 +92,7 @@ def test_every_leg_shows_sport_event_market_selection_kickoff_and_status(monkeyp
     legs = [NBA["key"], EPL["key"], GHA["key"], NHL["key"], "epl:99:o15"]   # last one has left the pool
     at, calls = _page(monkeypatch, [NBA, EPL, GHA, NHL], legs, days=3)
     text = _text(at)
-    assert calls == [5]                                      # the pool of every page, whatever the Builder's list shows
+    assert calls == [30]                                     # the pool of every page, whatever the Builder's list shows
     assert at.session_state["acc_legs"] == legs                         # the selection is never changed
     for expected in ("Sport: Basketball (NBA)", "Boston Celtics vs New York Knicks", "Winner, including overtime",
                      "Selection: Home: Boston Celtics", "Sport: Football (Soccer)", "Arsenal vs Everton",

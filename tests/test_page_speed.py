@@ -197,14 +197,16 @@ def test_pages_share_one_cached_pool(page):
 def test_the_shared_pool_is_built_once(db_path, monkeypatch):
     from nba_edge import accumulator as A
     from nba_edge.ui import terminal_view as V
-    calls = []
-    monkeypatch.setattr(A, "pool", lambda days, *a, **k: calls.append(days) or pd.DataFrame({"key": [str(days)]}))
+    calls, now = [], pd.Timestamp.now(tz="UTC")
+    monkeypatch.setattr(A, "pool", lambda days, *a, **k: calls.append(days) or pd.DataFrame(
+        {"key": ["soon", "later"], "t": [now, now + pd.Timedelta(days=20)]}))
     st.cache_data.clear()
     try:
-        first, again = V.acc_pool(V.key(), 5), V.acc_pool(V.key(), 5)
+        first, again, week = (V.acc_pool(V.key(), days) for days in (30, 30, 7))
     finally:
         st.cache_data.clear()
-    assert calls == [5] and first.equals(again)
+    assert calls == [30] and first.equals(again)
+    assert first["key"].tolist() == ["soon", "later"] and week["key"].tolist() == ["soon"]
 
 
 def test_the_overview_glance_uses_the_shared_pool_for_its_database():

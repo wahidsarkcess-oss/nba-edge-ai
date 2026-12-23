@@ -3,6 +3,7 @@
 Every pipeline run calls ``cycle(league)``; each step is idempotent:
     refresh   ESPN scoreboard for yesterday .. tomorrow (US Eastern): results, fixtures and pre-tipoff odds, plus
               any earlier day (up to 3 weeks) whose games never got a result because the pipeline was not running
+    month     (soccer) the fixtures of the next month, about once a day, for the Accumulator Builder
     predict   every scheduled game tipping off within ``NBA_EDGE_LEAGUE_HORIZON_HOURS`` (default 36) that has no
               prediction from the current model version yet; the odds stored at that moment are saved with it
     settle    fill the final score and whether the pick was right
@@ -108,6 +109,37 @@ def refresh(league: str, db_path: Path | None = None, now: datetime | None = Non
             history.record(league, rows, db_path, now)
         except Exception:  # noqa: BLE001, S110
             pass
+    return n
+
+
+MONTH_DAYS = 31           # the Accumulator Builder looks 30 days ahead
+MONTH_EVERY_HOURS = 20    # about once a day: these fixtures rarely change
+UNLISTED_HOURS = 48       # a fixture that ESPN has not listed for this long was moved or taken out
+
+
+def refresh_month(league: str, db_path: Path | None = None, now: datetime | None = None, fetch=espn.fetch_range) -> int:
+    """Soccer: the fixtures from the day after ``refresh``'s last one up to ``MONTH_DAYS`` ahead (one or two requests).
+    Only the goals screener's estimates use them so early: they are the competition's rate plus a little form, and on
+    past matches they were as accurate three to four weeks ahead as on the day before (scripts/month_ahead_replay.py).
+    A match without a fixed kick-off time waits until it has one, and one that ESPN no longer lists is taken out again
+    (never one with a saved prediction): it comes back with its new date. Nothing is predicted for these matches yet.
+    Returns the number stored."""
+    now, key = now or datetime.now(UTC), f"league_month:{league}"
+    if _done_within(key, MONTH_EVERY_HOURS * 60, db_path, now):
+        return 0
+    today = _et_today(now)
+    last = today + timedelta(days=MONTH_DAYS)
+    rows = fetch(league, today + timedelta(days=LEAGUES[league].get("lookahead_days", 5) + 1), last)
+    if not rows:      # a break, or ESPN did not answer: asked again at the next refresh
+        return 0
+    n = store.upsert_games([r for r in rows if not (r.get("time_tbd") and r["status"] == "scheduled")], db_path)
+    unlisted = (datetime.now(UTC) - timedelta(hours=UNLISTED_HOURS)).isoformat(timespec="seconds")
+    with get_connection(db_path) as conn:
+        conn.execute("DELETE FROM league_games WHERE league = ? AND status = 'scheduled' AND game_date BETWEEN ? AND ? "
+                     "AND updated_at < ? AND game_id NOT IN (SELECT game_id FROM league_predictions WHERE league = ?) "
+                     "AND game_id NOT IN (SELECT game_id FROM goals_predictions WHERE league = ?)",
+                     (league, (today + timedelta(days=2)).isoformat(), last.isoformat(), unlisted, league, league))
+    _note_done(key, db_path, now)
     return n
 
 
@@ -287,17 +319,24 @@ def fetch_halftime(league: str, db_path: Path | None = None, limit: int = HALFTI
 
 def _due(league: str, db_path: Path | None, now: datetime) -> bool:
     """Leagues with ``refresh_minutes`` (soccer) run at most that often; a run is recorded in schema_meta."""
-    gap = LEAGUES[league].get("refresh_minutes")
-    if not gap:
-        return True
-    init_db(db_path)
-    last = read_sql("SELECT value FROM schema_meta WHERE key=?", (f"league_cycle:{league}",), path=db_path)
-    if len(last) and (now - datetime.fromisoformat(last["value"].iloc[0])) < timedelta(minutes=gap):
+    gap, key = LEAGUES[league].get("refresh_minutes"), f"league_cycle:{league}"
+    if gap and _done_within(key, gap, db_path, now):
         return False
+    if gap:
+        _note_done(key, db_path, now)
+    return True
+
+
+def _done_within(key: str, minutes: float, db_path: Path | None, now: datetime) -> bool:
+    init_db(db_path)
+    last = read_sql("SELECT value FROM schema_meta WHERE key=?", (key,), path=db_path)
+    return bool(len(last)) and (now - datetime.fromisoformat(last["value"].iloc[0])) < timedelta(minutes=minutes)
+
+
+def _note_done(key: str, db_path: Path | None, now: datetime) -> None:
     with get_connection(db_path) as conn:
         conn.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
-                     (f"league_cycle:{league}", now.isoformat(timespec="seconds")))
-    return True
+                     (key, now.isoformat(timespec="seconds")))
 
 
 def cycle(league: str, db_path: Path | None = None, now: datetime | None = None, fetch=espn.fetch_range,
@@ -307,6 +346,11 @@ def cycle(league: str, db_path: Path | None = None, now: datetime | None = None,
         return {"skipped": f"refreshes every {LEAGUES[league]['refresh_minutes']} min"}
     out = {"backfilled": ensure_history(league, db_path, now, fetch)}
     out["refreshed"] = refresh(league, db_path, now, fetch)
+    if LEAGUES[league].get("month_queries"):
+        try:   # extra fixtures only: a failure here never stops the rest of the cycle
+            out["month"] = refresh_month(league, db_path, now, fetch)
+        except Exception as exc:  # noqa: BLE001 - reported in the cycle's counts
+            out["month_error"] = f"{type(exc).__name__}: {exc}"
     out["stats"] = fetch_stats(league, db_path)
     out["settled"] = settle(league, db_path, now)
     out["predicted"] = predict(league, db_path, now)

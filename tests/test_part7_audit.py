@@ -24,6 +24,7 @@ from nba_edge.leagues import store
 from nba_edge.markets import moneyline_rule as ML
 from nba_edge.ml import champion_gate as G
 from nba_edge.ml import live_calibration as LC
+from nba_edge.ui import terminal_view as V
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,8 +36,8 @@ def test_existing_accumulator_and_pick_thresholds_are_unchanged(monkeypatch):
                 "NBA_EDGE_ACC_ODDS_MAX_AGE_HOURS", "NBA_EDGE_ACC_KICKOFF_MOVED_MINUTES"):
         monkeypatch.delenv(var, raising=False)
     page = (ROOT / "app_pages" / "accumulator.py").read_text(encoding="utf-8")
-    # builder defaults: 5 days ahead, minimum leg probability 0.70 (range 0.50-0.99)
-    assert re.search(r'select_slider\("Days ahead", options=\[1, 2, 3, 4, 5\], value=5', page)
+    # builder defaults: a month ahead (5 days until December 23 2026), minimum leg probability 0.70 (range 0.50-0.99)
+    assert re.search(r'select_slider\("Days ahead", options=V\.DAYS, value=V\.POOL_DAYS', page) and V.POOL_DAYS == 30
     assert re.search(r'slider\("Minimum leg probability", 0\.50, 0\.99, 0\.70, 0\.01', page)
     assert (ML.min_value(), ML.max_value(), ML.MIN_BOOKS) == (0.02, 0.10, 3)
     assert (Q.prediction_max_age_hours(), Q.odds_max_age_hours(), Q.kickoff_moved_minutes()) == (48.0, 6.0, 15.0)

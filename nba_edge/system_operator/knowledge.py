@@ -492,7 +492,8 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
     lines, table, keys = [], None, []
     w = _today_window(now)
     day_label = w.label.removeprefix("today ").strip("()")                  # "Fri 18 Dec, Africa/Accra time"
-    # 1. today's strongest selections: the existing pool, one per match, most likely first (nothing is predicted)
+    # 1. today's strongest selections: the existing pool, one per match, most likely first (nothing is predicted), without
+    #    the ones that pay next to nothing unless there are no others
     try:
         from nba_edge import accumulator as A
         p = pool_fn(w.pool_days) if pool_fn is not None else A.pool(w.pool_days, now=_now(now), db_path=db_path)
@@ -504,10 +505,13 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
         if not len(p):
             lines.append(f"Today ({day_label}): no {'other ' if shut.any() else ''}selections kick off.")
         else:
-            best = N.rows(p.sort_values("prob", ascending=False, kind="stable").drop_duplicates("match_key"))
-            sports = ", ".join(f"{n} {s}" for s, n in best["sport"].value_counts().items())
-            lines.append(f"Today ({day_label}): {len(p)} selections from {best['match_key'].nunique()} matches "
-                         f"({sports}). Strongest, one per match:")
+            matches = p.drop_duplicates("match_key")
+            sports = ", ".join(f"{n} {s}" for s, n in matches["sport"].value_counts().items())
+            pays = p[A.worth(p) >= A.MIN_ODDS]
+            best = N.rows((pays if len(pays) else p).sort_values("prob", ascending=False, kind="stable")
+                          .drop_duplicates("match_key"))
+            lines.append(f"Today ({day_label}): {len(p)} selections from {len(matches)} matches ({sports}). Strongest"
+                         + (f" at odds of {A.MIN_ODDS:.2f} or more" if len(pays) else "") + ", one per match:")
             for r in best.head(5).to_dict("records"):
                 price = f", price {r['price']:.2f}" if pd.notna(r.get("price")) else ""
                 screener = r.get("source") == "goals screener"

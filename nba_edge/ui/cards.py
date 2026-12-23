@@ -242,10 +242,11 @@ def playable_card(r: dict) -> str:
 
 
 def leg_row(r: dict, note: str = "") -> str:
-    """One leg in the Accumulator Builder's lists: the pick and its chance first, then the match, its start and league."""
-    price = _num(r.get("price"))
-    return (f'<div class="edge-leg"><div class="edge-leg-pick">{_e(r.get("market"))} <b>{float(r["prob"]):.0%}</b>'
-            + (f" @ {price:.2f}" if price else "")
+    """One leg in the Accumulator Builder's lists: the pick and its chance first, with the stored price or else the odds
+    that would be fair for it, then the match, its start and league."""
+    price, prob = _num(r.get("price")), float(r["prob"])
+    return (f'<div class="edge-leg"><div class="edge-leg-pick">{_e(r.get("market"))} <b>{prob:.0%}</b>'
+            + (f" @ {price:.2f}" if price else f' <span class="edge-leg-fair">fair {1 / prob:.2f}</span>' if prob else "")
             + f'</div><div class="edge-leg-game">{_e(r.get("match"))}</div>'
             f'<div class="edge-meta">{_e(kickoff_gh(r.get("t")))} · {_e(r.get("competition"))}{_e(note)}</div></div>')
 

@@ -105,14 +105,14 @@ def test_the_bar_goes_from_the_picks_to_the_slip_and_then_to_everything_else(db)
 def test_the_builder_tab_counts_the_picked_legs_on_every_page(db):  # noqa: F811
     at = _app()
     assert _bar(at)["Builder"] == "Builder"
-    at.button(key=f"home_add_{KEY}:u55").click().run()
+    at.button(key=f"home_add_{KEY}:o15").click().run()
     assert _bar(at)["Builder"] == "Builder :orange-badge[1]" and _bar(at)["Home"] == "Home"
     _go(at, "leagues")
     at.selectbox(key="lg_league").set_value("laliga").run()
     at.button(key="league_laliga_add_0_0").click().run()
     for page in ("today", "terminal_predictions", "search", "terminal_performance", "mixed_slip", "accumulator"):
         assert _bar(_go(at, page))["Builder"] == "Builder :orange-badge[2]", page
-        assert at.session_state["acc_legs"] == [f"{KEY}:u55", f"{KEY}:home"], page
+        assert at.session_state["acc_legs"] == [f"{KEY}:o15", f"{KEY}:home"], page
     at.button(key="acc_clear").click().run()
     assert _bar(at)["Builder"] == "Builder"
 
@@ -345,7 +345,7 @@ def test_legs_come_back_on_this_device_until_their_game_starts(db, monkeypatch):
     at = _app()
     assert at.session_state["acc_legs"] == [f"{KEY}:home", f"{KEY}:u55"]
     assert _bar(at)["Builder"] == "Builder :orange-badge[2]"
-    assert _cookies(at) == [f"{KEY}:home@{later}~{KEY}:u55@0; Max-Age=172800; Path=/; SameSite=Lax"]
+    assert _cookies(at) == [f"{KEY}:home@{later}~{KEY}:u55@0; Max-Age=2678400; Path=/; SameSite=Lax"]
     _go(at, "accumulator").button(key="acc_clear").click().run()
     assert _cookies(at) == ["; Max-Age=0; Path=/; SameSite=Lax"]                          # nothing left behind
     assert _go(at, "today").session_state["acc_legs"] == []                                # read once per visit only
@@ -397,15 +397,26 @@ LIST = [_leg("ncaab:9:pick", .97, "NCAAB"), _leg("epl:1:o05", .95), _leg("epl:1:
         _leg("nba:1:pick", .80, "NBA"), _leg("epl:3:u45", .75), _leg("nba:2:pick", .60, "NBA")]
 
 
+ANY = {"acc_odds": 0}                                # every pick, however little it pays
+
+
 def _fill(at, size):
     return at.button(key=f"acc_fill_{size}")
 
 
+def _fill_labels(at) -> list[str]:
+    """The three buttons' texts, whose spaces are partly fixed so that they break in the right place on a phone."""
+    return [_fill(at, n).label.replace("\u00a0", " ") for n in (3, 5, 10)]
+
+
+def _tail(chance) -> str:
+    return f" · {chance:.0%} fair {1 / chance:.2f}"
+
+
 def test_filling_the_slip_takes_the_most_likely_ones_one_per_match(db_path, monkeypatch):
     _use(monkeypatch, *LIST)                         # a college winner without a price: SportyBet probably locks it
-    at = _open("accumulator")
-    assert [_fill(at, n).label for n in (3, 5, 10)] == ["3 legs · 67%", "5 legs", "10 legs"]
-    assert _fill(at, 3).label == f"3 legs · {.95 * .88 * .80:.0%}"
+    at = _open("accumulator", **ANY)
+    assert _fill_labels(at) == [f"3 legs{_tail(.95 * .88 * .80)}", "5 legs", "10 legs"] and "· 67% fair 1.50" in _fill_labels(at)[0]
     _fill(at, 3).click().run()
     assert at.session_state["acc_legs"] == ["epl:1:o05", "epl:2:o15", "nba:1:pick"] and _fill(at, 3).disabled
     assert not _fill(at, 5).disabled and "Only" not in _captions(at)
@@ -417,32 +428,37 @@ def test_filling_the_slip_takes_the_most_likely_ones_one_per_match(db_path, monk
     assert "Only 4" not in _captions(at)
 
 
-def test_the_builder_says_how_such_slips_did_before(db_path, monkeypatch):
-    """The stated chance of the most likely legs has been too high: the numbers beside the buttons are the audit's."""
-    audit = (ROOT / "docs/audit/09_ACCUMULATOR_QUALITY.md").read_text(encoding="utf-8")
-    said = [re.search(rf"\| Strongest legs, 70%\+ \| {n} \| \d+ \| (\d+%) \| (\d+%) \|", audit).groups() for n in (3, 5)]
-    _use(monkeypatch, *LIST, _leg("ncaab:4:over141.5", .66, "NCAAB"))
+def test_the_builder_says_how_such_picks_did_before(db_path, monkeypatch):
+    """The numbers beside the buttons are the audit's, for each choice of the smallest odds."""
+    audit = (ROOT / "docs/audit/10_MONTH_AHEAD.md").read_text(encoding="utf-8")
+    table = audit.split("| Smallest odds | Different picks | Stated | Won |")[1]
+    _use(monkeypatch, *LIST, _leg("ncaab:4:over141.5", .66, "NCAAB"), *(_leg(f"epl:{n}:u35", p) for n, p in
+                                                                      ((11, .78), (12, .66), (13, .61))))
     at = _open("accumulator")
-    past = "Slips like these have won less often: 3 legs {} instead of {}, 5 legs {} instead of {}".format(*said[0], *said[1])
-    assert past in _captions(at)
-    at.pills(key="acc_kind").set_value(A.COLLEGE_POINTS).run()                             # these did as stated
-    assert "Slips like these" not in _captions(at) and "**Fill my slip**" in _captions(at)
+    for least, name in ((0, "Any"), (1.10, "1.10"), (1.25, "1.25"), (1.40, "1.40"), (1.60, "1.60")):
+        stated, won = re.search(rf"\| {name} \| [\d,]+ \| (\d+%) \| (\d+%) \|", table).groups()
+        at.pills(key="acc_odds").set_value(least).run()
+        assert f"On past matches such football picks won {won} of the time (stated: {stated})." in _captions(at), name
+    at.pills(key="acc_kind").set_value(A.COLLEGE_POINTS).run()                             # it is about football
+    assert "On past matches" not in _captions(at) and "**Fill my slip**" not in _captions(at)     # 66%: under 1.60
+    at.pills(key="acc_odds").set_value(1.25).run()
+    assert "On past matches" not in _captions(at) and "**Fill my slip**" in _captions(at)
 
 
 def test_filling_keeps_what_is_picked(db_path, monkeypatch):
     _use(monkeypatch, *LIST)
-    at = _open("accumulator", acc_legs=["nba:2:pick"])                                     # under the slider's 70%
-    assert _fill(at, 3).label == f"3 legs · {.60 * .95 * .88:.0%}"
+    at = _open("accumulator", acc_legs=["nba:2:pick"], **ANY)                              # under the slider's 70%
+    assert _fill_labels(at)[0] == f"3 legs{_tail(.60 * .95 * .88)}"
     _fill(at, 3).click().run()
     assert at.session_state["acc_legs"] == ["nba:2:pick", "epl:1:o05", "epl:2:o15"]
-    linked = _open("accumulator", acc_legs=["epl:1:o05", "epl:1:o15"])                     # not simply a product
-    assert [_fill(linked, n).label for n in (3, 5, 10)] == ["3 legs", "5 legs", "10 legs"]
+    linked = _open("accumulator", acc_legs=["epl:1:o05", "epl:1:o15"], **ANY)              # not simply a product
+    assert _fill_labels(linked) == ["3 legs", "5 legs", "10 legs"]
 
 
 def test_filling_follows_the_filters_and_says_when_a_slip_is_hopeless(db_path, monkeypatch):
     _use(monkeypatch, *(_leg(f"epl:{i}:o15", .55) for i in range(12)), _leg("nba:1:pick", .52, "NBA"))
     at = _open("accumulator", acc_min=.50)
-    assert [_fill(at, n).label for n in (3, 5, 10)] == ["3 legs · 17%", "5 legs · 5%", "10 legs · under 1%"]
+    assert _fill_labels(at) == ["3 legs · 17% fair 6.01", "5 legs · 5% fair 19.87", "10 legs · under 1%"]
     at.pills(key="acc_kind").set_value("NBA").run()
     _fill(at, 3).click().run()
     assert at.session_state["acc_legs"] == ["nba:1:pick"] and "Only 1 instead of 3" in _captions(at)
@@ -453,7 +469,7 @@ def test_filling_follows_the_filters_and_says_when_a_slip_is_hopeless(db_path, m
 
 def test_the_builder_starts_with_the_slip_so_far(db_path, monkeypatch):
     _use(monkeypatch, *LIST)
-    at = _open("accumulator")
+    at = _open("accumulator", **ANY)
     assert "Your slip is empty: tap Add on the picks you like." in _captions(at)
     at.button(key="acc_add_epl:2:o15").click().run()
     assert "**1 leg picked** · **88%** that it wins · [See them](#your-legs)" in _captions(at)
@@ -484,9 +500,11 @@ def test_picked_legs_can_be_from_any_day_whatever_the_list_shows(db_path, monkey
 def test_the_kick_off_of_every_picked_leg_is_kept(db_path, monkeypatch):
     _use(monkeypatch, *LIST)
     minutes, at = int(SOON.timestamp() // 60), _go(_app(), "accumulator")
+    at.pills(key="acc_odds").set_value(0).run()
     _fill(at, 3).click().run()
     assert _cookies(at)[0].startswith(f"epl:1:o05@{minutes}~epl:2:o15@{minutes}~nba:1:pick@{minutes};")
-    at.multiselect(key="acc_legs").select("epl:3:u45").run()                               # found by name
+    at.session_state["acc_by_name"] = True                                                 # found by name
+    at.run().multiselect(key="acc_legs").select("epl:3:u45").run()
     assert at.session_state[slip.STARTS]["epl:3:u45"] == minutes
     past = {k: minutes - 600 for k in ("epl:1:o05", "epl:2:o15")}
     at = _app(acc_legs=[*past, "nba:1:pick"], **{slip.STARTS: past})
@@ -521,12 +539,13 @@ def test_home_shows_the_strongest_with_a_button_each(db):  # noqa: F811
     at = _app()
     assert "Strongest today" in [s.value for s in at.subheader]
     rows = [m.value for m in at.markdown if 'class="edge-leg"' in m.value]
-    assert len(rows) == 1 and SPORTY in rows[0] and "Under 5.5" in rows[0] and "94%" in rows[0]   # one per match
-    assert "These are goals-screener estimates, not saved predictions." in _captions(at)
+    assert len(rows) == 1 and SPORTY in rows[0] and "Over 1.5" in rows[0] and "78%" in rows[0]    # one per match, and not
+    assert "These are goals-screener estimates, not saved predictions." in _captions(at)          # Under 5.5 at 94%
+    assert "Picks worth less than 1.25, such as Under 5.5 goals, are only in the Builder." in _captions(at)
     links = _links(at)
     assert ("accumulator", "More selections in the Accumulator Builder") in links
-    at.button(key=f"home_add_{KEY}:u55").click().run()
-    assert at.button(key=f"home_add_{KEY}:u55").label == "Added"
+    at.button(key=f"home_add_{KEY}:o15").click().run()
+    assert at.button(key=f"home_add_{KEY}:o15").label == "Added"
     assert ("accumulator", "Your 1 picked leg in the Accumulator Builder") in _links(at)
 
 
@@ -535,7 +554,7 @@ def test_the_glance_is_short_and_keeps_every_line(db):  # noqa: F811
     lines = engine.K.briefing(pool_fn=lambda days: V.acc_pool(V.key(), days), include_slips=False).lines
     at = _app()
     box = next(m.value for m in at.markdown if m.value.startswith("- "))
-    assert box.startswith("- 14 selections from 1 matches (1 Soccer).\n") and "Strongest, one per match" not in box
+    assert box.startswith("- 14 selections from 1 matches (1 Soccer).\n") and "Strongest" not in box
     fold = next(e for e in at.expander if e.label == "Yesterday's results and more")
     folded = "\n".join(m.value for m in fold.markdown)
     for x in lines[2:]:                                              # all but the head line and the strongest selection
@@ -603,13 +622,14 @@ def test_every_page_uses_one_football_table_and_one_pool(db, monkeypatch):  # no
     assert sorted(calls) == ["pool", "screen"]
 
 
-def test_a_shorter_window_is_a_part_of_the_five_days(db):  # noqa: F811
+def test_a_shorter_window_is_a_part_of_the_month(db):  # noqa: F811
     t = pd.Timestamp.now(tz="UTC")
     store.upsert_games([_game(f"d{d}", ESPN, "Barcelona", (None, None), (t + timedelta(days=d, hours=-2)).to_pydatetime())
-                        for d in range(1, 7)], db)
+                        for d in range(1, 32)], db)
     now, whole = V._acc_pool(V.key())
-    assert whole["match_key"].nunique() == 6                                               # today's and the next five days'
-    for days in range(1, 6):
+    assert whole["match_key"].nunique() == 31                                              # today's and the next 30 days'
+    assert V.DAYS == (1, 2, 3, 4, 5, 7, 14, 30) and V.POOL_DAYS == 30
+    for days in V.DAYS:
         want = A.pool(days, now=now)
         pd.testing.assert_frame_equal(V.acc_pool(V.key(), days), want)
         assert want["match_key"].nunique() == days + 1

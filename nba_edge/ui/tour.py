@@ -27,7 +27,8 @@ PERSONAL_STEPS = (
       "your slip."), "app_pages/today.py"),
     (":material/playlist_add_check:", "Builder: put a slip together",
      ("Tap Add on the legs you like, or fill the slip with the most likely ones, and see the chance that all of them "
-      "win. The number on the tab counts your picked legs."), "app_pages/accumulator.py"),
+      "win. Football reaches a month ahead, and you choose the smallest odds per pick. The number on the tab counts your "
+      "picked legs."), "app_pages/accumulator.py"),
     (":material/receipt:", "My Slips: from the app to SportyBet",
      "Your legs in SportyBet's own words, to find and tap there. Save the booking code to follow the slip.",
      "app_pages/mixed_slip.py"),

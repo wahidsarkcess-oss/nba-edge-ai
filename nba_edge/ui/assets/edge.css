@@ -355,6 +355,7 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-leg { line-height: 1.4; overflow-wrap: anywhere; }
 .edge-leg-pick { font-weight: 600; }
 .edge-leg-pick b { color: var(--edge-gold-hi); font-variant-numeric: tabular-nums; margin-left: 0.2rem; }
+.edge-leg-fair { color: var(--edge-text-2); font-size: 0.85rem; font-weight: 400; font-variant-numeric: tabular-nums; }
 .edge-leg-game { font-size: 0.9rem; }
 [class*="st-key-acc_row_"], [class*="st-key-acc_mine_"] { padding-bottom: 0.7rem;
   border-bottom: 1px solid var(--edge-glass-line-soft); }
@@ -599,6 +600,7 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
   .st-key-acc_fill { flex-wrap: nowrap !important; gap: 0.45rem !important; }
   .st-key-acc_fill > * { flex: 1 1 0 !important; width: auto !important; min-width: 0 !important; }
   .st-key-acc_fill button { width: 100%; padding-left: 0.3rem; padding-right: 0.3rem; }
+  .st-key-acc_fill button [data-testid="stMarkdownContainer"] p { white-space: normal; line-height: 1.3; }
   .st-key-edge_tab_active a { background: rgba(212,175,55,0.14) !important; border-color: rgba(212,175,55,0.35) !important; }
 }
 

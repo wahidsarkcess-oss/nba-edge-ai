@@ -252,7 +252,7 @@ def _add(at, key):
 
 
 def test_the_builder_says_where_they_are(db):  # noqa: F811 - the imported fixture
-    at = _open("accumulator")
+    at = _open("accumulator", acc_odds=0)                        # with the winners that pay next to nothing
     kind = at.pills(key="acc_kind")
     assert list(kind.options)[:2] == ["All", A.COLLEGE_POINTS] and "NBA" not in kind.options
     assert at.slider(key="acc_min").value == .70 and not any("points" in r for r in _rows(at))
@@ -306,7 +306,7 @@ def test_the_history_check_is_for_football_legs_only(db, monkeypatch):  # noqa: 
 
 def test_tap_to_add_and_tap_again_to_remove(db, mem_store):  # noqa: F811 - the imported fixtures
     stored = _stored(db)
-    at = _open("accumulator", acc_min=.60)
+    at = _open("accumulator", acc_min=.60, acc_odds=0)
     _add(at, "ncaab:locked:points").click().run()
     _add(at, "ncaab:open:points").click().run()
     assert at.session_state["acc_legs"] == ["ncaab:locked:points", "ncaab:open:points"]

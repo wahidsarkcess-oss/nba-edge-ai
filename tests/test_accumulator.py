@@ -142,8 +142,10 @@ def test_legs_can_be_added_with_buttons_on_phone(monkeypatch):
     at.button(key="acc_add_k1").click().run()
     assert at.button(key="acc_add_k2").disabled                       # same match: not independent
     at.button(key="acc_add_k3").click().run()
-    assert at.session_state["acc_legs"] == ["k1", "k3"] and at.multiselect(key="acc_legs").value == ["k1", "k3"]
+    assert at.session_state["acc_legs"] == ["k1", "k3"]
     assert any(m.label == "Combined probability" and m.value == "57.6%" for m in at.metric)
+    at.session_state["acc_by_name"] = True                            # the list of names, once it is opened
+    assert at.run().multiselect(key="acc_legs").value == ["k1", "k3"]
     at.multiselect(key="acc_legs").unselect("k1").run()                # removing still works
     assert at.session_state["acc_legs"] == ["k3"] and not at.button(key="acc_add_k2").disabled
 

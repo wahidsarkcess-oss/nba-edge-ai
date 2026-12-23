@@ -17,13 +17,17 @@ MAX_LEGS = 20
 SPORTS = {"NBA": ["NBA"], "Football": ["Soccer"], "NBA and Football": ["NBA", "Soccer"]}
 
 with st.container(horizontal=True, vertical_alignment="bottom"):
-    days = st.select_slider("Days ahead", options=[1, 2, 3, 4, 5], value=2, key="term_acc_days")
+    days = st.select_slider("Days ahead", options=V.DAYS, value=2, format_func=V.days_label, key="term_acc_days")
     which = st.segmented_control("Sports", list(SPORTS), default="NBA and Football", key="term_acc_sports")
     min_p = st.slider("Minimum leg chance", 0.50, 0.99, 0.60, 0.01, format="%.2f", key="term_acc_min")
+    paying = st.toggle(f"Leave out picks worth less than {A.MIN_ODDS:.2f}", value=True, key="term_acc_paying",
+                       help="By the bookmaker's stored price, or 1 divided by the chance where there is none, so 80% is "
+                            "1.25. For football goals the lower of the two counts.")
 
 pool = V.acc_pool(db, days)
 pool = pool[pool["sport"].isin(SPORTS[which or "NBA and Football"])] if len(pool) else pool
 v = pool[pool["prob"] >= min_p] if len(pool) else pool
+v = v[A.worth(v) >= A.MIN_ODDS] if paying and len(v) else v
 
 tab_pick, tab_record = st.tabs(
     ["Build and check", "Saved accumulators' record"],
@@ -34,15 +38,15 @@ if tab_pick.open:   # lazy tab: only the open tab loads its data
         V.kind("prediction", "Each leg's chance comes from its own sport's model. NBA and football are shown together "
                "but never mixed inside one model.")
         if v.empty:
-            V.empty("No NBA or football selections in this window yet. NBA selections appear once the day's "
+            V.empty("No NBA or football selections with these settings yet. NBA selections appear once the day's "
                     "predictions are made, about a day before tip-off.")
             st.stop()
         counts = v["sport"].replace({"Soccer": "Football"}).value_counts()
         st.caption(" · ".join([*(f"{k}: {n:,} selections" for k, n in counts.items()), "start times are Ghana time"]))
         allp = v.set_index("key")
-        picked = st.multiselect("Legs", list(allp.index), max_selections=MAX_LEGS, key="term_acc_legs",
-                                format_func=lambda k: A.label(N.row({**allp.loc[k].to_dict(), "key": k})),
-                                placeholder="Search a team or market and add legs")
+        names = {r["key"]: A.label(r) for r in N.rows(v).to_dict("records")}
+        picked = st.multiselect("Legs", list(names), max_selections=MAX_LEGS, key="term_acc_legs",
+                                format_func=lambda k: names.get(k, k), placeholder="Search a team or market and add legs")
         if not picked:
             top = N.rows(v.head(200))          # team and league names as on SportyBet
             # the first three columns are as wide as a phone, so the selection and its chance need no swiping
