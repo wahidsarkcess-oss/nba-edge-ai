@@ -1,4 +1,4 @@
-"""Mixed SportyBet slip: one combined NBA + football slip from the legs picked in the Accumulator Builder (phase 2),
+"""Mixed SportyBet slip: one combined basketball + football slip from the legs picked in the Accumulator Builder (phase 2),
 and the booking codes the user saves for slips they booked on SportyBet (phase 3).
 
 The legs come from the Accumulator Builder's selection (``st.session_state["acc_legs"]``) and its pool; this page
@@ -19,6 +19,7 @@ from nba_edge import access
 from nba_edge import mixed_slip as M
 from nba_edge import mixed_slip_store as S
 from nba_edge import sportybet_names as N
+from nba_edge.ui import slip as picked_legs
 from nba_edge.ui import terminal_view as V
 
 access.require("internal_pages")
@@ -61,7 +62,7 @@ STATUS_STYLE = {"ok": ("green", "Ready"), "odds_missing": ("orange", "SportyBet 
                 "pick_changed": ("red", "Blocked: pick changed")}
 
 st.caption("Turn the legs you picked in the Accumulator Builder into one slip to recreate on SportyBet Ghana "
-           "(NBA and football). **Informational only - not betting advice.**")
+           "(NBA, college basketball and football). **Informational only - not betting advice.**")
 st.warning(NOT_VERIFIED, icon=":material/gpp_maybe:")
 
 
@@ -416,8 +417,9 @@ def page() -> None:
 
 def _builder(load_error: str | None) -> None:
     if not LEGS:
-        st.info("No legs picked yet. Open **Accumulator Builder** in the sidebar, add NBA and football legs, then "
-                "come back here.", icon=":material/playlist_add:")
+        st.info("No legs picked yet. Add legs in the **Accumulator Builder**, then come back here.",
+                icon=":material/playlist_add:")
+        picked_legs.link(picked_legs.BUILDER, "Open the Accumulator Builder", ":material/playlist_add_check:")
         return
     readable = [k for k in LEGS if isinstance(k, str) and k.strip()]
     slip, missing = M.build(readable, _pool(DAYS))
@@ -470,6 +472,7 @@ def _builder(load_error: str | None) -> None:
                            f"cleared and this leg is blocked. Check {c['to']} on SportyBet and enter fresh odds for "
                            "it.", icon=":material/sync_problem:")
 
+    picked_legs.link(picked_legs.BUILDER, "Change the legs (Accumulator Builder)", ":material/playlist_add_check:")
     for i, r in enumerate(gone):
         _missing_card(i, r)
     seen = N.rows(v)
@@ -498,8 +501,8 @@ def _builder(load_error: str | None) -> None:
                    "SportyBet and check its total):" if ready else
                    "Legs that have passed so far. The slip is not ready, so this is not the whole slip:")
         st.code(checklist, language=None, wrap_lines=True)
-        st.caption(f"SportyBet's wording was read on its public pages on {M.SPORTYBET_WORDING_CHECKED} and can "
-                   "change. Football teams and leagues are named as SportyBet writes them, where the app knows it. "
+        st.caption(f"SportyBet's wording was read on its public pages on {M.SPORTYBET_WORDING_CHECKED} (college "
+                   f"basketball: in its app on {M.COLLEGE_WORDING_CHECKED}) and can change. Football teams and leagues are named as SportyBet writes them, where the app knows it. "
                    "Times are Ghana time, the same as SportyBet Ghana shows.")
     st.caption(f"{s['limitation']} Market names above are plain descriptions; SportyBet's own wording can differ. "
                "Reference prices come from the app's odds source, not SportyBet. Nothing on this page places a bet "

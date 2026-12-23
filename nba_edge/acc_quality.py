@@ -38,8 +38,10 @@ import numpy as np
 import pandas as pd
 
 from nba_edge import sportybet_names as N
+from nba_edge.accumulator import points_line
 from nba_edge.db import read_sql
 
+_edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 PASS, WARN, FAIL, UNKNOWN = "pass", "warn", "fail", "unknown"
 CHECKS = ("fixture", "start_time", "settlement", "prediction_freshness", "odds_freshness", "market_availability",
           "calibration", "correlation")
@@ -133,8 +135,8 @@ def _source(leg: dict) -> str:
     src = leg.get("source")
     if isinstance(src, str) and src:
         return src
-    return "model" if _split_key(leg.get("key"))[2] in ("pick", "home", "draw", "away", "dc1x", "dc12", "dcx2") \
-        else "goals screener"
+    return "model" if _split_key(leg.get("key"))[2] in ("pick", "points", "home", "draw", "away", "dc1x", "dc12",
+                                                        "dcx2") else "goals screener"
 
 
 def teams(sport, match) -> tuple[str, str] | None:
@@ -161,7 +163,7 @@ def calibration_group(sport, side, source) -> tuple[str, str] | None:
     if sport == "NBA":
         return ("NBA", "winner")
     if sport in TWO_WAY_SPORTS:
-        return (sport, "winner")
+        return (sport, "over/under" if points_line(side) else "winner")
     if sport == "Soccer":
         if source in ("goals screener", "goals record"):   # the same estimator, saved or not
             return ("Soccer goals", str(side))
@@ -205,7 +207,7 @@ def _nba_rows(db_path, day) -> pd.DataFrame | None:
 
 
 def _league_rows(db_path, day) -> pd.DataFrame | None:
-    from nba_edge.leagues import LEAGUES
+    from nba_edge.leagues import LEAGUES, playable
     try:
         p = read_sql("SELECT * FROM league_predictions WHERE settled_at IS NOT NULL ORDER BY prediction_id",
                      path=db_path)
@@ -236,6 +238,10 @@ def _league_rows(db_path, day) -> pd.DataFrame | None:
                 continue
             home = ph >= 0.5
             rows.append((sport, "winner", date, ph if home else 1 - ph, float((hs > as_) == home)))
+    for league in playable.LEAGUES:                         # the Over/Under picks beside the winner
+        q = playable.add(p[p["league"] == league], db_path).dropna(subset=["play_won"])
+        rows += [(LEAGUES[league]["short"], "over/under", str(d)[:10], float(pr), float(y))
+                 for d, pr, y in zip(q["game_date"], q["play_prob"], q["play_won"])]
     return pd.DataFrame(rows, columns=["sport", "kind", "game_date", "p", "y"])
 
 
@@ -595,17 +601,15 @@ def odds_freshness_check(leg: dict, f: dict, now: pd.Timestamp) -> tuple[str, st
 
 
 def market_availability_check(leg: dict) -> tuple[str, str]:
-    from nba_edge.mixed_slip import SB_NBA, SB_SOCCER
-    sport, side = leg.get("sport"), leg.get("side")
-    priced = _num(leg.get("price")) is not None
-    on_slip = (sport == "NBA" and side in SB_NBA) or (sport == "Soccer" and side in SB_SOCCER)
+    from nba_edge.mixed_slip import SPORTS, describe
+    sport = leg.get("sport")
     notes = []
-    if not priced:
+    if _num(leg.get("price")) is None:
         notes.append("No free feed in the app prices this leg.")
-    if sport in ("NBA", "Soccer") and not on_slip:
+    if sport not in SPORTS:
+        notes.append("Not supported on the mixed SportyBet slip (NBA, college basketball and football only).")
+    elif describe(sport, leg.get("side"), "")[2]:
         notes.append("The mixed SportyBet slip has no description for this market.")
-    elif sport not in ("NBA", "Soccer"):
-        notes.append("Not supported on the mixed SportyBet slip (NBA and football only).")
     if notes:
         return WARN, " ".join(notes)
     return PASS, "Priced by a free feed; the mixed SportyBet slip knows where to find it."

@@ -197,11 +197,13 @@ def test_accumulator_legs_are_listed_by_kick_off(db, mem_store, monkeypatch):  #
 
 
 @pytest.mark.parametrize("page", ["accumulator", "terminal_accumulators"])
-def test_the_page_replaces_a_module_from_before_the_update(db, late, page, monkeypatch):
+def test_the_app_replaces_a_module_from_before_the_update(db, late, page, monkeypatch):
     """Streamlit Cloud reads the pages anew after an update, but keeps the modules it has already loaded."""
-    monkeypatch.delattr(A, "GH")
+    monkeypatch.delattr(A, "_edge_source_mtime")
     monkeypatch.setattr(A, "label", lambda r: "the old label")
-    shown = _shown(page)
+    at = _open("terminal_overview").switch_page(f"app_pages/{page}.py").run()                # through streamlit_app.py
+    assert not at.exception, at.exception
+    shown = _all(at)
     assert f"{kickoff_gh(late)} · {SPORTY} vs Barcelona · " in shown and "the old label" not in shown
 
 

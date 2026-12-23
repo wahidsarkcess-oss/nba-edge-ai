@@ -136,7 +136,10 @@ def test_legs_can_be_added_with_buttons_on_phone(monkeypatch):
     assert not at.exception, at.exception
     at.button(key="acc_add_k1").click().run()
     assert at.session_state["acc_legs"] == ["k1"]
-    assert at.button(key="acc_add_k1").disabled                       # shown as Added
+    assert at.button(key="acc_add_k1").label == "Added"               # a second tap takes it out again
+    at.button(key="acc_add_k1").click().run()
+    assert at.session_state["acc_legs"] == [] and at.button(key="acc_add_k1").label == "Add"
+    at.button(key="acc_add_k1").click().run()
     assert at.button(key="acc_add_k2").disabled                       # same match: not independent
     at.button(key="acc_add_k3").click().run()
     assert at.session_state["acc_legs"] == ["k1", "k3"] and at.multiselect(key="acc_legs").value == ["k1", "k3"]

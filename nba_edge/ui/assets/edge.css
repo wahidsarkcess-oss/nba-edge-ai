@@ -109,8 +109,10 @@
   backdrop-filter: var(--edge-blur); -webkit-backdrop-filter: var(--edge-blur);
   border-bottom: 1px solid var(--edge-glass-line-soft);
 }
-[data-testid="stMainBlockContainer"] { max-width: 1440px; overflow-x: clip; animation: edge-enter .45s var(--edge-ease) both; }
-@keyframes edge-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+/* fade only: on an iPhone a moving (transform) or filtered box around the phone's tab bar pins the bar to the end of
+   the page instead of the bottom of the screen */
+[data-testid="stMainBlockContainer"] { max-width: 1440px; overflow-x: clip; animation: edge-enter .45s var(--edge-ease); }
+@keyframes edge-enter { from { opacity: 0; } to { opacity: 1; } }
 ::selection { background: rgba(212,175,55,0.35); color: #FFFFFF; }
 
 /* ---- page header: gold section kicker, big title, metallic icon tile ---- */
@@ -324,6 +326,15 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-stat .r { color: var(--edge-muted); font-size: 0.7rem; font-variant-numeric: tabular-nums; }
 .edge-stats-2 { grid-template-columns: repeat(2, 1fr); }
 .edge-stats-4 { grid-template-columns: repeat(4, 1fr); }
+/* the Accumulator Builder's legs: the pick and its chance, the match, the start; the button stays beside them */
+.edge-leg { line-height: 1.4; overflow-wrap: anywhere; }
+.edge-leg-pick { font-weight: 600; }
+.edge-leg-pick b { color: var(--edge-gold-hi); font-variant-numeric: tabular-nums; margin-left: 0.2rem; }
+.edge-leg-game { font-size: 0.9rem; }
+[class*="st-key-acc_row_"], [class*="st-key-acc_mine_"] { padding-bottom: 0.7rem;
+  border-bottom: 1px solid var(--edge-glass-line-soft); }
+[class*="st-key-acc_row_"] [data-testid="stMarkdownContainer"], [class*="st-key-acc_mine_"] [data-testid="stMarkdownContainer"] {
+  margin-bottom: 0; }
 .edge-foot { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; color: var(--edge-text-2); font-size: 0.75rem; }
 .edge-pregame { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.65rem 0.75rem; border-radius: 12px;
   border: 1px solid rgba(91,156,240,0.28); background: linear-gradient(160deg, rgba(91,156,240,0.10), rgba(91,156,240,0.03));

@@ -27,7 +27,7 @@ MIN_PROB_RANGE = (0.50, 0.99)
 MAX_LEGS = 20
 TIMEZONE = "Africa/Accra"
 
-# the mixed slip supports exactly these pool sports (mixed_slip.SPORTS)
+# the operator reads these pool sports; the mixed slip also takes college basketball (mixed_slip.SPORTS)
 SPORTS = ("NBA", "Soccer")
 SPORT_LABEL = {"NBA": "NBA", "Soccer": "Football"}
 INTENTS = ("proposal", "list", "saved", "walkthrough")

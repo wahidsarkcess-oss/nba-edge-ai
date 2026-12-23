@@ -518,8 +518,8 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
                                   "Stated chance": top["prob"], "Price": top["price"], "Source": top["source"]})
         if shut.any():
             lines.append(f"Left out: {int(shut.sum())} college basketball winner(s) that SportyBet probably locks (no "
-                         f"price, or one under {playable.SHORTEST:.2f}). Today and More Leagues have an Over/Under pick "
-                         "for college games.")
+                         f"price, or one under {playable.SHORTEST:.2f}). Today, More Leagues and the Accumulator Builder "
+                         "have an Over/Under pick for college games.")
     except Exception as e:  # noqa: BLE001 - one part failing must not hide the others
         lines.append(f"Today's selections could not be read ({type(e).__name__}: {e}).")
     # 2. yesterday's settled predictions

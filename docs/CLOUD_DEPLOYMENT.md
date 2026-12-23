@@ -135,8 +135,16 @@ line also gets an Over/Under pick: the side of the model's projected total, 7 po
 December 22 2026, each predicted from earlier games only) 66.6% of these picks landed. At the bookmaker's own line the
 model's side landed 50%. The message lists the 12 clearest, then up to 8 winners with a price of at least 1.05, because
 a lower or missing price means that SportyBet probably locks the winner. Today and More Leagues show the same picks,
-Home's summary leaves locked winners out, and the Accumulator Builder marks them. Stored predictions and accumulator
-rules are unchanged. No over/under prices are stored, so no value is claimed.
+Home's summary leaves locked winners out, and the Accumulator Builder lists them last with a note. Stored predictions are
+unchanged. No over/under prices are stored, so no value is claimed.
+
+*Over/Under legs in the Accumulator Builder.* The same picks are legs of the shared pool (`accumulator.pool`), one tap away
+under "College Over/Under". They are about 66% likely each, below the Builder's usual minimum of 70%, so that tap also lowers
+the minimum to 65% and the next one puts it back. One leg per game stays the rule: a game's winner and its Over/Under are
+never combined. A saved leg keeps the line it was saved with and is settled at it, overtime included (exactly the line is
+void), even if the bookmaker's line moves later. My Slips takes college legs too and names SportyBet's headings, seen in its
+app on December 23 2026. The leg checks judge them by their own record. The AI System Operator and Mixed Accumulators still
+use NBA and football only.
 
 **NHL.** Same daily cycle with a hockey model (`nba_edge/leagues/hockey.py`): shots-on-goal team ratings, goalie
 save percentage shrunk toward the league (2,000 prior shots), the probable starting goalie from ESPN's scoreboard

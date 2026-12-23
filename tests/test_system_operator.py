@@ -2204,8 +2204,9 @@ def test_existing_combine_and_mixed_slip_behaviour_unchanged():
     v = M.validate(slip, now=NOW)
     assert missing == [] and v["status"].iloc[0] == "odds_missing" and not v["blocking"].iloc[0]
     assert (C.DEFAULT_DAYS, C.DEFAULT_MIN_PROB, C.MAX_LEGS) == (5, 0.70, 20)
+    from nba_edge.ui import slip as picked
     page = (ROOT / "app_pages/accumulator.py").read_text()
-    assert 'value=5, key="acc_days"' in page and "0.50, 0.99, 0.70" in page and "MAX_LEGS = 20" in page
+    assert 'value=5, key="acc_days"' in page and "0.50, 0.99, 0.70" in page and picked.MAX_LEGS == C.MAX_LEGS
 
 
 # ---------------------------------------------------------------- the page

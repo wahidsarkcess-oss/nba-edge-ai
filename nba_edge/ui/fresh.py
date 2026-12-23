@@ -2,7 +2,8 @@
 
 Streamlit Community Cloud updates the app's files when a commit lands but keeps the running Python process,
 so a module imported before the update would keep serving its old code until the app is rebooted. Only
-stateless modules (CSS and HTML builders) are reloaded this way; anything holding data or caches is not.
+stateless modules (CSS and HTML builders, and the accumulator's rules) are reloaded this way; anything holding data or
+caches is not.
 """
 
 from __future__ import annotations
@@ -16,7 +17,9 @@ def reloaded(module: ModuleType) -> ModuleType:
     """The module, re-imported unless it is stamped with its file's current modification time.
 
     A module without a stamp (first call in this process, or code loaded before this helper existed) is
-    re-imported once, so a process that kept an old copy across a deploy picks up the new file."""
+    re-imported once, so a process that kept an old copy across a deploy picks up the new file. A module can stamp
+    itself when it is imported (``_edge_source_mtime = os.path.getmtime(__file__)``): it is then re-imported only
+    after its file changed."""
     path = getattr(module, "__file__", None)
     if not path:
         return module
