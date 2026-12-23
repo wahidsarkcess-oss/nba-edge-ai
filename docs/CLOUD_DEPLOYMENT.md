@@ -94,6 +94,18 @@ GitHub Actions (scheduled)          GitHub release "data-store" (private)       
 * Failed or partial runs are marked in the Actions list; details are in the run log and in
   *Data Collection Monitor* / *Market Evidence → Evidence health* in the app.
 
+## Updates
+
+A commit on `main` reaches the app by itself. Streamlit Community Cloud replaces the app's files but keeps the running
+process, in which modules that were already imported stay as they were. New pages could meet old
+modules; if `streamlit_app.py` itself needed the new part, no page opened until a reboot.
+
+`nba_edge/after_update.py` runs before anything else on every page load. When a file of the package has changed, it forgets
+all of the package's modules and Streamlit's remembered results once, so the app starts from the new files as after a reboot.
+Everyone stays signed in and keeps their picked legs, and nothing stored is touched. The first page after an update takes a few
+seconds longer. Only the log setup (`nba_edge/utils/logging.py`) and Python packages from outside the app stay in memory until
+a real reboot.
+
 ## Backups
 
 Every database upload also keeps one dated copy per UTC day on the release (`backup-YYYY-MM-DD.db.gz`,
@@ -212,7 +224,8 @@ long error) stays one message.
 then opens its page when tapped and shows an "Open in app" button: picks and pre-game updates → Match Centre,
 results and the weekly summary → Performance Record, goals → Goals Screener, risky picks → Risky Picks, other
 leagues → More Leagues, accumulators → Accumulator Builder, line moves → Market Movement, job failures → Data
-Collection Monitor. Not set (or not an http(s) address): messages are sent exactly as before, without a link.
+Collection Monitor. With a password on the app, that page opens after signing in. Not set (or not an http(s) address):
+messages are sent exactly as before, without a link.
 
 ## Totals & Spreads page
 

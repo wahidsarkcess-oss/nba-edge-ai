@@ -5,6 +5,11 @@
 
 import streamlit as st
 
+from nba_edge.after_update import renew
+
+if renew() and len(st.session_state):   # before every other import: after an update they must find the new files, no reboot
+    st.rerun()                          # somebody had the app open: from the top, with this file as it is now
+
 from nba_edge.db import init_db
 
 st.set_page_config(page_title="NBA EDGE AI", page_icon=":material/sports_basketball:", layout="wide")
@@ -12,7 +17,7 @@ st.set_page_config(page_title="NBA EDGE AI", page_icon=":material/sports_basketb
 # Public deployment: nothing below runs until a password is entered. NBA_EDGE_APP_PASSWORD opens the personal
 # workspace, NBA_EDGE_PRO_PASSWORD (optional) opens NBA EDGE Pro (nba_edge/access.py).
 from nba_edge import access
-from nba_edge.ui.password_gate import require_password
+from nba_edge.ui.password_gate import LINK, require_password
 
 require_password()
 
@@ -251,6 +256,10 @@ MAIN_PAGES = len(PERSONAL_NAV["Main"])
 page = st.navigation(PERSONAL_NAV if ROLE == access.PERSONAL else PRO_NAV, position="sidebar",
                      expanded=MAIN_PAGES if ROLE == access.PERSONAL else True)
 access.require_page(page)
+if _link := st.session_state.pop(LINK, ""):   # opened with a link to a page, then signed in: go there if the menu has it
+    _menu = [p for pages in PERSONAL_NAV.values() for p in pages] if ROLE == access.PERSONAL else PRO_NAV
+    if _named := next((p for p in _menu if p.url_path == _link != page.url_path), None):
+        st.switch_page(_named)
 if _go := st.session_state.pop("edge_search_go", ""):   # typed in the sidebar search box
     st.session_state["search_q"] = _go
     st.session_state["edge_search_close"] = True   # on a phone the Search page closes the menu drawer

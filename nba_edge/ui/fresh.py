@@ -3,7 +3,7 @@
 Streamlit Community Cloud updates the app's files when a commit lands but keeps the running Python process,
 so a module imported before the update would keep serving its old code until the app is rebooted. Only
 stateless modules (CSS and HTML builders, and the accumulator's rules) are reloaded this way; anything holding data or
-caches is not.
+caches is not. ``nba_edge/after_update.py`` now renews the whole package after an update; this stays as a second net.
 """
 
 from __future__ import annotations
