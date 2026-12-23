@@ -183,6 +183,12 @@ also the case for matches before 6:00. The quiet hours do not hold this message 
 without picks a short message says why, from noon on. Sent once a day (`notification_log`, `risky:<date>`), and only
 while football is on in `NBA_EDGE_LEAGUES`.
 
+**Long messages.** A text of more than 2,500 bytes (more than four or five NBA games) goes out as up to six messages
+with a number in front of the title: (1/3), (2/3), (3/3). A game is never cut in two. Part 1 is sent last, so that it is
+on top of the phone's list. The reason for the size: an iPhone notification has room for 4 KB in all, title and links
+included, and an ntfy server turns a text of more than 4,096 bytes into an attached file. An even longer text (a very
+long error) stays one message.
+
 **Tap to open the app.** Set the repository variable `NBA_EDGE_APP_URL` to the Streamlit app's address (e.g.
 `https://your-app.streamlit.app`, Settings → Secrets and variables → Actions → Variables). Each phone message
 then opens its page when tapped and shows an "Open in app" button: picks and pre-game updates → Match Centre,
