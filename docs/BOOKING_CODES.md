@@ -99,10 +99,11 @@ If one pick is unclear, no code is made: remove that pick and check again. If an
 
 ## Sign in, sign out, change the password
 
-**Sign in.** Enter the owner's password on the page. That only opens the page: it asks for no code, costs nothing and sends
-nothing to the provider. You stay signed in while you move around the app in the same tab. When you reload or close it, when the
-phone drops the connection for longer, or when the app restarts or is updated, the page asks for the password again. The app
-saves no sign-in on your phone or computer.
+**Sign in.** Enter the owner's password on the page. The field is empty again as soon as you press **Sign in**, whether the
+password was right or not. Signing in only opens the page: it asks for no code, costs nothing and sends nothing to the provider.
+You stay signed in while you move around the app in the same tab. When you reload or close it, when the phone drops the connection
+for longer, or when the app restarts or is updated, the page asks for the password again. The app saves no sign-in on your phone or
+computer.
 
 **Sign out.** Press **Sign out** at the top of the page. It closes the page in this tab and forgets the picks, the check and the
 ticks of this visit. Your Builder picks and the booking record stay. Other tabs and devices stay signed in.
@@ -124,12 +125,26 @@ It is a simple solution for one owner, meant to be replaced once accounts with a
   tries is kept, and nobody is told about them. A long password is the real protection.
 * **Somebody can keep you waiting.** Whoever can open the page can type wrong passwords and make you wait too. The app's own
   password (`NBA_EDGE_APP_PASSWORD`) keeps strangers away from the page in the first place. A reboot of the app ends a wait.
-* **On its way.** The password goes to the app over an encrypted connection and is in the server's memory while it is checked.
-  The app neither saves it nor writes it in a log. As on any website, whoever runs the server could read it, so use it nowhere
-  else.
+* **On its way.** The password goes to the app over an encrypted connection. As on any website, whoever runs the server could read
+  it there, so use it nowhere else. The next part says how long it stays.
 * **Two other doors.** Whoever can change the app's code on GitHub, or its Secrets on Streamlit, needs no password. Protect both
   accounts with a second factor.
 * **An open tab stays signed in.** There is no automatic sign-out. Press **Sign out** on a computer that others use.
+
+## What happens to the password you type
+
+* **In your browser** it stands in the field until you press **Sign in**, shown as dots unless you tap the eye beside it. Then the
+  page empties the field. The password is in no address, and the page keeps no copy of it in the browser. If your phone offers to
+  remember it, that is your choice.
+* **In your session on the server.** Streamlit, which the app runs on, puts the text of every field in the data of your session
+  (`st.session_state` is the part of it that a page can read), and so also the password. The app can't prevent that. It takes the
+  password out of there before it does anything else, and checks it only then. That goes for wrong passwords too.
+* **What the app can't take away.** Streamlit holds the message that brought the password while it builds the page, and its web
+  server holds your last message until the next one comes: so until your next tap, or until you close the page. Python clears away
+  what is left of it from time to time, not at once, and it can't wipe it: bits can stay in the server's memory until something
+  else is written there, or until the app restarts. No page shows any of this.
+* **Nowhere else.** The app writes the password in no log, file, database or message, not in the booking record either, and
+  sends it to nobody.
 
 ## What it costs
 
@@ -204,3 +219,7 @@ new one, because the old one may have held an open request.
 lasting record), `app_pages/booking_codes.py` (the page) and `scripts/booking_password_hash.py` (makes the hash). The tests are
 `tests/test_booking_owner.py`, `test_booking_codes.py`, `test_booking_ledger.py` and `test_booking_page.py`. Every call to the
 provider and to GitHub is mocked there, and the password is made up.
+
+`_try()` in the page takes a typed password out of the session. `test_booking_page.py` checks that in Streamlit's own data, where a
+page can't look. How Streamlit keeps and drops the text of a field can change with its version, so run these tests before you
+raise the version in `requirements.txt`.

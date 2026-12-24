@@ -30,6 +30,9 @@ HASH = PasswordHasher(**CHEAP).hash(PASSWORD)
 SALT, TAIL = HASH.split("$")[4:]
 
 
+NOTHING = {O.SESSION: b""}                 # what a session holds after a try that failed: an empty place for the stamp
+
+
 class Clock:
     now = 1000.0
 
@@ -79,7 +82,7 @@ def test_a_hash_as_the_maker_script_makes_it_is_accepted(monkeypatch):
 def test_another_text_is_refused(monkeypatch, text):
     state = visit(monkeypatch)
     said = O.sign_in(text)
-    assert (said.state, said.ok) == (O.WRONG, False) and state == {} and O.check().state == O.SIGNED_OUT
+    assert (said.state, said.ok) == (O.WRONG, False) and state == NOTHING and O.check().state == O.SIGNED_OUT
 
 
 def test_an_endless_text_is_refused_without_working_on_it(monkeypatch):
@@ -146,7 +149,7 @@ def test_a_malformed_hash_closes_the_page_and_is_not_repeated(monkeypatch, value
 def test_a_damaged_hash_that_still_looks_right_lets_nobody_in(monkeypatch):
     state = visit(monkeypatch, {O.HASH_SECRET: HASH[:-1] + "B"})          # no 32 bytes end like that: the library can't read it
     said = O.sign_in(PASSWORD)
-    assert said.state == O.NOT_CONFIGURED and O.MAKER in said.message and state == {} and not O.check().ok
+    assert said.state == O.NOT_CONFIGURED and O.MAKER in said.message and state == NOTHING and not O.check().ok
 
 
 def test_unreadable_secrets_or_a_missing_package_close_the_page(monkeypatch):
@@ -170,13 +173,29 @@ def test_a_check_that_can_not_be_done_lets_nobody_in(monkeypatch, problem):
         said = O.sign_in(PASSWORD)
         assert said.state == O.NOT_CONFIGURED and "can't be checked right now" in said.message
         assert HASH not in said.message and PASSWORD not in said.message
-    assert state == {} and not O.check().ok
+    assert state == NOTHING and not O.check().ok
 
 
 @pytest.mark.parametrize("answer", [None, 1, "yes", False])
 def test_only_a_clear_yes_of_the_library_counts(monkeypatch, answer):
     monkeypatch.setattr(PasswordHasher, "verify", lambda *a: answer)
-    assert visit(monkeypatch) == {} and not O.sign_in(PASSWORD).ok and not O.check().ok
+    state = visit(monkeypatch)
+    assert not O.sign_in(PASSWORD).ok and state == NOTHING and not O.check().ok
+
+
+def test_a_password_that_was_compared_counts_even_if_the_run_ends_then(monkeypatch):
+    """Streamlit may end a run at every access to the session, for a second tap. So there is none after the comparison."""
+    state, compare = visit(monkeypatch), O._matches
+
+    def then_ended(stored, entered):
+        monkeypatch.setattr(O.st, "session_state", None)
+        return compare(stored, entered)
+    monkeypatch.setattr(O, "_matches", then_ended)
+    assert O.sign_in(PASSWORD).ok
+    visit(monkeypatch, state=state)
+    assert O.check().ok and O.sign_in("a wrong password").state == O.WRONG
+    visit(monkeypatch, state=state)
+    assert state == NOTHING and O.check().state == O.SIGNED_OUT           # one session has one answer: the last
 
 
 def test_there_is_no_default_password_and_no_hash_in_the_repository():
@@ -198,7 +217,7 @@ def test_the_password_and_the_hash_are_in_no_text_log_or_session(monkeypatch, ca
     assert O.check().ok
     seen += [repr(state), repr(O._DOOR), repr(vars(O._DOOR))]
     for value in state.values():                                          # one stamp, and it is made of neither
-        assert isinstance(value, bytes) and len(value) == 32
+        assert isinstance(value, bytearray) and len(value) == 32
     for value in (HASH[:-1], PASSWORD):                                   # also when the password itself was put in Secrets
         visit(monkeypatch, {O.HASH_SECRET: value})
         with pytest.raises(O.NotOwner) as e:
@@ -211,7 +230,8 @@ def test_the_password_and_the_hash_are_in_no_text_log_or_session(monkeypatch, ca
     assert out.out + out.err + caplog.text == ""
 
 
-@pytest.mark.parametrize("value", [True, 1, "ok", "owner", HASH, PASSWORD, b"", b"x" * 32, bytearray(b"x" * 32), [1], object()])
+@pytest.mark.parametrize("value", [None, True, 1, "ok", "owner", HASH, PASSWORD, b"", b"x" * 32, bytearray(), bytearray(b"x" * 32),
+                                   bytearray(HASH.encode()), [1], object()])
 def test_nothing_but_the_stamp_counts_in_the_session(monkeypatch, value):
     visit(monkeypatch, state={O.SESSION: value})
     assert O.check().state == O.SIGNED_OUT
@@ -269,9 +289,12 @@ def test_after_five_wrong_passwords_everybody_waits_longer_each_time(monkeypatch
         assert _tries(clock) == (O.WRONG, 0)
         visit(monkeypatch)
     clock.now += 900
+    mine = visit(monkeypatch)
     assert O.sign_in(PASSWORD).ok
+    visit(monkeypatch)
     for _ in range(4):                                                    # the right one ends the series
         assert _tries(clock) == (O.WRONG, 0)
+    visit(monkeypatch, state=mine)
     assert O.check().ok                                                   # and nobody who is signed in is thrown out by it
 
 

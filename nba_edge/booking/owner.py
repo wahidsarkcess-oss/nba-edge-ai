@@ -5,9 +5,10 @@ the app. Creating codes spends the owner's credits, so the page has a password o
 
 The app never holds that password, only an Argon2id hash of it: the Streamlit secret ``BOOKING_OWNER_PASSWORD_HASH``, made
 on the owner's own computer with ``scripts/booking_password_hash.py``. ``sign_in()`` lets the argon2 library compare (in
-constant time) and keeps nothing of what was typed: it is not stored, logged or repeated in a message. The session only gets
-a stamp, which is good for this hash in this running app: a new hash, a restart or an update of the app ends every session,
-and no other value in its place opens the page.
+constant time) and keeps nothing of what was typed: it is not stored, logged or repeated in a message. Streamlit itself has the
+text before that, in the session's data, as it has the value of every field; the page takes it out of there before it calls
+``sign_in()`` (``_try()`` in ``app_pages/booking_codes.py``). What the session gets is a stamp, which is good for this hash in this
+running app: a new hash, a restart or an update of the app ends every session, and no other value in its place opens the page.
 
 Everything fails closed: without the secret, with one that is not such a hash, or without the library the answer is "no".
 There is no default password and no other way in. Messages name settings, never their values.
@@ -38,7 +39,7 @@ _HASH = re.compile(r"\$argon2id\$v=19\$m=([1-9][0-9]{4,5}),t=([1-9][0-9]?),p=([1
 WEAKEST, HEAVIEST = (19_456, 2, 1), (262_144, 10, 16)
 LONGEST = 1024                    # characters; nobody's password is longer
 
-SESSION = "_booking_owner"        # st.session_state: the stamp of a session that entered the password, never the password
+SESSION = "_booking_owner"        # st.session_state: the stamp of a session that entered the password; empty after a wrong one
 _STAMP_KEY = os.urandom(32)       # of this process only
 
 OK, NOT_CONFIGURED, SIGNED_OUT, WRONG, WAIT = "ok", "not_configured", "signed_out", "wrong", "wait"
@@ -84,6 +85,7 @@ class _Door:
 
 
 _DOOR = _Door()
+TURN = threading.Lock()           # the page holds it from taking a typed password out of the form until its answer is noted
 
 
 def secret(name: str) -> str | None:
@@ -122,7 +124,7 @@ def check() -> Access:
     if problem := _setup_problem(stored):
         return _closed(problem)
     mine = st.session_state.get(SESSION)
-    if not isinstance(mine, bytes) or not hmac.compare_digest(mine, _stamp(stored)):
+    if not isinstance(mine, bytearray) or not hmac.compare_digest(mine, _stamp(stored)):
         return Access(SIGNED_OUT, MESSAGES[SIGNED_OUT])
     return Access(OK, MESSAGES[OK])
 
@@ -149,12 +151,16 @@ def _matches(stored: str, entered: str) -> bool | None:
 
 
 def sign_in(entered: str) -> Access:
-    """Open the page for this session if ``entered`` is the owner's password. Asks nobody outside the app."""
+    """Open the page for this session if ``entered`` is the owner's password. Asks nobody outside the app.
+
+    Streamlit can end a run at every access to ``st.session_state``, for example for a second tap. So the place for the stamp is
+    made before the check and filled in place after it: a password that was compared counts, whatever becomes of the run."""
     stored = secret(HASH_SECRET)
     if problem := _setup_problem(stored):
         return _closed(problem)
     if not entered:
         return Access(SIGNED_OUT, "Type the owner's password first.")
+    mine = st.session_state[SESSION] = bytearray()
     with _DOOR.lock:                          # nothing of Streamlit in here: it could end the run between a try and its count
         wait = _DOOR.wait()
         right = None if wait else _matches(stored, entered)
@@ -167,7 +173,7 @@ def sign_in(entered: str) -> Access:
         return _closed(f"The password can't be checked right now. If that goes on, make a new hash with {MAKER}.")
     if not right:
         return Access(WRONG, MESSAGES[WRONG])
-    st.session_state[SESSION] = _stamp(stored)
+    mine[:] = _stamp(stored)
     return Access(OK, MESSAGES[OK])
 
 

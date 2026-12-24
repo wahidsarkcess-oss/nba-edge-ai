@@ -3,12 +3,18 @@ without the tick and the tap. The provider is the mock of test_booking_codes; no
 
 from __future__ import annotations
 
+import ast
+import pickle
+import threading
+from collections import UserDict
 from pathlib import Path
 
 import pandas as pd
 import pytest
 import requests
 import streamlit as st
+from streamlit.runtime.scriptrunner import StopException, get_script_run_ctx
+from streamlit.runtime.state import SessionState
 from streamlit.testing.v1 import AppTest
 
 from nba_edge import accumulator as A
@@ -113,7 +119,7 @@ def test_without_the_password_there_is_a_door_and_nothing_else(monkeypatch, fixt
     at.run()
     assert "not the owner's password" not in _closed(at, fixtures)                # said once
     assert "Type the owner's password first" in _closed(_enter(at, ""), fixtures)
-    assert O.SESSION not in at.session_state
+    assert at.session_state[O.SESSION] == b""
 
 
 def test_the_password_opens_the_page_and_asks_for_no_code(monkeypatch, fixtures):
@@ -124,19 +130,9 @@ def test_the_password_opens_the_page_and_asks_for_no_code(monkeypatch, fixtures)
     kept = repr(_session(at))
     for secret in (PASSWORD, HASH, TAIL):
         assert secret not in text and secret not in kept
+    assert pickle.dumps(_session(at))                                             # plain data: Streamlit can be set to insist on it
     other = _open(monkeypatch, password=None)                                     # nobody else is let in by it
     assert [b.label for b in other.button] == ["Sign in"] and not other.multiselect
-
-
-def test_what_is_typed_never_stands_in_the_session(monkeypatch, fixtures):
-    """Not even in the run that checks it."""
-    seen, normal = [], O.sign_in
-    monkeypatch.setattr(O, "sign_in", lambda entered: seen.append(repr(dict(st.session_state))) or normal(entered))
-    at = _open(monkeypatch, password="a wrong password")
-    _enter(at)
-    seen.append(repr(_session(at)))
-    assert len(seen) == 3 and "acc_legs" in seen[0]
-    assert not [x for x in seen if "a wrong password" in x or PASSWORD in x]
 
 
 def test_too_many_wrong_passwords_make_every_session_wait(monkeypatch, fixtures):
@@ -171,6 +167,210 @@ def test_a_missing_or_malformed_hash_closes_the_page_even_for_the_owner(monkeypa
     assert "Booking codes are switched off" in text and O.HASH_SECRET in text and not at.button and not at.text_input
 
 
+# ---------------------------------------------------------------- what was typed goes before it is checked
+# Streamlit puts the text of every field in the session's data, whether the field has a key or not, and drops the text of a field that is
+# gone only after a run that got to its end: not after st.stop() or st.rerun(). So these tests look into Streamlit's own data, where a page
+# can't look, and not only at st.session_state.
+def _holds(text, state=None) -> list[str]:
+    """Where Streamlit has ``text`` for a session: ``state``, or the session that is running now."""
+    state = state or get_script_run_ctx().session_state._state
+    places = {"fields": {k: v.value for k, v in state._new_widget_state.states.items()}, "earlier fields": state._old_state,
+              "set by the page": state._new_session_state, "st.session_state": state.filtered_state,
+              "the browser's message": state._current_interaction_widget_states}
+    return [name for name, values in places.items() if text in repr(values)]
+
+
+def _after(at, text) -> list[str]:
+    return _holds(text, at._session_state._state)
+
+
+def _message(at, text):
+    """What the browser sends when ``text`` is typed and "Sign in" is tapped."""
+    [field], [button] = at.text_input, at.button
+    field.set_value(text)
+    button.click()
+    message = at._tree.get_widget_states()
+    assert text in repr(message)
+    return message
+
+
+def _again(message, emptied: bool, tap: bool):
+    """What it sends next, before the answer is there. It empties the field after sending it, so the text should not come twice; the page
+    does not rely on that. ``tap``: "Sign in" once more, else anything else on the screen."""
+    second = type(message)()
+    for w in message.widgets:
+        if tap or not w.HasField("trigger_value"):
+            second.widgets.add().CopyFrom(w)
+            if emptied and w.HasField("string_value"):
+                second.widgets[-1].string_value = ""
+    return second
+
+
+def _settings(name, fixtures) -> dict:
+    """The app's settings. With all but the first the page has nothing to offer after signing in, and says what is missing."""
+    if name == "no record yet":
+        fixtures.github.versions.clear()
+    missing = {"no API key": "MBC_API_KEY", "no record": L.REPO_SECRET}.get(name)
+    return {k: v for k, v in SECRETS.items() if k != missing}
+
+
+everywhere = pytest.mark.parametrize("settings", ["complete", "no API key", "no record", "no record yet"])
+right_or_wrong = pytest.mark.parametrize("text", [PASSWORD, "a wrong password"])
+
+
+@everywhere
+@right_or_wrong
+def test_what_was_typed_is_out_of_the_session_before_it_is_checked(monkeypatch, fixtures, capfd, caplog, text, settings):
+    caplog.set_level(0)
+    at = _open(monkeypatch, password=None, secrets=_settings(settings, fixtures))
+    arrived = SessionState()
+    arrived.set_widgets_from_proto(_message(at, text))
+    assert _holds(text, arrived) == ["fields"]                                    # the look finds it where Streamlit puts it first
+    seen, sign_in, check = [], O.sign_in, O.check
+    monkeypatch.setattr(O, "sign_in", lambda entered: seen.append(("checked", _holds(text))) or sign_in(entered))
+    monkeypatch.setattr(O, "check", lambda: seen.append(("page", _holds(text))) or check())
+    _enter(at, text)
+    assert seen[0] == ("checked", ["the browser's message"])                      # that one is Streamlit's, until the run is over
+    assert {x[0] for x in seen[1:]} == {"page"} and not any(x[1] for x in seen[1:])
+    assert _after(at, text) == [] and ("Signed in as the owner" in _text(at)) == (text == PASSWORD)
+    written = capfd.readouterr()
+    for where in (_text(at), repr(_session(at)), repr(at.query_params), written.out, written.err, caplog.text):
+        assert text not in where                                                  # the page, the session, the address and the logs
+
+
+def test_an_error_during_the_check_opens_nothing_and_repeats_nothing(monkeypatch, fixtures, capfd, caplog):
+    caplog.set_level(0)
+    at = _open(monkeypatch, password=None)
+
+    def broken(stored):
+        raise RuntimeError("something broke")
+    with monkeypatch.context() as m:
+        m.setattr(O, "_stamp", broken)                                            # after the comparison with the right password
+        at.text_input[0].set_value(PASSWORD)
+        at.button[0].click().run()
+    written = capfd.readouterr()
+    assert at.exception[0].message == "something broke" and "something broke" in written.out + written.err + caplog.text
+    for where in (_text(at), repr(at.exception), written.out, written.err, caplog.text):
+        assert PASSWORD not in where
+    assert _after(at, PASSWORD) == [] and "Only the owner can create booking codes" in _text(at.run()) and not at.multiselect
+    assert "Signed in as the owner" in _text(_enter(at))
+
+
+def test_during_a_wait_what_was_typed_goes_too(monkeypatch, fixtures):
+    for _ in range(5):
+        O._DOOR.count(False)
+    at = _open(monkeypatch)
+    assert "Too many wrong passwords" in _closed(at, fixtures) and _after(at, PASSWORD) == []
+
+
+def test_every_try_gets_a_new_and_empty_field(monkeypatch, fixtures):
+    at = _open(monkeypatch, password=None)
+    names = [at.text_input[0].proto.id]
+    for text in ("a wrong password", "", "another wrong one", PASSWORD):
+        assert "clear_on_submit: true" in _text(at)                               # and the browser empties the old one by itself
+        _enter(at, text)
+        if text == PASSWORD:
+            at.button(key="bc_logout").click().run()
+        [field] = at.text_input
+        assert field.value == "" and field.proto.type == field.proto.PASSWORD and not field.proto.set_value
+        names.append(field.proto.id)
+    assert len(set(names)) == 5
+
+
+@pytest.mark.parametrize(("emptied", "tap"), [(True, True), (False, True), (False, False)],
+                         ids=["a double tap", "a double tap with the text again", "another tap with the text again"])
+@pytest.mark.parametrize("when", ["during the check", "after the answer"])
+@right_or_wrong
+def test_a_second_message_changes_nothing(monkeypatch, fixtures, text, when, emptied, tap):
+    """It ends the run before it, if that is still going, at the next access to the session. The first tap counts, once."""
+    at = _open(monkeypatch, password=None)
+    message, compare = _message(at, text), O._matches
+
+    def cut(stored, entered):
+        get_script_run_ctx().script_requests.request_stop()                       # what Streamlit does when the next message comes
+        return compare(stored, entered)
+    if when == "during the check":
+        monkeypatch.setattr(O, "_matches", cut)
+    at._run(message)
+    assert _after(at, text) == [] and bool(at.button) == (when == "after the answer")      # a run that was ended shows nothing
+    at._run(_again(message, emptied, tap))
+    assert not at.exception and _after(at, text) == [] and O._DOOR._wrong == (text != PASSWORD)
+    assert ("Signed in as the owner" in _text(at)) == (text == PASSWORD) and "Type the owner's password first" not in _text(at)
+    if text == PASSWORD:
+        at.button(key="bc_logout").click().run()
+        assert [b.label for b in at.button] == ["Sign in"] and not at.error       # and no message has been waiting there
+    elif tap or when == "during the check":                                       # else it was said already
+        assert "not the owner's password" in at.error[0].value
+
+
+@everywhere
+@right_or_wrong
+def test_a_copy_goes_with_the_end_of_the_run_whatever_the_page_shows(monkeypatch, fixtures, text, settings):
+    at = _open(monkeypatch, password=None, secrets=_settings(settings, fixtures))
+    message = _message(at, text)
+    at._run(message)
+    at._run(_again(message, emptied=False, tap=False))
+    assert not at.exception and _after(at, text) == []
+
+
+def test_the_page_never_ends_early():
+    """See above: a new "this is missing" with st.stop() would keep such a copy for as long as the page stays open."""
+    calls = [ast.unparse(n.func) for n in ast.walk(ast.parse(Path(PAGE).read_text(encoding="utf-8"))) if isinstance(n, ast.Call)]
+    assert "st.error" in calls and "st.stop" not in calls and "sys.exit" not in calls
+
+
+class _Tab(UserDict):
+    """st.session_state of one browser tab. A run that Streamlit has ended can't use it any more."""
+    ended = None
+
+    def _look(self):
+        if threading.current_thread() is self.ended:
+            raise StopException
+
+    def __getitem__(self, key):
+        self._look()
+        return super().__getitem__(key)
+
+    def __setitem__(self, key, value):
+        self._look()
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key):
+        self._look()
+        super().__delitem__(key)
+
+
+@right_or_wrong
+def test_a_second_tap_waits_for_the_answer_to_the_first(monkeypatch, fixtures, text):
+    """Streamlit doesn't wait: it answers the second tap in another thread while the first one is still being checked."""
+    at = _open(monkeypatch, password=None)
+    behind = at._session_state._state._new_widget_state.widget_metadata[at.button[0].proto.id]      # the function of "Sign in"
+    [name], tab, compare = behind.callback_args, _Tab(), O._matches
+    monkeypatch.setattr(st, "session_state", tab)
+    monkeypatch.setattr(st, "secrets", SECRETS)
+
+    def tap(typed) -> threading.Thread:
+        tab.data[name] = typed                                                    # Streamlit puts it there, then calls the function
+        thread = threading.Thread(target=behind.callback, args=(name,))
+        thread.start()
+        return thread
+
+    def slow(stored, entered):
+        tab.ended = threading.current_thread()
+        others.append(tap(""))
+        others[0].join(0.4)                                                       # it can't finish before this one has its answer
+        waited.append(others[0].is_alive())
+        return compare(stored, entered)
+    others, waited = [], []
+    monkeypatch.setattr(O, "_matches", slow)
+    tap(text).join(30)
+    others[0].join(30)
+    assert waited == [True] and not others[0].is_alive() and name not in tab.data and text not in repr(tab.data)
+    assert O.check().ok == (text == PASSWORD) and O._DOOR._wrong == (text != PASSWORD)
+    assert tab["_booking_door"]["say"] == ("" if text == PASSWORD else O.MESSAGES[O.WRONG])
+
+
+# ---------------------------------------------------------------- settings
 def test_the_old_google_settings_neither_help_nor_hurt(monkeypatch, fixtures):
     old = {"BOOKING_OWNER_EMAIL": OWNER, "auth": {"redirect_uri": "https://app.example/oauth2callback", "cookie_secret": "x" * 40,
                                                   "client_id": "id-1", "client_secret": "s"}}
@@ -455,7 +655,7 @@ def test_new_builder_picks_replace_those_of_the_last_visit(monkeypatch, fixtures
         for k, v in SECRETS.items():
             at.secrets[k] = v
         at.session_state["acc_legs"], at.session_state["bc_kept_picks"] = legs, kept
-        at.session_state[O.SESSION] = O._stamp(HASH)                              # signed in, and back from another page
+        at.session_state[O.SESSION] = bytearray(O._stamp(HASH))                   # signed in, and back from another page
         return at.run().multiselect(key="bc_picks").value
     kept = {"builder": [EPL["key"]], "picks": [EPL["key"], NBA["key"]]}
     assert visit([EPL["key"]], kept) == [EPL["key"], NBA["key"]]                  # added here on the last visit
