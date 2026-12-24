@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import sportybet_names as N
-from nba_edge.leagues import LEAGUES, playable
+from nba_edge.leagues import LEAGUES, TENNIS, playable
 from nba_edge.leagues.daily import MODEL_VERSION, load_predictions
 from nba_edge.leagues.performance import summary as _perf
 from nba_edge.leagues.picks import add_pick, pick_of
@@ -17,7 +17,7 @@ from nba_edge.ui import terminal_view as V
 
 ET = ZoneInfo("America/New_York")
 
-LEAGUE = st.selectbox("League", list(LEAGUES), key="lg_league", width=320,
+LEAGUE = st.selectbox("League", [k for k in LEAGUES if k not in TENNIS], key="lg_league", width=320,       # own page
                       format_func=lambda k: N.competition(k) + (" (soccer)" if LEAGUES[k].get("three_way") else ""))
 st.caption("Predictions from a team-rating model (offense / defense ratings with home advantage, fitted on every "
            "earlier game) using ESPN's scoreboard. **Tracking mode:** each pick is saved with the DraftKings price at "

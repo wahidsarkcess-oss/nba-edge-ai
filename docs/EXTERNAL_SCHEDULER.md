@@ -37,8 +37,8 @@ About 5 minutes of setup.
    | Job | Minutes | Hours (UTC) | Why |
    |---|---|---|---|
    | Game window | 7, 37 | 23, 0–3 | pregame re-checks, closing odds, line moves, results |
-   | Morning message | 0 | 6 | the Risky Picks message (sent by the first run from 6:00 on) |
-   | Daily run | 7 | 15 | daily run (first run after 10:00 ET) |
+   | Morning message | 0 | 6 | the Risky Picks and tennis messages (sent by the first run from 6:00 on) |
+   | Daily run | 7 | 15 | daily run (first run after 10:00 ET), and the second tennis message |
 
    Already have the Game window job? Adding 6 to its hours does the same as the Morning message job, with no token to
    copy.

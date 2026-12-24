@@ -65,7 +65,8 @@ def leg_line(leg: dict, now=None) -> str:
     ts = _ts(leg.get("t"))
     now = pd.Timestamp(now) if now is not None else pd.Timestamp.now(tz="UTC")
     now = now.tz_localize("UTC") if now.tzinfo is None else now
-    when = (f"kicks off {_kick(leg.get('t'))} (Ghana time)" if ts is not None and ts > now else
+    starts = "starts" if leg.get("sport") == "Tennis" else "kicks off"
+    when = (f"{starts} {_kick(leg.get('t'))} (Ghana time)" if ts is not None and ts > now else
             "in play or awaiting the result" if ts is not None else "kick-off time unknown")
     return f"{leg.get('match')} - {what}: {when}"
 

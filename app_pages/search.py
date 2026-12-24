@@ -1,6 +1,6 @@
 """Search: find any page of the app by name or purpose, an NBA team by name, nickname or code, and the stored
-predictions of a team's recent and upcoming games (NBA and football). With nothing typed it lists every page of the app
-("More" in the phone's tab bar opens it). Read-only; stored records only."""
+predictions of a team's or tennis player's recent and upcoming games (NBA, football and tennis). With nothing typed it
+lists every page of the app ("More" in the phone's tab bar opens it). Read-only; stored records only."""
 
 import importlib
 
@@ -12,8 +12,8 @@ from nba_edge import sportybet_names as N
 from nba_edge import terminal as T
 from nba_edge.system_operator import freshness as op_fresh
 from nba_edge.teams import NBA_TEAMS
+from nba_edge.ui import cards, ghana, glass, slip, theme
 from nba_edge.ui import data as D
-from nba_edge.ui import ghana, glass, theme
 from nba_edge.ui import terminal_view as V
 
 if op_fresh.outdated():               # Streamlit Cloud keeps old modules after an update: reload them once
@@ -44,8 +44,8 @@ else:
     st.query_params.pop("q", None)
 
 if len(S.norm(query)) < S.MIN_CHARS:
-    st.caption("Type at least two letters to find a page, a team, or a team's games from the last two weeks and the "
-               "next three days. Or tap a page:")
+    st.caption("Type at least two letters to find a page, a team, or the games of a team or tennis player from the last "
+               "two weeks and the next three days. Or tap a page:")
     every = K.nav()
     for i, section in enumerate(dict.fromkeys(p["section"] for p in every)):
         st.subheader("Main pages" if section == "Main" else section, anchor=False)
@@ -57,8 +57,11 @@ codes = S.nba_teams(query, NBA_TEAMS)
 today = T.et_day()
 rows = S.predictions(query, V.predictions(V.key(), today - pd.Timedelta(days=PAST_DAYS),
                                           today + pd.Timedelta(days=NEXT_DAYS)), codes)
+now = pd.Timestamp.now(tz="UTC")
+matches = V.tennis(V.key())
+matches = S.tennis(query, matches[(matches["t"] >= now - pd.Timedelta(days=PAST_DAYS))], now)
 
-if not (found_pages or codes or len(rows)):
+if not (found_pages or codes or len(rows) or len(matches)):
     V.empty(f"Nothing matches “{query}”. Try a team name or nickname, a three-letter code, or a word such as "
             "odds, accumulator or performance.")
     st.stop()
@@ -94,3 +97,7 @@ if len(rows):
     glass.prediction_cards(N.rows(rows), key="search_cards")          # football names as on SportyBet
 elif codes:
     st.caption("No stored predictions for this team in the last two weeks or the next three days.")
+
+if len(matches):
+    st.subheader(f"Tennis · {len(matches)}")
+    slip.card_list(matches, cards.tennis_card, lambda r: [], "search_tennis", 4)

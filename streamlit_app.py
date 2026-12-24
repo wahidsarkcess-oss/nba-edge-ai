@@ -84,7 +84,7 @@ PERSONAL_NAV = {
           "Today's NBA and football fixtures, predictions available, uncertainty warnings, data freshness and "
           "model health.", default=True),
         P("app_pages/today.py", "Today (all sports)", ":material/today:",
-          "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball picks and "
+          "Everything for today on one phone-friendly page: NBA picks, NFL / NHL / college basketball and tennis picks and "
           "the soccer goals Top 10."),
         P("app_pages/terminal_predictions.py", "Picks", ":material/online_prediction:",
           "Every stored prediction: win / draw / away chances, score and totals, confidence, model agreement and "
@@ -155,6 +155,11 @@ PERSONAL_NAV = {
         P("app_pages/leagues.py", "More Leagues", ":material/sports:",
           "College basketball, NHL, NFL and soccer: daily predictions from the team-rating models, saved with "
           "the market price (tracking mode)."),
+    ],
+    "Tennis Centre": [
+        P("app_pages/tennis.py", "Tennis", ":material/sports_tennis:",
+          "The likelier player of every men's (ATP) and women's (WTA) singles match from the app's own ratings, with the "
+          "fair odds, Add buttons for the Accumulator Builder, the last results and the record."),
     ],
     "AI Predictions": [
         P("app_pages/ensemble_predictions.py", "Predictions", ":material/online_prediction:",

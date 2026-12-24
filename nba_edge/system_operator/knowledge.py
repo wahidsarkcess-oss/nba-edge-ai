@@ -9,8 +9,8 @@ The operator's other paths retrieve predictions and saved slips. This module ans
   page        what one page shows, or which pages cover a topic ("which page shows closing-line value?")
   freshness   when each data source was last updated, and which are stale (``terminal.freshness``)
   models      the active NBA model versions and the football / goals versions behind recent predictions
-  accuracy    how often settled predictions won against their stated chance (NBA, football result, goals markets),
-              over a period ("this month", "last 30 days", ...)
+  accuracy    how often settled predictions won against their stated chance (NBA, football result, goals markets,
+              tennis), over a period ("this month", "last 30 days", ...)
   slips       how the user's saved accumulators and mixed slips did (the existing graders, unchanged)
   slip_loss   which legs lost the latest lost slip, with the final scores
 
@@ -329,7 +329,8 @@ def _accuracy_answer(text: str, db_path=None, now=None, names: NM.Catalog | None
     wants_goals = bool(goal_codes) or re.search(r"\bgoals?\b", t) is not None
     wants_nba = re.search(r"\b(?:nba|basketball)\b", t) is not None
     wants_fb = re.search(r"\b(?:football|soccer|1x2|match results?)\b", t) is not None
-    show_all = not (wants_goals or wants_nba or wants_fb)
+    wants_tennis = re.search(r"\btennis\b", t) is not None
+    show_all = not (wants_goals or wants_nba or wants_fb or wants_tennis)
     # "How accurate are Premier League picks?": only the matches of the teams and leagues named
     lower = " " + " ".join(text.split()) + " "
     said = {"NBA"} if wants_nba and not wants_fb else {"Soccer"} if wants_fb and not wants_nba else set()
@@ -389,6 +390,12 @@ def _accuracy_answer(text: str, db_path=None, now=None, names: NM.Catalog | None
                          "predictions are saved about 36 hours before kick-off and settled after the match).")
         if not goal_codes and (wants_goals or wants_fb) and not len(g):
             lines.append(f"Goals markets: no settled saved goals predictions in {label} yet.")
+    if show_all or wants_tennis:
+        from nba_edge.leagues import tennis
+        m = tennis.picks(db_path)
+        m = m[m["correct"].notna()].rename(columns={"prob": "pick_prob", "correct": "pick_won"})
+        if wants_tennis or len(m):
+            add("Tennis match winner", m, "The likelier player of each match. One that a player gave up does not count.")
     lines += found.notes
     table = pd.DataFrame(rows, columns=["Predictions", "Settled", "Won", "Average stated chance", "Gap (points)"])
     return Answer("accuracy", f"How often settled predictions won: {label}", lines, table,

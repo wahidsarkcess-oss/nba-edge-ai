@@ -330,9 +330,10 @@ def test_tap_to_add_and_tap_again_to_remove(db, mem_store):  # noqa: F811 - the 
 
 def test_the_quick_filter_groups():
     got = [A.kind(*x) for x in (("NCAAB", "over141.5"), ("Soccer", "o25"), ("Soccer", "btts"), ("Soccer", "dcx2"),
-                                ("Soccer", "draw"), ("NBA", "home"), ("NCAAB", "away"), ("NFL", "home"), ("NHL", "away"))]
+                                ("Soccer", "draw"), ("NBA", "home"), ("NCAAB", "away"), ("NFL", "home"), ("NHL", "away"),
+                                ("Tennis", "home"))]
     assert got == ["College Over/Under", "Football goals", "Football goals", "Football results", "Football results", "NBA",
-                   "College winners", "NFL", "NHL"] and set(got) == set(A.KINDS)
+                   "College winners", "NFL", "NHL", "Tennis"] and set(got) == set(A.KINDS)
     assert A.kind("EPL", None) == "EPL"                                                    # football without a draw chance
 
 

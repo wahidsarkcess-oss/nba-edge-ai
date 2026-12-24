@@ -122,7 +122,8 @@ def test_calibration_groups_never_cross_sports():
     assert Q.calibration_group("Soccer", "o25", "goals screener") == ("Soccer goals", "o25")
     assert Q.calibration_group("Soccer", "home", "model") == ("Soccer model", "1X2")
     assert Q.calibration_group("Soccer", "dc1x", "model") == ("Soccer model", "double chance")
-    assert Q.calibration_group("Tennis", "x", "model") is None
+    assert Q.calibration_group("Tennis", "home", "model") == ("Tennis", "winner")
+    assert Q.calibration_group("Darts", "x", "model") is None
 
 
 def _table(sport, kind, p, y):
