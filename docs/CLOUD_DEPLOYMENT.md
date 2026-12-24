@@ -76,6 +76,9 @@ GitHub Actions (scheduled)          GitHub release "data-store" (private)       
    in keeps access until it is closed or the app restarts (reboot the app to revoke everyone at once). See
    `nba_edge/access.py`.
 
+   The owner-only Booking Codes page has its own secrets (`BOOKING_OWNER_EMAIL`, `MBC_API_KEY` and an `[auth]` section):
+   see `docs/BOOKING_CODES.md`. Without them that page stays closed and the rest of the app works as before.
+
 ## Day to day
 
 * Status of the stored files: `python -m nba_edge.cloud.storage status`

@@ -188,6 +188,9 @@ PERSONAL_NAV = {
         P("app_pages/ai_operator.py", "AI System Operator", ":material/smart_toy:",
           "Ask in plain words for predictions the system already made: counts, sports, days, odds limits and a "
           "combined odds target. Retrieves, filters and checks; read-only, saves nothing."),
+        P("app_pages/booking_codes.py", "Booking Codes", ":material/confirmation_number:",
+          "Owner only, after a Google sign-in: one booking code for picks of the Accumulator Builder, checked at the "
+          "bookmaker first. Costs provider credits and asks before it spends them; places no bets."),
     ],
     "Live Centre": [
         P("app_pages/live.py", "Live Matches", ":material/live_tv:",
