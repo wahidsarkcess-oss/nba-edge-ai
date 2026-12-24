@@ -524,8 +524,9 @@ def _checks(sel, pool, c, w, now_ts, db_path, combined, disclosures):
         from nba_edge import acc_quality as Q
         leg_checks, _pairs = Q.check_legs(sel[LEG_COLS], now=now_ts.to_pydatetime(), db_path=db_path)
         fails, warns = [], []
+        named = dict(zip(sel["key"], N.rows(sel)["match"]))                # team names as on SportyBet
         for r in leg_checks.to_dict("records"):
-            m = sel.loc[sel["key"] == r["key"], "match"].iloc[0]
+            m = named[r["key"]]
             for k in CHECK_FAILS:
                 if r[k] == "fail":
                     fails.append(f"{m}: {r[f'{k}_note']}")

@@ -111,6 +111,7 @@ def _stored(db) -> str:
     ("today", {}), ("goals_screener", {}), ("best_markets", {}), ("price_check", {}), ("accumulator", {}),
     ("accumulator", {"acc_legs": [f"{KEY}:home"]}), ("mixed_slip", {"acc_legs": [f"{KEY}:home"]}),
     ("leagues", {"lg_league": "laliga"}), ("search", {"search_q": "barcelona"}), ("value_board", {}),
+    ("ai_operator", {"op_last": "Show me football predictions for the next 2 days"}),
     ("terminal_overview", {}), ("terminal_predictions", {}), ("terminal_accumulators", {}), ("terminal_markets", {})])
 def test_the_page_names_the_match_as_sportybet_does(db, page, session):
     before, shown = _stored(db), _all(_open(page, **session))

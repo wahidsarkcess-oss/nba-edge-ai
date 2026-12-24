@@ -189,13 +189,15 @@ def headline(p: PR.Proposal) -> str:
 
 
 def selected_table(p: PR.Proposal) -> pd.DataFrame:
+    """Every detail of the selections: match, pick, chance and odds first, where each one comes from last."""
     s = N.rows(p.selected)                     # team and league names as on SportyBet
     from nba_edge.mixed_slip import kickoff_gh
     return pd.DataFrame({
-        "Pool rank": s["rank"], "Prediction ID": s["prediction_id"], "Source": s["source_table"],
-        "Sport": s["sport"].replace({"Soccer": "Football"}), "Competition": s["competition"], "Fixture": s["match"],
-        "Kick-off (Accra)": [kickoff_gh(t) for t in s["t"]], "Market / system selection": s["market"],
-        "System probability": s["prob"], "NBA raw probability": s["nba_raw_prob"],
-        "Reference odds": s["price"], "Price source": s["price_source"].where(s["price"].notna(), "no stored price"),
-        "Confidence": s["confidence"].fillna("not stored"), "Confidence basis": s["confidence_basis"],
-        "Model version": s["model_version"], "Predicted at": s["created_at"], "Why it passed": s["why"]})
+        "Fixture": s["match"], "Market / system selection": s["market"], "System probability": s["prob"],
+        "Reference odds": s["price"], "Kick-off (Accra)": [kickoff_gh(t) for t in s["t"]],
+        "Competition": s["competition"], "Sport": s["sport"].replace({"Soccer": "Football"}),
+        "Confidence": s["confidence"].fillna("not stored"),
+        "Price source": s["price_source"].where(s["price"].notna(), "no stored price"), "Why it passed": s["why"],
+        "NBA raw probability": s["nba_raw_prob"], "Confidence basis": s["confidence_basis"], "Pool rank": s["rank"],
+        "Prediction ID": s["prediction_id"], "Source": s["source_table"], "Model version": s["model_version"],
+        "Predicted at": s["created_at"]})

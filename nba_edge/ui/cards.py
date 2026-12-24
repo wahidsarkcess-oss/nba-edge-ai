@@ -241,14 +241,21 @@ def playable_card(r: dict) -> str:
             + (f'<div class="edge-meta">{_e(find)}</div>' if find else "") + "</div>")
 
 
-def leg_row(r: dict, note: str = "") -> str:
+def leg_row(r: dict, note: str = "", unpriced: str = "") -> str:
     """One leg in the Accumulator Builder's lists: the pick and its chance first, with the stored price or else the odds
-    that would be fair for it, then the match, its start and league."""
+    that would be fair for it (or the words ``unpriced``), then the match, its start and league."""
     price, prob = _num(r.get("price")), float(r["prob"])
+    other = unpriced or (f"fair {1 / prob:.2f}" if prob else "")
     return (f'<div class="edge-leg"><div class="edge-leg-pick">{_e(r.get("market"))} <b>{prob:.0%}</b>'
-            + (f" @ {price:.2f}" if price else f' <span class="edge-leg-fair">fair {1 / prob:.2f}</span>' if prob else "")
+            + (f" @ {price:.2f}" if price else f' <span class="edge-leg-fair">{_e(other)}</span>' if other else "")
             + f'</div><div class="edge-leg-game">{_e(r.get("match"))}</div>'
             f'<div class="edge-meta">{_e(kickoff_gh(r.get("t")))} · {_e(r.get("competition"))}{_e(note)}</div></div>')
+
+
+def operator_picks(rows: list[dict]) -> str:
+    """The AI System Operator's picks as the same rows, in the order given. The operator gives no odds of its own, so a
+    pick without a stored price says that."""
+    return '<div class="edge-legs">' + "".join(leg_row(r, unpriced="no stored price") for r in rows) + "</div>"
 
 
 def goal_card(r: dict) -> str:
