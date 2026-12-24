@@ -168,9 +168,9 @@ def test_a_missing_or_malformed_hash_closes_the_page_even_for_the_owner(monkeypa
 
 
 # ---------------------------------------------------------------- what was typed goes before it is checked
-# Streamlit puts the text of every field in the session's data, whether the field has a key or not, and drops the text of a field that is
-# gone only after a run that got to its end: not after st.stop() or st.rerun(). So these tests look into Streamlit's own data, where a page
-# can't look, and not only at st.session_state.
+# Streamlit puts the text of every field in the session's data, whether the field has a key or not. It drops the text of a field that is
+# gone at the end of a run or when another page opens, but not after st.stop() or st.rerun(). So these tests look into Streamlit's own
+# data, where a page can't look, and not only at st.session_state.
 def _holds(text, state=None) -> list[str]:
     """Where Streamlit has ``text`` for a session: ``state``, or the session that is running now."""
     state = state or get_script_run_ctx().session_state._state
@@ -195,8 +195,8 @@ def _message(at, text):
 
 
 def _again(message, emptied: bool, tap: bool):
-    """What it sends next, before the answer is there. It empties the field after sending it, so the text should not come twice; the page
-    does not rely on that. ``tap``: "Sign in" once more, else anything else on the screen."""
+    """What it sends next, before the answer is there. ``tap``: "Sign in" once more; the browser has emptied the field by then, but the
+    page does not rely on that. Else anything else on the screen, or a new connection: that brings the text once more."""
     second = type(message)()
     for w in message.widgets:
         if tap or not w.HasField("trigger_value"):

@@ -138,7 +138,9 @@ It is a simple solution for one owner, meant to be replaced once accounts with a
   remember it, that is your choice.
 * **In your session on the server.** Streamlit, which the app runs on, puts the text of every field in the data of your session
   (`st.session_state` is the part of it that a page can read), and so also the password. The app can't prevent that. It takes the
-  password out of there before it does anything else, and checks it only then. That goes for wrong passwords too.
+  password out of there before it does anything else, and checks it only then. That goes for wrong passwords too. If you tap
+  something else while the page is still loading, or the connection drops just then, your browser sends the password once more.
+  Streamlit drops that copy once the page has loaded.
 * **What the app can't take away.** Streamlit holds the message that brought the password while it builds the page, and its web
   server holds your last message until the next one comes: so until your next tap, or until you close the page. Python clears away
   what is left of it from time to time, not at once, and it can't wipe it: bits can stay in the server's memory until something
