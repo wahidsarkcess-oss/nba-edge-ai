@@ -102,6 +102,9 @@ PERSONAL_NAV = {
           "Mixed SportyBet slip: your Accumulator Builder legs as one basketball + football slip to recreate on SportyBet "
           "Ghana, with saved slips and booking codes: a copy-ready checklist in SportyBet's own words, SportyBet odds you enter, checks for each leg and a link to reopen "
           "a booking code. Not verified with SportyBet; no bets placed."),
+        P("app_pages/live_slips.py", "Live Slips", ":material/scoreboard:",
+          "Follow your saved slips live: the score of every leg right now and whether it is won, winning, not there yet or "
+          "lost, refreshed every 30 seconds while games are on. Free live scores; provisional, read-only."),
         P("app_pages/terminal_performance.py", "Results", ":material/query_stats:",
           "Performance centre: daily, weekly and monthly results, NBA vs football, by market and model, return "
           "simulations and drawdown."),
@@ -268,7 +271,7 @@ if _go := st.session_state.pop("edge_search_go", ""):   # typed in the sidebar s
 with st.sidebar:
     st.caption("Probabilities are estimates, not guarantees. Informational only - not betting advice.")
 
-from nba_edge import acc_quality, accumulator, mixed_slip, sportybet_names
+from nba_edge import acc_quality, accumulator, mixed_slip, slip_live, sportybet_names
 from nba_edge.leagues import playable
 from nba_edge.ui import cards, fresh, ghana, glass, palette, spotlight, theme, tour
 from nba_edge.ui import slip as picked
@@ -283,7 +286,7 @@ fresh.reloaded(ghana)
 fresh.reloaded(glass)
 fresh.reloaded(palette)   # chart colours: pages read them by name, so a kept old copy would miss new ones
 fresh.reloaded(sportybet_names)
-for _rules in (playable, accumulator, mixed_slip, acc_quality, picked, view):   # each after the ones it imports
+for _rules in (playable, accumulator, mixed_slip, slip_live, acc_quality, picked, view):   # each after the ones it imports
     fresh.reloaded(_rules)
 if access.signed_in_role() == access.PERSONAL:   # also while previewing Pro, so that the legs are still there afterwards
     picked.keep()

@@ -61,6 +61,8 @@ def _norm(text: str) -> str:
 
 
 _SLIP = r"(?:accas?|accumulators?|slips?|mixed slips?|bets?|multiples?|parlays?)"
+_FOLLOW = (rf"\b(?:follow|watch|track) my (?:\w+ ){{0,3}}{_SLIP}\b|"           # a saved slip while its games are played
+           rf"\b(?:is|are) my (?:\w+ ){{0,3}}{_SLIP} (?:still )?(?:winning|losing|on track|in play|live)\b")
 TOPICS = (
     ("help", (r"^ (?:help|what can you do|what can i ask(?: you)?|what do you know|how do i use (?:this|you|the "
               r"operator)|what questions can i ask)(?: here| me)? $|^ help (?:me )?(?:please )?$")),
@@ -88,7 +90,8 @@ TOPICS = (
                r"\ball (?:the )?pages\b")),
     ("page", (r"\bwhat (?:does|do|is|can i see on) (?:the )?.{2,60}? (?:page|section|tab)\b|\bwhich pages? "
               r"(?:shows?|has|have|lists?|tracks?|covers?|is for|are for|explains?)\b|\bwhere (?:can|do) i (?:see|find|"
-              r"check|look at|view)\b|\bexplain (?:the )?.{2,60}? page\b|\bwhat is the .{2,60}? page\b")),
+              r"check|look at|view)\b|\bexplain (?:the )?.{2,60}? page\b|\bwhat is the .{2,60}? page\b|"
+              + _FOLLOW)),
     ("accuracy", (r"\bhow accurate\b|\baccuracy\b|\bhit rate\b|\bwin rate\b|\bstrike rate\b|\bsuccess rate\b|"
                   r"\btrack record\b|\bhow (?:good|reliable|well) (?:are|is|have|do) (?:the )?(?:\w+ ){0,2}"
                   r"(?:predictions?|picks?|tips?|models?|selections?)\b|\bhow often (?:do|does|are|is|did) (?:the )?"
@@ -197,9 +200,10 @@ def _words(s: str) -> set[str]:
 def _page_answer(text: str, nav_file=None) -> Answer:
     pages = nav(nav_file)
     t = _norm(text)
-    named = [p for p in pages if f" {_norm(p['title']).strip()} " in t]
+    follow = re.search(_FOLLOW, t) is not None
+    named = [p for p in pages if (p["title"] == "Live Slips" if follow else f" {_norm(p['title']).strip()} " in t)]
     named.sort(key=lambda p: -len(p["title"]))
-    asks_which = re.search(r"\bwhich pages?\b|\bwhere (?:can|do) i\b", t)
+    asks_which = not follow and re.search(r"\bwhich pages?\b|\bwhere (?:can|do) i\b", t)
     if named and not asks_which:
         same = [p for p in named if p["title"] == named[0]["title"]]
         if len(same) > 1:      # two sections hold a page of this name: describe both

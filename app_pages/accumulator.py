@@ -328,7 +328,7 @@ def build():
                 st.error(f"Could not save: {exc}", icon=":material/error:")
             else:
                 _slips.clear()
-                st.success("Saved - see My accumulators. You'll get a phone message when it settles.",
+                st.success("Saved - see My accumulators, or follow it on Live Slips. You'll get a phone message when it settles.",
                            icon=":material/check_circle:")
     if not A.can_save():
         st.caption("Saving is off: add the write token secret to the app to turn it on.")
@@ -383,6 +383,7 @@ def saved() -> None:
     if not slips:
         st.info("No saved accumulators yet. Build one and press Save.", icon=":material/receipt_long:")
         return
+    slip.link(slip.LIVE, "Follow your saved slips live", ":material/scoreboard:")
     won = sum(s["status"] == "won" for s in slips)
     lost = sum(s["status"] == "lost" for s in slips)
     with st.container(horizontal=True):

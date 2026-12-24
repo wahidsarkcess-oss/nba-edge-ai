@@ -258,6 +258,35 @@ def operator_picks(rows: list[dict]) -> str:
     return '<div class="edge-legs">' + "".join(leg_row(r, unpriced="no stored price") for r in rows) + "</div>"
 
 
+LIVE_COLOR = {"won": "green", "winning": "green", "behind": "orange", "lost": "red"}      # every other state is gray
+
+
+def live_slip(s: dict) -> str:
+    """One saved slip followed live (an item of ``slip_live.follow``): how it stands, then a row per leg with the pick, the
+    match, what it still needs, and beside them the score, the clock and the state in words."""
+    from nba_edge import slip_live as L
+
+    def leg(x: dict) -> str:
+        start = kickoff_gh(x["start"])
+        about = x["note"] or (f"{start} · {x.get('competition') or ''}".rstrip(" ·") if x["state"] == L.WAITING else "")
+        now = (f'<div class="edge-live-score">{_e(x["score"])}</div>' if x["score"] else "") + \
+              (f'<div class="edge-meta">{_e(x["clock"])}</div>' if x["clock"] and x["score"] else "")
+        return (f'<div class="edge-live-leg"><div class="edge-live-pick"><div class="edge-leg-pick">{_e(x.get("market"))}</div>'
+                f'<div class="edge-leg-game">{_e(x.get("match"))}</div>'
+                + (f'<div class="edge-meta">{_e(about)}</div>' if about else "")
+                + f'</div><div class="edge-live-now">{now}<span class="edge-chip {LIVE_COLOR.get(x["state"], "gray")}">'
+                f'{L.LABEL[x["state"]]}</span></div></div>')
+
+    whole, odds = s["state"], _num(s.get("odds"))
+    head = (L.LABEL[whole] if whole != "open" else "In play" if s["playing"] else "Open" if s["next"] else "Waiting")
+    color = LIVE_COLOR.get(whole, "blue" if whole == "open" and s["playing"] else "gray")
+    n = len(s["legs"])
+    said = f"{n} leg{'s' if n > 1 else ''}" + (f" @ {odds:.2f}" if odds else "") + f" · {L.in_words(s['counts'])}"
+    return (f'<div class="edge-card"><div class="edge-card-head"><div><div class="edge-teams">{_e(s["title"])}</div>'
+            f'<div class="edge-meta">{_e(said)}</div></div><span class="edge-chip {color}">{head}</span></div>'
+            f'<div class="edge-live">{"".join(leg(x) for x in s["legs"])}</div></div>')
+
+
 def goal_card(r: dict) -> str:
     """One match of the goals Top 10 (a row of ``goals.top_picks`` with its ``rank``): the pick and its chance first,
     then the match and what to search and tap on SportyBet while it has not started."""

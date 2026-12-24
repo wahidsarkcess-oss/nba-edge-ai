@@ -1,5 +1,7 @@
 """Quiet hours: late-night phone alerts that go stale are skipped, ones that stay useful are held until morning,
 and job-failure alerts always go straight through."""
+from pathlib import Path
+
 import pytest
 
 from nba_edge.cloud import job as cloud_job
@@ -79,6 +81,17 @@ def test_outside_quiet_hours_everything_goes(monkeypatch, pipeline):
     assert pipeline["sent"] == ["pregame", "line move", "acca won", "mixed slip won", "slip close"]
     assert pipeline["marked"] == [("line", ["k1"]), ("health", ["acc:1"]), ("health", ["mixed_slip:1"]),
                                   ("health", ["slip_close:accumulator:1:1"])]
+
+
+def test_each_message_opens_its_page(monkeypatch, pipeline):
+    opened = {}
+    monkeypatch.setattr(notify, "quiet_now", lambda now=None: False)
+    monkeypatch.setattr(notify, "send", lambda title, msg, **k: opened.update({title: k.get("page")}) or True)
+    cloud_job._notify("cycle", ("monitor",), {}, True, "2026-12-08T14:00:00Z")
+    assert opened == {"pregame": "match_centre", "line move": "market_movement", "acca won": "accumulator",
+                      "mixed slip won": "mixed_slip", "slip close": "live_slips"}
+    pages = {p.stem for p in (Path(__file__).resolve().parent.parent / "app_pages").glob("*.py")}
+    assert set(opened.values()) <= pages
 
 
 def test_unreadable_mixed_slips_never_break_the_pipeline(monkeypatch, pipeline):

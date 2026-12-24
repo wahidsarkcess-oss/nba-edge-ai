@@ -34,7 +34,9 @@ START = datetime(2026, 11, 1, 15, 0, tzinfo=UTC)
     ("What model version is used", "models"), ("List all pages", "pages"), ("What pages are there", "pages"),
     ("What does the Market Evidence page show?", "page"), ("What is the Accumulator Builder page", "page"),
     ("Which page shows closing-line value?", "page"), ("Where can I see my saved slips?", "page"),
-    ("Explain the Feature Lab page", "page"),
+    ("Explain the Feature Lab page", "page"), ("Where can I follow my slip live?", "page"),
+    ("Is my slip winning right now?", "page"), ("Are my last two accumulators still winning?", "page"),
+    ("Follow my mixed slip", "page"),
     ("What's today looking like?", "briefing"), ("daily briefing", "briefing"), ("Brief me", "briefing"),
     ("Morning briefing please", "briefing"), ("Catch me up", "briefing"), ("What is on today?", "briefing"),
     ("How does today look?", "briefing"), ("Today's summary", "briefing"), ("Give me a rundown", "briefing"),
@@ -227,6 +229,9 @@ def test_pages_come_from_the_apps_own_navigation():
     assert dup.title == "2 pages are called Market Intelligence" and len(dup.lines) == 2
     slips = K.answer("What does the My Slips page show?")
     assert slips.title == "My Slips (Main)" and "SportyBet" in slips.lines[0]
+    for ask in ("Where can I follow my slip live?", "Is my slip winning right now?", "Follow my accumulator"):
+        live = K.answer(ask)
+        assert live.title == "Live Slips (Main)" and "the score of every leg" in live.lines[0], ask
     every = K.answer("List all pages")
     assert len(every.table) == len(pages) and every.title.startswith(f"{len(pages)} pages")
     none = K.answer("What does the zzqx page show?")

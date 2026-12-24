@@ -96,6 +96,8 @@ def _glance_card() -> None:
                         "Stated chance": st.column_config.NumberColumn(format="percent"),
                         "Price": st.column_config.NumberColumn(format="%.2f")})
             st.caption("The system's existing predictions and stored records; nothing is predicted or saved here.")
+        if any(x.startswith("Slips: ") and not x.startswith("Slips: 0 ") for x in rest):
+            slip.link(slip.LIVE, "Follow your saved slips live", ":material/scoreboard:")
         _strongest(keys)
     except Exception as exc:  # noqa: BLE001 - the home page must always open
         st.caption(f"Today at a glance could not be shown ({type(exc).__name__}: {exc}). The rest of the page is "

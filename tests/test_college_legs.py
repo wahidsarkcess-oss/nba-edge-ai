@@ -13,6 +13,7 @@ import pytest
 from nba_edge import acc_quality as Q
 from nba_edge import accumulator as A
 from nba_edge import mixed_slip as M
+from nba_edge import slip_live as L
 from nba_edge.db import get_connection
 from nba_edge.leagues import playable, store
 from nba_edge.system_operator import engine
@@ -371,7 +372,7 @@ def test_the_operator_leaves_them_out(db_path):
 
 def test_an_update_reaches_a_running_app(monkeypatch):
     """The rules stamp themselves: loaded again once after their file changed, and never without a change."""
-    for m in (playable, A, M, Q):
+    for m in (playable, A, M, L, Q):
         assert m._edge_source_mtime == os.path.getmtime(m.__file__)
         monkeypatch.setattr(m, "_marker", 1, raising=False)
         assert fresh.reloaded(m) is m and m._marker == 1
@@ -382,7 +383,7 @@ def test_an_update_reaches_a_running_app(monkeypatch):
     fresh.reloaded(A)
     assert done == [A]
     main = (ROOT / "streamlit_app.py").read_text(encoding="utf-8")
-    assert "for _rules in (playable, accumulator, mixed_slip, acc_quality, picked, view):" in main
+    assert "for _rules in (playable, accumulator, mixed_slip, slip_live, acc_quality, picked, view):" in main
 
 
 def test_the_phones_tab_bar_is_not_caught_in_a_moving_box():

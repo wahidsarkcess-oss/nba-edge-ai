@@ -361,6 +361,14 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-legs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); column-gap: 2rem;
   overflow: hidden; }
 .edge-legs > .edge-leg { padding: 0.6rem 0; margin-top: -1px; border-top: 1px solid var(--edge-glass-line-soft); }
+/* a saved slip followed live: the pick on the left, the score, the clock and the state on the right */
+.st-key-edge_live_slips { gap: 0.9rem; max-width: 46rem; }
+.edge-live-leg { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 0.9rem; align-items: center;
+  padding: 0.65rem 0; border-top: 1px solid var(--edge-glass-line-soft); }
+.edge-live-pick { line-height: 1.4; min-width: 0; overflow-wrap: anywhere; }
+.edge-live-now { display: flex; flex-direction: column; align-items: flex-end; gap: 0.2rem; text-align: right; }
+.edge-live-score { font-family: var(--edge-heading); font-size: 1.3rem; font-weight: 700; line-height: 1.1;
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
 [class*="st-key-acc_row_"], [class*="st-key-acc_mine_"] { padding-bottom: 0.7rem;
   border-bottom: 1px solid var(--edge-glass-line-soft); }
 [class*="st-key-acc_row_"] [data-testid="stMarkdownContainer"], [class*="st-key-acc_mine_"] [data-testid="stMarkdownContainer"] {
