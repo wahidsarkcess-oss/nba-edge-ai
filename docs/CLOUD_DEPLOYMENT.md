@@ -220,6 +220,12 @@ also the case for matches before 6:00. The quiet hours do not hold this message 
 without picks a short message says why, from noon on. Sent once a day (`notification_log`, `risky:<date>`), and only
 while football is on in `NBA_EDGE_LEAGUES`.
 
+**Tennis.** Up to two messages a day with at most ten picks each, the surest first: 60% or more, worth 1.25 or more, with a
+known start time before 6:00 the next morning in Ghana. The first run from 6:00 in Ghana on sends one, and the first run from
+15:00 on sends the picks that were not in it, which are mostly night matches in Australia and Asia. Nothing is sent twice
+(`notification_log`, `tennis:...`), and there is no message without a pick. The quiet hours do not hold them. The morning
+briefing names yesterday's tennis record.
+
 **Long messages.** A text of more than 2,500 bytes (more than four or five NBA games) goes out as up to six messages
 with a number in front of the title: (1/3), (2/3), (3/3). A game is never cut in two. Part 1 is sent last, so that it is
 on top of the phone's list. The reason for the size: an iPhone notification has room for 4 KB in all, title and links
@@ -229,9 +235,9 @@ long error) stays one message.
 **Tap to open the app.** Set the repository variable `NBA_EDGE_APP_URL` to the Streamlit app's address (e.g.
 `https://your-app.streamlit.app`, Settings → Secrets and variables → Actions → Variables). Each phone message
 then opens its page when tapped and shows an "Open in app" button: picks and pre-game updates → Match Centre,
-results and the weekly summary → Performance Record, goals → Goals Screener, risky picks → Risky Picks, other
-leagues → More Leagues, a settled accumulator → Accumulator Builder, a saved slip close to winning → Live Slips, line
-moves → Market Movement, job failures → Data Collection Monitor. With a password on the app, that page opens after
+results and the weekly summary → Performance Record, goals → Goals Screener, risky picks → Risky Picks, tennis → Tennis,
+other leagues → More Leagues, a settled accumulator → Accumulator Builder, a saved slip close to winning → Live Slips,
+line moves → Market Movement, job failures → Data Collection Monitor. With a password on the app, that page opens after
 signing in. Not set (or not an http(s) address): messages are sent exactly as before, without a link.
 
 ## Totals & Spreads page
@@ -251,17 +257,33 @@ Over 0.5 (see `nba_edge/leagues/goals.py` for the method and its validation).
 clock of SportyBet Ghana. "Today", each day's Top 10 and its record still follow the US Eastern day, as stored: 5:00 to
 5:00 the next morning in Ghana (4:00 during US summer time), and the pages say so (`nba_edge/ui/ghana.py`).
 
+## Tennis
+
+Men's (ATP) and women's (WTA) singles from ESPN's free scoreboard, on their own page in the menu, on Today, in the search, in
+the Accumulator Builder, in saved slips and Live Slips. Each player has a rating per surface that only knows earlier matches
+(`nba_edge/leagues/tennis.py`). On all 15,541 matches of 2025 and 2026 the likelier player won 65%, and the picks of 60% or
+more won 71%, as often as stated (`docs/audit/11_TENNIS.md`). The feed has no tennis odds, so nobody has checked whether these
+picks beat a bookmaker: take one only when SportyBet pays more than its fair odds.
+
+* Every pipeline run asks for the matches and results of both tours, and saves one prediction per match up to 36 hours before
+  it starts. A match whose start time is not out yet is predicted on its day, and can go on a slip once the time is known.
+* A match gets no pick while a player has fewer than 10 finished matches in two years, or is not known yet.
+* If a player gives up, or a match is not played, the app counts the pick as void. SportyBet has its own rule for that, and
+  its settlement decides.
+* The AI System Operator does not build lists with tennis. It says where the picks are and how they have done.
+* `NBA_EDGE_LEAGUES` turns the tours on and off as `atp` and `wta`; `all` includes them.
+
 ## From a pick to a slip, on a phone
 
 **The bar at the bottom.** Home, Today (every sport on one page), Builder (with the number of picked legs), My Slips and
 More. More is the Search page: with nothing typed it lists every page of the menu.
 
-**One list of picked legs** (`nba_edge/ui/slip.py`). Home, Today, Picks, Best Markets, Goals Screener and More Leagues have an
-Add button for each pick, and these pages, the Accumulator Builder and My Slips share the same legs. A pick gets a button only
-if the shared pool (`accumulator.pool`) has exactly that side and line at 50% or more, the lowest the Builder can be set to.
-When the Builder has another side or a lower chance, a line under the card says so: an NBA card shows the combined chance, the
-Builder the model's own, and the two can pick different teams. Risky Picks has no buttons, because most of its picks are under
-50%.
+**One list of picked legs** (`nba_edge/ui/slip.py`). Home, Today, Picks, Best Markets, Goals Screener, Tennis and More Leagues
+have an Add button for each pick, and these pages, the Accumulator Builder and My Slips share the same legs. A pick gets a
+button only if the shared pool (`accumulator.pool`) has exactly that side and line at 50% or more, the lowest the Builder can
+be set to. When the Builder has another side or a lower chance, a line under the card says so: an NBA card shows the combined
+chance, the Builder the model's own, and the two can pick different teams. Risky Picks has no buttons, because most of its
+picks are under 50%.
 
 The legs stay from page to page, whichever days the Builder's list shows. They also stay on the device for a month after the
 last visit (Safari on an iPhone cuts such cookies to seven days), in one cookie (`edge_legs`) that holds only their keys and
@@ -332,10 +354,11 @@ chances. Beside them the Builder says how often such football picks won on past 
 leg now and whether it is won, winning, not there yet or lost, and what it still needs ("1 more goal needed"). While the page
 is open it asks ESPN's free scoreboard every 30 seconds, once per competition with a leg in play (`nba_edge/slip_live.py`). A
 leg is called won or lost during the game only when nothing later can change that; a finished game is graded by the app's own
-rules, football after 90 minutes. A college Over/Under is judged by the pace of the game so far, which says little early on.
-A lost slip leaves the page a day after the leg that lost it, a won one a day after its last game. The page is linked from
-Home while a slip is open, from the Builder's "My accumulators" and from My Slips, and it opens from the phone message about
-a slip that is close to winning. It only reads: nothing is saved or sent, and SportyBet's settlement decides.
+rules, football after 90 minutes. A college Over/Under is judged by the pace of the game so far, which says little early on,
+and a tennis match by the sets and then by the games of the set being played. A lost slip leaves the page a day after the leg
+that lost it, a won one a day after its last game. The page is linked from Home while a slip is open, from the Builder's "My
+accumulators" and from My Slips, and it opens from the phone message about a slip that is close to winning. It only reads:
+nothing is saved or sent, and SportyBet's settlement decides.
 
 **Speed.** The pages share one football table and one pool of the next month (`goals` and `acc_pool` in
 `nba_edge/ui/terminal_view.py`), each worked out at most once in ten minutes. The long list of names in the Builder's "Find a

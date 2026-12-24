@@ -1,4 +1,4 @@
-"""Today across every sport on one phone-friendly page: NBA, other leagues' picks and the soccer goals Top 10."""
+"""Today across every sport on one phone-friendly page: NBA, other leagues' and tennis picks and the soccer goals Top 10."""
 
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -76,7 +76,9 @@ nba, lg, room = _on_day(_nba()), _leagues(), []
 nba = nba.drop_duplicates("game_id", keep="last") if len(nba) else nba   # latest model version per game
 other = {k: _on_day(lg[lg["league"] == k]).drop_duplicates("game_id", keep="last") if len(lg) else lg
          for k in ("nfl", "nhl", "ncaab")}
-games = {"NBA": len(nba)} | {LEAGUES[k]["label"]: len(v) for k, v in other.items()}
+courts = V.tennis(V.key())
+courts = _on_day(courts[courts["time_known"] == 1])
+games = {"NBA": len(nba)} | {LEAGUES[k]["label"]: len(v) for k, v in other.items()} | {"Tennis": len(courts)}
 options = ["All", *(k for k, n in games.items() if n), "Football"]
 if st.session_state.get("td_show") not in options:            # a sport without games on the other day
     st.session_state["td_show"] = "All"
@@ -115,6 +117,14 @@ for league, v in other.items():
     room += slip.card_list(shown, card, pick, league)
     if len(top) > len(shown):
         st.caption(f"The {len(shown)} clearest of {len(top)} games. Tap {cfg['label']} at the top to see them all.")
+
+# ---------------------------------------------------------------- tennis
+if len(courts) and show in ("All", "Tennis"):
+    st.subheader(":material/sports_tennis: Tennis", divider="orange")
+    top = courts.sort_values("prob", ascending=False, kind="stable")
+    room += slip.card_list(top.head(6) if show == "All" else top, cards.tennis_card, _winner, "td_tennis")
+    if show == "All" and len(top) > 6:
+        st.caption(f"The 6 surest of {len(top)} matches. Tap Tennis at the top to see them all.")
 
 # ---------------------------------------------------------------- soccer goals top 10
 if show in ("All", "Football"):

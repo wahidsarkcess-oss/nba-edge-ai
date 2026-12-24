@@ -145,8 +145,9 @@ def test_more_lists_every_page_of_the_menu_once(db):  # noqa: F811
 def test_home_links_to_the_other_daily_pages(db):  # noqa: F811
     links = _links(_app())[5:]
     for page, title in (("terminal_predictions", "Picks"), ("best_markets", "Best Markets"), ("risky_picks", "Risky Picks"),
-                        ("leagues", "More Leagues"), ("goals_screener", "Goals Screener"), ("price_check", "Price Check"),
-                        ("terminal_performance", "Results"), ("ai_operator", "Ask the AI Operator")):
+                        ("tennis", "Tennis"), ("leagues", "More Leagues"), ("goals_screener", "Goals Screener"),
+                        ("price_check", "Price Check"), ("terminal_performance", "Results"),
+                        ("ai_operator", "Ask the AI Operator")):
         assert links.count((page, title)) == 1, page
 
 

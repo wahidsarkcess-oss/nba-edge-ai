@@ -211,6 +211,9 @@ def build():
     if kind == A.COLLEGE_POINTS:
         said += (f" Each line is {playable.STEP} points safer than the bookmaker's. About 2 out of 3 land, so three "
                  "together win about 3 times in 10. No price is stored for them.")
+    elif kind == "Tennis":
+        said += (" The app has no tennis odds. If a player gives up, it counts the pick as void; SportyBet has its own rule "
+                 "for that.")
     elif hidden := int(((kinds == A.COLLEGE_POINTS) & (p["prob"] < min_p)).sum()):
         said += f" {hidden} college Over/Unders are about 66% likely each: tap {A.COLLEGE_POINTS} to see them."
     st.caption(said)
@@ -218,12 +221,13 @@ def build():
     # legs live in session state so they survive filter changes and can be added with a tap (phones)
     state["acc_legs"] = [k for k in state.get("acc_legs", []) if k in allp.index]
     if len(v):
-        fill_row(v, allp, shut, PAST[least] if kind in (ALL, "Football goals") else None)
+        fill_row(v, allp, shut, PAST[least] if kind in (ALL, "Football goals") and (v["sport"] == "Soccer").any() else None)
         add_list(v, allp, shut)
     with st.expander("About these selections", icon=":material/info:"):
         st.markdown(
             "- Football goals markets reach a month ahead. Winners, results and the other sports appear about 24-36 "
-            "hours before the start. SportyBet may open a match that is weeks away later than the app shows it.\n- Fair "
+            "hours before the start, a tennis match once its start time is out. SportyBet may open a match that is weeks "
+            "away later than the app shows it.\n- Fair "
             "odds are 1 divided by the chance: 80% is 1.25. The number after @ is a bookmaker's stored price. The app has "
             "no SportyBet odds. Bookmakers usually pay a little less than the fair odds. Where one pays much more for a "
             "football goals pick, it usually knows better than the app.\n- Full-time football legs from the same match "

@@ -846,7 +846,9 @@ def parse(text: str | None, names: NM.Catalog | None = None) -> ParseResult:
         sports = [s for s in C.SPORTS if s in {*sports, *found.sports}]
     if unsupported:
         notes.append(f"{', '.join(unsupported)} {'is' if len(unsupported) == 1 else 'are'} not supported by the "
-                     "operator (NBA and football only).")
+                     "operator (NBA and football only)."
+                     + (" The tennis picks are on the Tennis page and in the Accumulator Builder." if "tennis" in unsupported
+                        else ""))
         if not sports:
             asks.append("The operator works with NBA and football predictions only. Which of those do you want?")
     if sports:

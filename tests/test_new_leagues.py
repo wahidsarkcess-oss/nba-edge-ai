@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nba_edge.leagues import EUROPE_POOL, LEAGUES, daily, model
+from nba_edge.leagues import EUROPE_POOL, LEAGUES, TENNIS, daily, model
 from scripts import football_league_backtest as FB
 
 OLD = ["ncaab", "nhl", "nfl", "epl", "laliga", "ucl", "championship", "league_one", "bundesliga", "bundesliga2",
@@ -23,7 +23,7 @@ NEW = {"denmark": ("den.1", 7), "norway": ("nor.1", 1), "sweden": ("swe.1", 1), 
 
 
 def test_the_new_leagues_follow_the_other_football_leagues():
-    assert list(LEAGUES) == OLD + list(NEW)                # every existing league kept, in its place
+    assert list(LEAGUES) == OLD + list(NEW) + TENNIS       # every existing league kept, in its place
     for key, (code, month) in NEW.items():
         c = LEAGUES[key]
         assert c["espn_path"] == f"soccer/{code}" and c["season_start_month"] == month

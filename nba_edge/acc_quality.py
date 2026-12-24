@@ -50,7 +50,7 @@ CHECK_LABELS = {"fixture": "Fixture", "start_time": "Start time", "settlement": 
                 "market_availability": "Market available", "calibration": "Calibration",
                 "correlation": "Correlation"}
 _RANK = {PASS: 0, UNKNOWN: 1, WARN: 2, FAIL: 3}
-TWO_WAY_SPORTS = ("NCAAB", "NFL", "NHL")
+TWO_WAY_SPORTS = ("NCAAB", "NFL", "NHL", "Tennis")
 
 
 # ---------------------------------------------------------------- settings (fixed before any evaluation)
@@ -233,7 +233,8 @@ def _league_rows(db_path, day) -> pd.DataFrame | None:
                           (d + pa, out["draw"] or out["away"])):
                 rows.append(("Soccer model", "double chance", date, pr, float(y)))
         else:
-            sport = LEAGUES.get(r["league"], {}).get("short", r["league"])
+            league = LEAGUES.get(r["league"], {})
+            sport = league.get("sport") or league.get("short", r["league"])          # tennis: men and women together
             if hs == as_:
                 continue
             home = ph >= 0.5
@@ -529,7 +530,7 @@ def _nba_odds_times(game_ids: list[str], db_path) -> dict:
 
 
 # ---------------------------------------------------------------- the checks
-_DONE = {"final", "final_et", "live"}
+_DONE = {"final", "final_et", "live", "retired", "defaulted", "walkover"}
 _OFF = {"postponed", "cancelled", "canceled"}
 
 

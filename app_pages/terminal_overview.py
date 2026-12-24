@@ -37,6 +37,7 @@ def _glance(db_key: str, hour: str):
 GO_TO = (("app_pages/terminal_predictions.py", "Picks", ":material/online_prediction:"),
          ("app_pages/best_markets.py", "Best Markets", ":material/verified_user:"),
          ("app_pages/risky_picks.py", "Risky Picks", ":material/local_fire_department:"),
+         ("app_pages/tennis.py", "Tennis", ":material/sports_tennis:"),
          ("app_pages/leagues.py", "More Leagues", ":material/sports:"),
          ("app_pages/goals_screener.py", "Goals Screener", ":material/sports_soccer:"),
          ("app_pages/price_check.py", "Price Check", ":material/price_check:"),

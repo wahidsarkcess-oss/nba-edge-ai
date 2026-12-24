@@ -1,7 +1,7 @@
 """Data health for other leagues: catch a competition that silently stops updating.
 
 Two signals, checked after every league cycle:
-* overdue games - scheduled games whose start passed more than ``OVERDUE_HOURS`` ago and are still not final,
+* overdue games - scheduled games whose start passed more than ``OVERDUE_HOURS`` ago (tennis: 84) and are still not final,
   postponed or cancelled (ESPN changed a code, the feed broke, or results stopped arriving);
 * failed cycles - the league's refresh raised an error in this pipeline run.
 
@@ -21,10 +21,14 @@ OVERDUE_HOURS = 12
 MIN_OVERDUE = 3          # fewer than this can be a late result or a game ESPN left unmarked
 
 
+def overdue_hours(league: str) -> int:
+    return LEAGUES[league].get("overdue_hours", OVERDUE_HOURS)
+
+
 def overdue(league: str, db_path: Path | None = None, now: datetime | None = None) -> int:
     now = now or datetime.now(UTC)
     init_db(db_path)
-    cutoff = (now - timedelta(hours=OVERDUE_HOURS)).strftime("%Y-%m-%dT%H:%M")
+    cutoff = (now - timedelta(hours=overdue_hours(league))).strftime("%Y-%m-%dT%H:%M")
     recent = (now - timedelta(days=21)).strftime("%Y-%m-%dT%H:%M")
     r = read_sql("""SELECT COUNT(*) n FROM league_games WHERE league = ? AND status IN ('scheduled', 'live')
                     AND tipoff_utc < ? AND tipoff_utc >= ?""", (league, cutoff, recent), path=db_path)
@@ -38,7 +42,7 @@ def problems(leagues: list[str], failures: dict[str, str] | None = None, db_path
     for lg in leagues:
         n = overdue(lg, db_path, now)
         if n >= MIN_OVERDUE:
-            out.append((lg, f"{n} games started more than {OVERDUE_HOURS} h ago are still not final"))
+            out.append((lg, f"{n} games started more than {overdue_hours(lg)} h ago are still not final"))
     for lg, err in (failures or {}).items():
         out.append((lg, f"refresh failed: {err[:160]}"))
     return out

@@ -11,7 +11,8 @@ How a leg is judged
              list is incomplete, the leg gets no result here.
   in play    "won" or "lost" once nothing later in the game can change it (Over 1.5 with two goals, Under 3.5 with four);
              else "winning" when it would win with the score as it is, and "behind" when it would not. An Over/Under on
-             points is judged by the pace: the points so far, if the rest of regulation went on like that.
+             points is judged by the pace: the points so far, if the rest of regulation went on like that. In tennis the sets
+             count, and the games of the set that is being played when the sets are level.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ import pandas as pd
 from nba_edge import accumulator as A
 from nba_edge import mixed_slip as M
 from nba_edge import sportybet_names as N
-from nba_edge.leagues import LEAGUES
+from nba_edge.leagues import LEAGUES, TENNIS, tennis
 from nba_edge.leagues.espn import BASE, STATUS
 
 _edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
@@ -43,6 +44,9 @@ LATEST = pd.Timedelta(days=3)         # ...until this long after it; later only 
 SHOWN_AFTER = pd.Timedelta(hours=24)  # a settled slip stays on the page this long after the game that decided it kicked off
 OPEN_AFTER = pd.Timedelta(days=7)     # and one without a result this long after its last kick-off
 PACE_FROM = 0.1                       # the pace of a basketball game means nothing before a tenth of it is played
+OFF = {"postponed": "postponed", "cancelled": "called off", "final_et": "went to extra time, SportyBet counts 90 minutes",
+       **{k: f"{tennis.OFF[k]}, SportyBet has its own rule for it" for k in ("retired", "defaulted")},
+       "walkover": tennis.OFF["walkover"]}
 
 
 # ---------------------------------------------------------------- the slips
@@ -203,6 +207,8 @@ def board(league: str, day: str, timeout: int = 10) -> dict[str, dict]:
     r = requests.get(BASE.format(path=cfg["espn_path"]), params={"dates": day, **(cfg.get("espn_params") or {})},
                      timeout=timeout, headers={"User-Agent": "nba-edge-ai/0.4"})
     r.raise_for_status()
+    if league in TENNIS:
+        return tennis.board(league, r.json())
     return dict(x for ev in r.json().get("events") or [] if (x := read_event(league, ev)))
 
 
@@ -256,12 +262,24 @@ def _result(side: str, home: float, away: float, unit: str, draws: bool) -> tupl
     return (WINNING, "level is enough") if side.startswith("dc") else (BEHIND, "level, must win" if draws else "level")
 
 
+def _tennis(side: str, game: dict) -> tuple[str, str]:
+    """A tennis match in play: the sets won so far, and the games of this set when the sets are level."""
+    sets, games = game["home"] - game["away"], (game["games"] or (0, 0))[0] - (game["games"] or (0, 0))[1]
+    if side == "away":
+        sets, games = -sets, -games
+    note = (f"{_n(abs(sets), 'set')} {'ahead' if sets > 0 else 'behind'}" if sets else
+            f"level in sets, {'ahead' if games > 0 else 'behind'} in this one" if games else "level")
+    return (WINNING if (sets or games) > 0 else BEHIND), note
+
+
 def judge(leg: dict, game: dict) -> tuple[str, str]:
     """(state, what the leg still needs) from one game of a board."""
     league, game_id = _game_of(leg)
     side, status = leg.get("side"), game["status"]
     if status in ("postponed", "cancelled"):
         return VOID, "postponed or interrupted, SportyBet may wait for it" if status == "postponed" else "called off"
+    if status in OFF and league in TENNIS:
+        return VOID, OFF[status]
     football = bool(LEAGUES.get(league, {}).get("three_way"))
     score = game["after_90"] if football else (game["home"], game["away"])
     if score is None:
@@ -274,6 +292,8 @@ def judge(leg: dict, game: dict) -> tuple[str, str]:
                               {game_id: done})
         return (state, f"{home:.0f}–{away:.0f} after 90 minutes" if game.get("extra") else "") if state != "pending" else \
             (UNKNOWN, "the first half's goals are not known yet")
+    if league in TENNIS:
+        return _tennis(side, game)
     if side == "h1o05":
         if first is None:
             return UNKNOWN, "the first half's goals are not known yet"
@@ -305,16 +325,16 @@ def _leg_now(leg: dict, games: dict, live: dict, now: pd.Timestamp) -> dict:
     status = leg.get("status", "pending")
     if status in (WON, LOST, VOID):                      # a stored result
         over = "full time" if LEAGUES.get(league, {}).get("three_way") else "final"
-        off = {"postponed": "postponed", "cancelled": "called off", "final_et": "went to extra time, SportyBet counts 90 minutes"}
         return out | {"state": status, "score": _score(stored.get("home_score"), stored.get("away_score")), "clock": over,
-                      "note": off.get(stored.get("status"), "")}
+                      "note": OFF.get(stored.get("status"), "")}
     asked = (league, start.tz_convert(ET).strftime("%Y%m%d")) if start is not None else None
     game = (live.get(asked) or {}).get(f"{stored.get('home_team')}-{stored.get('away_team')}" if league == "nba" else game_id)
     if game is None and (start is None or start <= now):
         return out | {"note": "waiting for the result" if asked not in live else "the score can't be read right now"
                       if live[asked] is None else "not on the live score list, it may have been moved"}
     if game is None or game["status"] == "scheduled":
-        return out | {"state": WAITING, "note": "" if start is None or start > now else "about to start"}
+        late = "waiting for its court" if league in TENNIS else "about to start"
+        return out | {"state": WAITING, "note": "" if start is None or start > now else late}
     state, note = judge(leg, game)
     return out | {"state": state, "note": note, "live": game["live"], "clock": game["clock"],
                   "score": "" if state == VOID else _score(game["home"], game["away"])}

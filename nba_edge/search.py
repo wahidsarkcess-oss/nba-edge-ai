@@ -1,6 +1,6 @@
 """App-wide search: pages by name or purpose, NBA teams by name, nickname or code, and the stored predictions of
-any team whose name matches. Pure functions over the navigation list and stored rows (read-only; nothing is
-predicted, scored or saved here)."""
+any team or tennis player whose name matches. Pure functions over the navigation list and stored rows (read-only;
+nothing is predicted, scored or saved here)."""
 
 from __future__ import annotations
 
@@ -71,6 +71,17 @@ def nba_teams(query: str, names: Mapping[str, str]) -> list[str]:
         if q == code.lower() or all(_prefix_hit(t, words) for t in tokens):
             out.append(code)
     return out
+
+
+def tennis(query: str, rows: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
+    """Tennis picks (``leagues.tennis.picks``) of the matches whose players' names have a word starting with every word of
+    the query ('alcaraz', 'jannik sin', 'zverev vs de jong'): the matches to come first, then the latest."""
+    tokens = [t for t in _tokens(query) if t not in ("vs", "v")]
+    if rows.empty or not tokens or len(norm(query)) < MIN_CHARS:
+        return rows.iloc[0:0]
+    p = rows[[all(_prefix_hit(t, norm(f"{a} {b}").split()) for t in tokens) for a, b in zip(rows["home_name"], rows["away_name"])]]
+    ahead = p["t"] > now
+    return pd.concat([p[ahead].sort_values("t", kind="stable"), p[~ahead].sort_values("t", ascending=False, kind="stable")])
 
 
 def predictions(query: str, rows: pd.DataFrame, codes: Iterable[str] = ()) -> pd.DataFrame:

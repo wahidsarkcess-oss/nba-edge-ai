@@ -241,6 +241,29 @@ def playable_card(r: dict) -> str:
             + (f'<div class="edge-meta">{_e(find)}</div>' if find else "") + "</div>")
 
 
+TENNIS_CHIP = {"won": ("Won", "green"), "lost": ("Lost", "red"), "started": ("Started", "blue")}
+
+
+def tennis_card(r: dict) -> str:
+    """One tennis match (a row of ``leagues.tennis.picks``): the likelier player and the odds that would be fair, then the
+    match, and what to search on SportyBet while it has not started."""
+    from nba_edge.leagues import tennis
+    state, prob = tennis.state(r), float(r["prob"])
+    text, color = TENNIS_CHIP.get(state, (f"Void: {tennis.OFF[state]}" if state in tennis.OFF else "", "gray"))
+    chip = f'<span class="edge-chip {color}">{_e(f"{text} {tennis.sets(r)}".strip())}</span>' if text else ""
+    start = f"{_when(r) if r['time_known'] else 'Start time not out yet'} · best of {int(r['best_of'])} sets"
+    about = " · ".join(x for x in (tennis.tournament(r["league"], r["event"]), r["round"], r["place"]) if x)
+    stats = "".join(f'<div class="edge-stat"><div class="k">{k}</div><div class="v">{v}</div></div>' for k, v in (
+        ("Chance", f"{prob:.0%}"), ("Fair odds", f"{1 / prob:.2f}"),
+        ("Court", _e(str(r["surface"]).capitalize()))))
+    find = f'<div class="edge-meta">{_e(tennis.directions(r))}</div>' if state == "upcoming" else ""
+    return (f'<div class="edge-card"><div class="edge-card-head"><div>'
+            f'<div class="edge-teams">{_e(r["pick"])} to win</div>'
+            f'<div class="edge-meta">{_e(r["home_name"])} vs {_e(r["away_name"])}</div>'
+            f'<div class="edge-meta">{_e(about)}</div><div class="edge-meta">{start}</div></div>{chip}</div>'
+            f'<div class="edge-stats">{stats}</div>{find}</div>')
+
+
 def leg_row(r: dict, note: str = "", unpriced: str = "") -> str:
     """One leg in the Accumulator Builder's lists: the pick and its chance first, with the stored price or else the odds
     that would be fair for it (or the words ``unpriced``), then the match, its start and league."""

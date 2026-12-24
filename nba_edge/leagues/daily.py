@@ -1,6 +1,6 @@
 """Daily cycle for other leagues: refresh games and odds, predict upcoming games once, settle finished ones.
 
-Every pipeline run calls ``cycle(league)``; each step is idempotent:
+Every pipeline run calls ``cycle(league)``; tennis has its own one (``tennis.cycle``). Each step is idempotent:
     refresh   ESPN scoreboard for yesterday .. tomorrow (US Eastern): results, fixtures and pre-tipoff odds, plus
               any earlier day (up to 3 weeks) whose games never got a result because the pipeline was not running
     month     (soccer) the fixtures of the next month, about once a day, for the Accumulator Builder
@@ -242,6 +242,11 @@ def predict(league: str, db_path: Path | None = None, now: datetime | None = Non
                          "draw_prob": pr.get("draw_prob"),
                          "home_games": int(f_n.get(r["home_id"], 0)),
                          "away_games": int(f_n.get(r["away_id"], 0))})
+    return save_predictions(rows, db_path)
+
+
+def save_predictions(rows: list[dict], db_path: Path | None = None) -> int:
+    """Store new predictions. One that is already stored for the game and model version stays as it is."""
     if not rows:
         return 0
     with get_connection(db_path) as conn:
@@ -342,6 +347,9 @@ def _note_done(key: str, db_path: Path | None, now: datetime) -> None:
 def cycle(league: str, db_path: Path | None = None, now: datetime | None = None, fetch=espn.fetch_range,
           force: bool = False) -> dict:
     """One pipeline pass for a league. Returns counts per step ({"skipped": ...} when not due yet)."""
+    if LEAGUES[league].get("model") == "tennis":
+        from nba_edge.leagues import tennis
+        return tennis.cycle(league, db_path, now)
     if not force and not _due(league, db_path, now or datetime.now(UTC)):
         return {"skipped": f"refreshes every {LEAGUES[league]['refresh_minutes']} min"}
     out = {"backfilled": ensure_history(league, db_path, now, fetch)}

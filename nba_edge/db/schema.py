@@ -626,6 +626,18 @@ CREATE TABLE IF NOT EXISTS league_probables (
     PRIMARY KEY (league, game_id)
 );
 
+-- tennis (nba_edge/leagues/tennis.py): what a match needs beside its row in league_games
+CREATE TABLE IF NOT EXISTS tennis_matches (
+    league TEXT NOT NULL, game_id TEXT NOT NULL,
+    event_id TEXT NOT NULL, event TEXT, round TEXT, place TEXT,
+    surface TEXT NOT NULL, best_of INTEGER NOT NULL,
+    winner TEXT,                                 -- home / away, also after a retirement; NULL: no result
+    home_games INTEGER, away_games INTEGER,      -- games won
+    time_known INTEGER NOT NULL,                 -- 0: only the day is known, the time is a stand-in
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+
 -- other leagues' predictions: one per game and model version, immutable except the outcome columns
 CREATE TABLE IF NOT EXISTS league_predictions (
     prediction_id  INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -11,7 +11,8 @@ Pool of legs (upcoming only):
   its price beats the market's fair price under the moneyline rule (``markets.moneyline_rule``); without that the
   NBA pick is a lean, not a value bet;
 * college basketball Over/Under - the pick of ``leagues.playable``, which SportyBet keeps open when it locks the winner.
-  No price is stored for these lines.
+  No price is stored for these lines;
+* tennis - the likelier player of every match whose start time is known (``leagues.tennis``). There are no tennis odds.
 
 Legs from different matches are treated as independent: combined probability = product of the legs' probabilities;
 combined price = product of the legs' prices when every leg has one. Full-time football legs from the same match are
@@ -34,7 +35,7 @@ import pandas as pd
 
 from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
-from nba_edge.leagues import LEAGUES
+from nba_edge.leagues import LEAGUES, TENNIS
 
 _edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 ET = ZoneInfo("America/New_York")   # the day of the track record
@@ -44,6 +45,9 @@ COLS = ["key", "match_key", "sport", "competition", "match", "t", "market", "sid
 NBA_EXTRA = ["value", "beats_market"]
 # whether a college game is on a neutral court (False for other legs): SportyBet can list its teams the other way round
 COLLEGE_EXTRA = ["neutral"]
+# statuses that make a leg void: 90-minute markets can't be graded after extra time, and in tennis most bookmakers void a match
+# that a player gives up
+NO_RESULT = ("postponed", "cancelled", "final_et", "retired", "defaulted", "walkover")
 # the side of an Over/Under on points holds its line, "over141.5": a saved leg is graded at the line it was saved with
 _POINTS = re.compile(r"(over|under)(\d+(?:\.\d+)?)")
 
@@ -56,7 +60,7 @@ def points_line(side) -> tuple[str, float] | None:
 
 # what a leg is about, in the order of the Builder's quick filter (other sports follow under their own name)
 COLLEGE_POINTS = "College Over/Under"
-KINDS = (COLLEGE_POINTS, "Football goals", "Football results", "NBA", "College winners", "NFL", "NHL")
+KINDS = (COLLEGE_POINTS, "Football goals", "Football results", "NBA", "Tennis", "College winners", "NFL", "NHL")
 
 
 def kind(sport, side) -> str:
@@ -116,7 +120,7 @@ def _league_picks(now, end, db_path) -> pd.DataFrame:
     p = read_sql("SELECT * FROM league_predictions ORDER BY prediction_id", path=db_path)
     if p.empty:
         return pd.DataFrame(columns=COLS)
-    p = p.drop_duplicates(["league", "game_id"], keep="last")
+    p = p[~p["league"].isin(TENNIS)].drop_duplicates(["league", "game_id"], keep="last")
     p["t"] = pd.to_datetime(p["tipoff_utc"], utc=True, errors="coerce")
     p = p[(p["t"] > now) & (p["t"] <= end) & p["settled_at"].isna()]
     points = {}
@@ -154,6 +158,19 @@ def _league_picks(now, end, db_path) -> pd.DataFrame:
                 rows.append({**base, "key": f"{base['match_key']}:points", "market": f"{play} points",
                              "side": play.lower().replace(" ", ""), "prob": prob, "price": np.nan})
     return pd.DataFrame(rows, columns=COLS + COLLEGE_EXTRA)
+
+
+def _tennis_picks(now, end, db_path) -> pd.DataFrame:
+    """Tennis legs with the match's start as it stands now. A match without a start time yet is left out: nothing would
+    tell when it has begun."""
+    from nba_edge.leagues import tennis
+    p = tennis.picks(db_path)
+    p = p[(p["t"] > now) & (p["t"] <= end) & (p["status"] == "scheduled") & (p["time_known"] == 1)]
+    rows = [{"key": f"{r['league']}:{r['game_id']}:pick", "match_key": f"{r['league']}:{r['game_id']}", "sport": "Tennis",
+             "competition": f"Tennis - {tennis.tournament(r['league'], r['event'])}",
+             "match": f"{r['home_name']} vs {r['away_name']}", "t": r["t"], "market": f"{r['pick']} to win",
+             "side": r["side"], "prob": float(r["prob"]), "price": np.nan, "source": "model"} for r in p.to_dict("records")]
+    return pd.DataFrame(rows, columns=COLS)
 
 
 def _nba_picks(now, end, db_path) -> pd.DataFrame:
@@ -266,7 +283,8 @@ def pool(days: int = 5, now: datetime | None = None, db_path: Path | None = None
     ``leagues.goals.screen()`` table, so that the pages of the app do not each work it out again."""
     now = now or datetime.now(UTC)
     end = now + timedelta(days=days)
-    parts = [_nba_picks(now, end, db_path), _league_picks(now, end, db_path), _soccer_goals(now, end, db_path, goals)]
+    parts = [_nba_picks(now, end, db_path), _league_picks(now, end, db_path), _tennis_picks(now, end, db_path),
+             _soccer_goals(now, end, db_path, goals)]
     parts = [x for x in parts if not x.empty]
     if not parts:
         return pd.DataFrame(columns=COLS)
@@ -293,9 +311,12 @@ def worth(p: pd.DataFrame) -> pd.Series:
 
 def spread(p: pd.DataFrame, picked: pd.DataFrame | None = None) -> pd.DataFrame:
     """The same selections in another order: the first one of every league, then every league's second, and so on, so
-    that the legs of a slip do not all hang on one league. ``picked``: legs that are taken already count for theirs."""
-    taken = {} if picked is None else picked["competition"].value_counts().to_dict()
-    turn = p.groupby("competition").cumcount() + [taken.get(c, 0) for c in p["competition"]]
+    that the legs of a slip do not all hang on one league. ``picked``: legs that are taken already count for theirs. In
+    tennis the men and the women are a league each, however many tournaments they play."""
+    def leagues(x: pd.DataFrame) -> pd.Series:
+        return x["competition"].str.replace(r"^Tennis - .* \(", "Tennis (", regex=True)
+    league, taken = leagues(p), {} if picked is None else leagues(picked).value_counts().to_dict()
+    turn = league.groupby(league).cumcount() + [taken.get(c, 0) for c in league]
     return p.loc[turn.sort_values(kind="stable").index]
 
 
@@ -445,7 +466,7 @@ def _leg_status(leg: dict, games: dict, ht: dict, nba: dict) -> str:
     g = games.get((league, game_id))
     if not g:
         return "pending"
-    if g["status"] in ("postponed", "cancelled", "final_et"):   # final_et: 90-minute markets cannot be graded
+    if g["status"] in NO_RESULT:
         return "void"
     if g["status"] != "final" or g["home_score"] is None or pd.isna(g["home_score"]):
         return "pending"
