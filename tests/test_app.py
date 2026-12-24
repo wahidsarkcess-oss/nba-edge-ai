@@ -192,7 +192,7 @@ def test_every_page_is_in_the_sidebar_exactly_once():
     assert first["Prediction Terminal"] == ["terminal_models", "terminal_markets", "terminal_accumulators",
                                             "terminal_data_health"]
     assert first["Overview"][0] == "dashboard" and first["Live Centre"] == ["live"]
-    assert first["Accumulator Lab"] == ["ai_operator"] and first["Admin"] == ["workspace"]
+    assert first["Accumulator Lab"] == ["ai_operator", "booking_codes"] and first["Admin"] == ["workspace"]
     assert first["Research Centre"][0] == "research_log" and "data_collection" in first["Data Centre"]
     assert "performance_ledger" in first["Performance Lab"] and "goals_screener" in first["Football Centre"]
     assert first["Tennis Centre"] == ["tennis"]

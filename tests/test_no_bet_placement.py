@@ -19,6 +19,8 @@ WRITE_ALLOWED = {
     "nba_edge/cloud/storage.py": ("https://api.github.com", "https://uploads.github.com"),   # the data-store release
     "nba_edge/cloud/notify.py": (),                                                          # ntfy phone alerts
     "nba_edge/cloud/run_watch.py": ("https://api.github.com",),   # one call: start this repository's own pipeline
+    "nba_edge/booking/client.py": ("https://api.managebetcodes.app",),   # the owner's booking codes: no bookmaker, no bet
+    "nba_edge/booking/ledger.py": ("https://api.github.com",),   # the owner's private record of paid requests: one file
 }
 HTTP_CLIENTS = {"requests", "httpx", "urllib3", "aiohttp", "session", "client", "http"}
 WRITE_METHODS = {"post", "put", "patch", "delete"}
@@ -98,6 +100,29 @@ def test_run_watch_only_starts_this_repositorys_pipeline():
     assert 'requests.post(f"{storage.API}/repos/{storage._repo()}/actions/workflows/{WORKFLOW}/dispatches"' in src
     assert 'WORKFLOW = "pipeline.yml"' in src
     assert set(re.findall(r"https?://([a-z0-9.-]+)", src)) == {"github.com"}      # the link in the message
+
+
+def test_the_booking_client_only_talks_to_the_code_provider():
+    src = (ROOT / "nba_edge/booking/client.py").read_text(encoding="utf-8")
+    calls = re.findall(r'requests\.(\w+)\((f"[^"]*")', src)
+    assert sorted(calls) == [("get", 'f"{API}/bookmakers"'), ("get", 'f"{API}/operations"'),
+                             ("get", 'f"{API}/operations/{operation_id}"'),
+                             ("post", 'f"{API}/book"'), ("post", 'f"{API}/events/search"'), ("post", 'f"{API}/resolve"')]
+    assert re.search(r'^API = "https://api\.managebetcodes\.app/v1"$', src, re.MULTILINE)
+    assert len(re.findall(r"requests\.(?:get|post|put|patch|delete|request|Session)\(", src)) == len(calls) == 6
+    assert src.count("allow_redirects=False") == 6                       # the key can't be carried to another address
+    assert set(re.findall(r"https?://([a-z0-9.-]+)", src)) == {"api.managebetcodes.app", "managebetcodes.app"}
+
+
+def test_the_booking_record_is_one_file_of_its_own_on_github():
+    src = (ROOT / "nba_edge/booking/ledger.py").read_text(encoding="utf-8")
+    assert re.search(r'^GITHUB = "https://api\.github\.com"$', src, re.MULTILINE)
+    assert set(re.findall(r"https?://([a-z0-9.-]+)", src)) == {"api.github.com"}
+    assert re.findall(r"requests\.(?:get|post|put|patch|delete|request|Session)\([^,]*", src) == [
+        "requests.get(url", 'requests.put(f"{GITHUB}/repos/{self.repo}/contents/{FILE}"']
+    assert re.findall(r'self\._get\((f"[^"]*")', src) == ['f"{GITHUB}/repos/{self.repo}"', 'f"{GITHUB}/repos/{self.repo}/contents/{FILE}"']
+    assert src.count("allow_redirects=False") == 2
+    assert not re.search(r"^(from|import) nba_edge", src, re.MULTILINE)      # it knows no other part of the app
 
 
 def test_storage_writes_only_to_github():
