@@ -1,8 +1,8 @@
 """Booking Codes (owner only): one booking code for picks of the accumulator pool, through the Manage Bet Codes API.
 
-The page asks for the owner's Google account before it shows or does anything (``nba_edge.booking.owner``; the Personal and
-Pro passwords are not involved and do not open it). Then: choose picks from the Accumulator Builder's pool, check them at
-the bookmaker, compare every fixture, market and price, confirm the cost, and get the code. The rules are in
+The page asks for the owner's password before it shows or does anything (``nba_edge.booking.owner``; the Personal and Pro
+passwords are not involved and do not open it). Then: choose picks from the Accumulator Builder's pool, check them at the
+bookmaker, compare every fixture, market and price, confirm the cost, and get the code. The rules are in
 ``nba_edge.booking.workflow``. Paid requests are written in a private record of their own (``nba_edge.booking.ledger``), so that
 none is sent twice, also after a restart; without that record the page asks for no code. Nothing here predicts or touches the
 app's data; nothing signs in to a bookmaker, stakes money or places a bet.
@@ -31,6 +31,7 @@ access.require("internal_pages")
 KEY_SECRET = "MBC_API_KEY"
 PICKED, KEPT, PREPARED = "bc_picks", "bc_kept_picks", "bc_prepared"
 NOTICE, LAST = "bc_notice", "bc_last"        # what the last tap came to; the last outcome, in case it could not be saved
+TRIES, SAID = "_booking_tries", "_booking_said"      # of the password form: how often it was sent, and what the last try came to
 LISTED = 40                                  # matches offered at once by the search box
 OUTCOMES = {"home": "Home", "draw": "Draw", "away": "Away", "over": "Over", "under": "Under", "yes": "Yes", "no": "No",
             "1X": "1X (home or draw)", "12": "12 (home or away)", "X2": "X2 (draw or away)"}
@@ -41,31 +42,48 @@ def _e(x) -> str:
 
 
 # ---------------------------------------------------------------- who is asking (before anything else)
-def _sign_in_panel(who: owner.Access) -> None:
-    with glass.panel("bc_lock"):
-        st.markdown("**:material/lock: Owner only**")
-        st.write(who.message)
-        if who.state == owner.NOT_CONFIGURED:
+def _door(who: owner.Access) -> None:
+    """The closed page: the password form, or what is missing in Secrets. Whatever the page kept for an earlier sign-in goes,
+    however that ended; the Builder's picks are not the page's and stay."""
+    for name in [k for k in st.session_state if str(k).startswith("bc_")]:
+        del st.session_state[name]
+    if who.state == owner.NOT_CONFIGURED:
+        with glass.panel("bc_lock"):
+            st.markdown("**:material/lock: Owner only**")
+            st.write(who.message)
             st.caption("The owner sets this up once in Streamlit Secrets: see docs/BOOKING_CODES.md. The rest of the app is "
                        "not affected.")
-        elif who.state == owner.SIGNED_OUT:
-            st.button("Sign in with Google", key="bc_login", type="primary", icon=":material/login:", on_click=st.login)
-            st.caption("Google brings you back to the start of the app. If the app asks for its password again, enter it and "
-                       "open this page once more. Your Builder picks are kept on this device.")
-        else:
-            st.button("Use another account", key="bc_logout", icon=":material/logout:", on_click=st.logout)
+        return
+    # The field has no key: what is typed never stands in st.session_state. After every try the form gets another name, so
+    # this field is gone and Streamlit forgets its text too.
+    tries = st.session_state.get(TRIES, 0)
+    with st.form(f"booking_login_{tries}"):
+        st.markdown("**:material/lock: Owner only**")
+        st.write(who.message)
+        entered = st.text_input("Owner's password", type="password", autocomplete="current-password")
+        sent = st.form_submit_button("Sign in", type="primary", icon=":material/login:", width="stretch")
+        if said := st.session_state.pop(SAID, ""):
+            st.error(said)
+        st.caption("This page has a password of its own: the one that opens the app doesn't work here. You stay signed in until "
+                   "you sign out, close or reload the app, or the app restarts.")
+    if sent:
+        now = owner.sign_in(entered)
+        st.session_state[TRIES] = tries + 1
+        if not now.ok:
+            st.session_state[SAID] = now.message
+        st.rerun()
 
 
 WHO = owner.check()
 if not WHO.ok:
-    _sign_in_panel(WHO)
+    _door(WHO)
     st.stop()
 
 
 NOW = datetime.now(UTC)
 with st.container(horizontal=True, vertical_alignment="center"):
-    st.caption(f"Signed in as {WHO.email}")
-    st.button("Sign out", key="bc_logout", icon=":material/logout:", type="tertiary", on_click=st.logout)
+    st.caption(WHO.message)
+    st.button("Sign out", key="bc_logout", icon=":material/logout:", type="tertiary", on_click=owner.sign_out)
 st.caption("Turn picks from your accumulator pool into one booking code. A code only fills a betslip: you check it and decide "
            "at the bookmaker yourself. **Informational only - not betting advice.**")
 

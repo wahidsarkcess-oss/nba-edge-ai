@@ -76,9 +76,9 @@ GitHub Actions (scheduled)          GitHub release "data-store" (private)       
    in keeps access until it is closed or the app restarts (reboot the app to revoke everyone at once). See
    `nba_edge/access.py`.
 
-   The owner-only Booking Codes page has its own secrets (`BOOKING_OWNER_EMAIL`, `MBC_API_KEY`, `BOOKING_LEDGER_REPO`,
-   `BOOKING_LEDGER_TOKEN` and an `[auth]` section) and keeps its record in a separate private repository, never in the data store:
-   see `docs/BOOKING_CODES.md`. Without them that page stays closed and the rest of the app works as before.
+   The owner-only Booking Codes page has its own secrets (`BOOKING_OWNER_PASSWORD_HASH`, `MBC_API_KEY`, `BOOKING_LEDGER_REPO`
+   and `BOOKING_LEDGER_TOKEN`) and keeps its record in a separate private repository, never in the data store: see
+   `docs/BOOKING_CODES.md`. Without them that page stays closed and the rest of the app works as before.
 
 ## Day to day
 
@@ -106,9 +106,9 @@ modules; if `streamlit_app.py` itself needed the new part, no page opened until 
 
 `nba_edge/after_update.py` runs before anything else on every page load. When a file of the package has changed, it forgets
 all of the package's modules and Streamlit's remembered results once, so the app starts from the new files as after a reboot.
-Everyone stays signed in and keeps their picked legs, and nothing stored is touched. The first page after an update takes a few
-seconds longer. Only the log setup (`nba_edge/utils/logging.py`) and Python packages from outside the app stay in memory until
-a real reboot.
+Everyone stays signed in and keeps their picked legs, and nothing stored is touched; only the owner of the Booking Codes page has to
+enter that page's password again. The first page after an update takes a few seconds longer. Only the log setup
+(`nba_edge/utils/logging.py`) and Python packages from outside the app stay in memory until a real reboot.
 
 ## Backups
 
