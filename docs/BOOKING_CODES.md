@@ -139,14 +139,16 @@ It is a simple solution for one owner, meant to be replaced once accounts with a
 * **In your session on the server.** Streamlit, which the app runs on, puts the text of every field in the data of your session
   (`st.session_state` is the part of it that a page can read), and so also the password. The app can't prevent that. It takes the
   password out of there before it does anything else, and checks it only then. That goes for wrong passwords too. If you tap
-  something else while the page is still loading, or the connection drops just then, your browser sends the password once more.
-  Streamlit drops that copy once the page has loaded.
+  something else while the page is still loading, or the connection drops just then, your browser sends the password once more,
+  even after a restart of the app. The app deletes that copy before it does anything else.
 * **What the app can't take away.** Streamlit holds the message that brought the password while it builds the page, and its web
   server holds your last message until the next one comes: so until your next tap, or until you close the page. Python clears away
   what is left of it from time to time, not at once, and it can't wipe it: bits can stay in the server's memory until something
   else is written there, or until the app restarts. No page shows any of this.
 * **Nowhere else.** The app writes the password in no log, file, database or message, not in the booking record either, and
   sends it to nobody.
+
+The app's own password box works in the same way: see part 5 of `docs/CLOUD_DEPLOYMENT.md`.
 
 ## What it costs
 
@@ -222,6 +224,7 @@ lasting record), `app_pages/booking_codes.py` (the page) and `scripts/booking_pa
 `tests/test_booking_owner.py`, `test_booking_codes.py`, `test_booking_ledger.py` and `test_booking_page.py`. Every call to the
 provider and to GitHub is mocked there, and the password is made up.
 
-`_try()` in the page takes a typed password out of the session. `test_booking_page.py` checks that in Streamlit's own data, where a
-page can't look. How Streamlit keeps and drops the text of a field can change with its version, so run these tests before you
-raise the version in `requirements.txt`.
+`_try()` in the page takes a typed password out of the session, and `_drop_copies()` in `nba_edge/ui/password_gate.py` deletes one
+that was sent twice. `test_booking_page.py` and `test_password_gate.py` check that in Streamlit's own data, where a page can't look.
+How Streamlit keeps and drops the text of a field can change with its version, so run these tests before you raise the version in
+`requirements.txt`.

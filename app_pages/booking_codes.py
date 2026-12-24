@@ -388,8 +388,9 @@ def page() -> None:
 
 # ---------------------------------------------------------------- the order of it all; above are only the steps
 # Every way through the page ends here and none with st.stop(). If something else is tapped while the page is still loading after
-# "Sign in", or the connection drops, the browser sends what was typed once more, and _try() is not called for that. Streamlit drops
-# this copy with the values of all fields that are gone, at the end of the run or when another page opens, but not after st.stop().
+# "Sign in", or the connection drops, the browser sends what was typed once more, and _try() is not called for that. The app deletes
+# this copy before it opens a page (_drop_copies() in nba_edge/ui/password_gate.py). Should that ever fail, Streamlit drops it with
+# the values of all fields that are gone, at the end of the run or when another page opens, but not after st.stop().
 WHO, NOW = owner.check(), datetime.now(UTC)
 if not WHO.ok:
     _door(WHO)

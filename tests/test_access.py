@@ -21,7 +21,7 @@ PERSONAL_ONLY = ("intelligence", "workspace", "data_center", "model_training", "
 
 @pytest.fixture
 def gated(db_path, monkeypatch, tmp_path):
-    monkeypatch.setattr(password_gate, "time", SimpleNamespace(sleep=lambda s: None))
+    monkeypatch.setattr(password_gate, "_wait", lambda box: 0)              # no waiting after a wrong password
     monkeypatch.setenv(password_gate.SECRET, OWNER)
     monkeypatch.setenv(access.PRO_SECRET, PRO_PW)
     monkeypatch.setenv("NBA_EDGE_NOTES_PATH", str(tmp_path / "notes.json"))
@@ -227,7 +227,7 @@ def test_empty_or_blank_pro_secret_is_not_a_password(monkeypatch, value):
 
 
 def test_missing_pro_secret_keeps_the_owner_gate(db_path, monkeypatch, tmp_path):
-    monkeypatch.setattr(password_gate, "time", SimpleNamespace(sleep=lambda s: None))
+    monkeypatch.setattr(password_gate, "_wait", lambda box: 0)              # no waiting after a wrong password
     monkeypatch.setenv(password_gate.SECRET, OWNER)
     monkeypatch.delenv(access.PRO_SECRET, raising=False)
     at = AppTest.from_file(APP, default_timeout=120)

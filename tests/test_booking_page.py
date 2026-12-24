@@ -314,7 +314,7 @@ def test_a_copy_goes_with_the_end_of_the_run_whatever_the_page_shows(monkeypatch
 
 
 def test_the_page_never_ends_early():
-    """See above: a new "this is missing" with st.stop() would keep such a copy for as long as the page stays open."""
+    """See above: a new "this is missing" with st.stop() would keep such a copy, should the app itself not have deleted it before."""
     calls = [ast.unparse(n.func) for n in ast.walk(ast.parse(Path(PAGE).read_text(encoding="utf-8"))) if isinstance(n, ast.Call)]
     assert "st.error" in calls and "st.stop" not in calls and "sys.exit" not in calls
 
