@@ -3,7 +3,9 @@
 The page asks for the owner's Google account before it shows or does anything (``nba_edge.booking.owner``; the Personal and
 Pro passwords are not involved and do not open it). Then: choose picks from the Accumulator Builder's pool, check them at
 the bookmaker, compare every fixture, market and price, confirm the cost, and get the code. The rules are in
-``nba_edge.booking.workflow``. Nothing here predicts or saves; nothing signs in to a bookmaker, stakes money or places a bet.
+``nba_edge.booking.workflow``. Paid requests are written in a private record of their own (``nba_edge.booking.ledger``), so that
+none is sent twice, also after a restart; without that record the page asks for no code. Nothing here predicts or touches the
+app's data; nothing signs in to a bookmaker, stakes money or places a bet.
 """
 
 import hashlib
@@ -17,6 +19,7 @@ from nba_edge import access
 from nba_edge import accumulator as A
 from nba_edge import sportybet_names as N
 from nba_edge.booking import client as C
+from nba_edge.booking import ledger as L
 from nba_edge.booking import owner
 from nba_edge.booking import workflow as W
 from nba_edge.mixed_slip import kickoff_gh
@@ -27,6 +30,7 @@ access.require("internal_pages")
 
 KEY_SECRET = "MBC_API_KEY"
 PICKED, KEPT, PREPARED = "bc_picks", "bc_kept_picks", "bc_prepared"
+NOTICE, LAST = "bc_notice", "bc_last"        # what the last tap came to; the last outcome, in case it could not be saved
 LISTED = 40                                  # matches offered at once by the search box
 OUTCOMES = {"home": "Home", "draw": "Draw", "away": "Away", "over": "Over", "under": "Under", "yes": "Yes", "no": "No",
             "1X": "1X (home or draw)", "12": "12 (home or away)", "X2": "X2 (draw or away)"}
@@ -58,27 +62,58 @@ if not WHO.ok:
     st.stop()
 
 
-@st.cache_resource(show_spinner=False)
-def _ledger() -> W.Ledger:
-    return W.Ledger()                         # one for the whole app: a second tab can't send a request again
-
-
-def _desk() -> W.BookingDesk | None:
-    try:
-        return W.BookingDesk(C.ManageBetCodes(owner.secret(KEY_SECRET) or ""), owner.require, _ledger())
-    except ValueError:
-        return None
-
-
-LEDGER, NOW = _ledger(), datetime.now(UTC)
+NOW = datetime.now(UTC)
 with st.container(horizontal=True, vertical_alignment="center"):
     st.caption(f"Signed in as {WHO.email}")
     st.button("Sign out", key="bc_logout", icon=":material/logout:", type="tertiary", on_click=st.logout)
 st.caption("Turn picks from your accumulator pool into one booking code. A code only fills a betslip: you check it and decide "
            "at the bookmaker yourself. **Informational only - not betting advice.**")
-if (DESK := _desk()) is None:
+
+
+@st.cache_data(ttl=30, show_spinner="Reading your booking record...")
+def _records() -> list[L.Record]:
+    return DESK.ledger.records()              # for showing only: a paid request always reads the record itself
+
+
+def _reload(kind: str = "", text: str = "") -> None:
+    """Start again with a fresh look at the record, and say what the last tap came to."""
+    _records.clear()
+    if text:
+        st.session_state[NOTICE] = (kind, text)
+    st.rerun()
+
+
+try:
+    CLIENT = C.ManageBetCodes(owner.secret(KEY_SECRET) or "")
+except ValueError:
     st.error(f"Booking codes need your Manage Bet Codes API key. Add {KEY_SECRET} in Streamlit Secrets.",
              icon=":material/key_off:")
+    st.stop()
+try:
+    DESK = W.BookingDesk(CLIENT, owner.require, L.from_settings(owner.secret))
+    RECORDS = _records()
+except L.LedgerMissing as exc:
+    with glass.panel("bc_new_record"):
+        st.markdown("**:material/lock: Your private booking record**")
+        st.write(f"{exc} It remembers every paid request, so that none is paid twice.")
+        st.warning("Make it only if this is the first time. If you have used this page before, the old record is gone: look in the "
+                   "private repository's history first, because it may hold a request that is still open.", icon=":material/history:")
+        first = st.checkbox("This is the first time, or I know why the old record is gone.", key="bc_first")
+        if st.button("Make the booking record", key="bc_make", type="primary", icon=":material/note_add:", disabled=not first):
+            try:
+                owner.require()
+                DESK.ledger.create()
+            except (L.LedgerUnavailable, owner.NotOwner) as problem:
+                st.error(str(problem), icon=":material/error:")
+            else:
+                _reload("success", "Your booking record is ready.")
+    st.stop()
+except L.LedgerUnavailable as exc:
+    st.error(f"No code can be made right now. {exc}", icon=":material/lock:")
+    st.caption("The private booking record keeps you from paying twice, so nothing is paid without it. The set-up is in "
+               "docs/BOOKING_CODES.md.")
+    if st.button("Try again", key="bc_retry", icon=":material/refresh:"):
+        _reload()
     st.stop()
 
 
@@ -122,7 +157,12 @@ def _choose(pool: pd.DataFrame) -> list[str]:
 # ---------------------------------------------------------------- 2. the bookmaker and the check
 def _check(picks: list[str], pool: pd.DataFrame, now_print: str, bookmaker: str) -> None:
     units = 2 * len(picks)
-    if st.button("Check selections", key="bc_check", type="primary", icon=":material/fact_check:", disabled=not picks):
+    last = L.latest(RECORDS, now_print)
+    blocked = last is not None and last.status in L.BLOCKING
+    if blocked:
+        st.error("These picks are blocked: an earlier paid request for them has no known outcome. Look it up under \"Your "
+                 "codes\" below. No new request is sent until that is settled.", icon=":material/block:")
+    if st.button("Check selections", key="bc_check", type="primary", icon=":material/fact_check:", disabled=not picks or blocked):
         try:
             with st.spinner("Finding every pick at the bookmaker..."):
                 done = DESK.prepare(picks, pool, bookmaker)
@@ -171,83 +211,118 @@ def _show_review(r: W.Review) -> None:
 # ---------------------------------------------------------------- 4. the confirmation and the code
 def _confirm(r: W.Review, now_print: str) -> None:
     st.subheader("4. Create the code")
-    question = LEDGER.open_question(r.fingerprint, NOW)
-    earlier = next((a for a in LEDGER.attempts(NOW) if a.review.fingerprint == r.fingerprint and a.status == W.CREATED), None)
+    last = L.latest(RECORDS, r.fingerprint)
+    if last and last.status in L.BLOCKING:              # said above the check already
+        return
+    known, have = last.attempt if last else 0, last is not None and last.status == L.CREATED
+    ref = f"{r.id}_{known}"                              # a tick is good for one review and one request
     with glass.panel("bc_confirm"):
         st.warning(f"**This spends {C.CREDITS_PER_CODE} Manage Bet Codes credits.** The app asks once and never tries again by "
                    "itself. If any odds have changed, no code is made.", icon=":material/toll:")
-        if earlier:
-            st.info(f"You already have a code for these picks: {earlier.code}. Another one costs credits again.",
-                    icon=":material/content_copy:")
-        looked = False
-        if question:
-            st.error("An earlier request for these picks has no known outcome (see below). It may already have made a code.",
-                     icon=":material/help:")
-            looked = st.checkbox("I looked at my Manage Bet Codes dashboard, and I want to ask again.", key=f"bc_looked_{r.id}")
+        another = False
+        if have:
+            st.info(f"You already have a code for these picks: {last.code}.", icon=":material/content_copy:")
+            another = st.checkbox(f"I want to pay {C.CREDITS_PER_CODE} more credits for another code.", key=f"bc_another_{ref}")
         yes = st.checkbox(f"I compared all {len(r.lines)} picks and I want to spend {C.CREDITS_PER_CODE} credits on one "
-                          f"{W.BOOKMAKERS[r.bookmaker]} code.", key=f"bc_yes_{r.id}")
-        if st.button("Generate Booking Code", key=f"bc_generate_{r.id}", type="primary", icon=":material/confirmation_number:",
-                     disabled=not yes or bool(question and not looked)):
-            try:
-                with st.spinner("Asking for the code once. Keep this page open..."):
-                    DESK.generate(r, W.Confirmation(r.id, accepts_cost=yes, after_unknown=looked), now_print)
-            except (ValueError, owner.NotOwner, C.ApiError) as exc:
-                st.error(str(exc), icon=":material/block:")
-                return
-            st.session_state.pop(PREPARED, None)            # a review is good for one request
-            st.rerun()
+                          f"{W.BOOKMAKERS[r.bookmaker]} code.", key=f"bc_yes_{ref}")
+        if not st.button("Generate Booking Code", key=f"bc_generate_{ref}", type="primary",
+                         icon=":material/confirmation_number:", disabled=not yes or (have and not another)):
+            return
+        try:
+            with st.spinner("Writing it down, then asking for the code once. Keep this page open..."):
+                done = DESK.generate(r, W.Confirmation(r.id, accepts_cost=yes, after_attempt=known, another=another), now_print)
+        except W.ConfirmationRequired as exc:
+            st.error(str(exc), icon=":material/block:")
+            return
+        except (ValueError, owner.NotOwner, L.LedgerUnavailable, C.ApiError) as exc:
+            st.session_state.pop(PREPARED, None)
+            _reload("error", str(exc))
+        st.session_state.pop(PREPARED, None)            # a review is good for one request
+        st.session_state[LAST] = done
+        _reload()
 
 
 VERIFIED = {True: ("green", "Verified by the provider"), False: ("red", "Not verified"),
             None: ("orange", "Verification not reported")}
-STATE = {W.FAILED: ("gray", "No code"), W.UNKNOWN: ("orange", "Outcome unknown"), W.SENDING: ("blue", "Being sent")}
+STATE = {L.FAILED: ("gray", "No code"), L.UNKNOWN: ("orange", "Outcome unknown"), L.SENDING: ("blue", "Being sent"),
+         L.CLEARED: ("gray", "Block ended by you")}
 
 
-def _attempt(a: W.Attempt) -> None:
-    ref = hashlib.sha256(a.review.id.encode()).hexdigest()[:10]
-    name = W.BOOKMAKERS[a.review.bookmaker]
-    color, label = VERIFIED[a.verified] if a.status == W.CREATED else STATE[a.status]
+def _act(step) -> None:
+    """Run a look-up or the end of a block, and start again with what came of it."""
+    try:
+        after, said = step()
+    except (ValueError, C.ApiError, owner.NotOwner, L.LedgerUnavailable) as exc:
+        st.error(str(exc), icon=":material/error:")
+        return
+    if after.status in L.BLOCKING:
+        _reload("warning", f"{said} These picks stay blocked.")
+    _reload("info", said)
+
+
+def _record(a: L.Record) -> None:
+    ref = hashlib.sha256(f"{a.booking}{a.attempt}".encode()).hexdigest()[:10]
+    name, status = W.BOOKMAKERS.get(a.bookmaker, a.bookmaker), W.shown_status(a, NOW)
+    color, label = VERIFIED[a.verified] if status == L.CREATED else STATE[status]
     with glass.panel(f"bc_attempt_{ref}"):
         st.html(f'<div class="edge-card-head"><div><div class="edge-teams">{_e(name)}</div><div class="edge-meta">'
-                f'{len(a.review.lines)} picks · {_e(kickoff_gh(pd.Timestamp(a.at)))} (Ghana time)</div></div>'
-                f'<span class="edge-chip {color}">{_e(label)}</span></div>')
-        if a.status == W.CREATED:
+                f'{len(a.picks)} pick{"s" if len(a.picks) > 1 else ""} · {_e(kickoff_gh(pd.Timestamp(a.at)))} (Ghana time)</div></div>'
+                f'<span class="edge-chip {color}">{_e(label)}</span></div>'
+                f'<div class="edge-meta">{"<br>".join(_e(x) for x in a.picks)}</div>')
+        if status == L.CREATED:
             st.code(a.code, language=None)
-            glass.stat_cards([("Combined odds", a.total_odds, "from the provider"),
-                              ("Odds you confirmed", a.review.combined_odds), ("Credits", a.credits)])
+            glass.stat_cards([("Combined odds", a.total_odds, "from the provider"), ("Odds you confirmed", a.odds),
+                              ("Credits", a.credits)])
             if a.verified is False:
                 st.error("The provider could not load this code back. Do not use it before you have compared every pick.",
                          icon=":material/gpp_bad:")
-            for w in a.warnings:
-                st.warning(w, icon=":material/warning:")
             st.caption(f"Load the code in your {name} app and compare every pick and price before you use it. \"Verified\" means "
-                       f"that the provider loaded the code back, not that it works in the {name} app. Copy the code now: "
-                       "it is not stored and goes away when the app restarts.")
-        elif a.status == W.UNKNOWN:
-            st.warning(a.message, icon=":material/help:")
-            if a.operation_id:
-                if st.button("Look up what happened (free)", key=f"bc_look_{ref}", icon=":material/manage_search:"):
-                    try:
-                        after = DESK.look_up(a)
-                    except (C.ApiError, owner.NotOwner) as exc:
-                        st.error(str(exc), icon=":material/error:")
-                    else:
-                        if after.status != a.status:
-                            st.rerun()
-                        st.info("The provider doesn't know yet either. Try again in a few minutes.",
-                                icon=":material/hourglass_top:")
-            else:
-                st.caption("The provider gave no number for this request. Look at the history on your Manage Bet Codes dashboard "
-                           "before you ask for another code.")
-        elif a.status == W.SENDING:
-            st.info("This request is being sent. Open the page again in a minute.", icon=":material/hourglass_top:")
-        else:
+                       f"that the provider loaded the code back, not that it works in the {name} app.")
+        elif status == L.UNKNOWN:
+            st.warning(a.message or C.UNKNOWN, icon=":material/help:")
+            if st.button("Look up what happened (free)", key=f"bc_look_{ref}", icon=":material/manage_search:"):
+                _act(lambda: DESK.look_up(a))
+            _end_block(a, ref)
+        elif status == L.SENDING:
+            st.info("This request is being sent. Open the page again in a few minutes.", icon=":material/hourglass_top:")
+        elif a.message:
             st.info(a.message, icon=":material/info:")
+        for w in a.warnings:
+            st.warning(w, icon=":material/warning:")
         if a.request_id:
             st.caption(f"Provider's request number: {a.request_id}")
 
 
+def _end_block(a: L.Record, ref: str) -> None:
+    with st.expander("The look-up doesn't settle it"):
+        st.write("Look at the history on your Manage Bet Codes dashboard. If there is a code for these picks, use that one and leave "
+                 "the block. You can end the block yourself, but if the lost request did make a code, asking again pays a second "
+                 f"time ({C.CREDITS_PER_CODE} credits).")
+        sure = st.checkbox("I looked at the dashboard, found no code for these picks, and accept that I may pay twice.",
+                           key=f"bc_risk_{ref}")
+        if st.button("End the block", key=f"bc_clear_{ref}", icon=":material/lock_open:", disabled=not sure):
+            _act(lambda: DESK.clear(a, accepts_risk=sure))
+        st.caption("This sends no request for a code. The app asks the provider once more first, and it only works from 10 minutes "
+                   "after the request.")
+
+
+def _history() -> None:
+    """Every open request and the last ten, from the record. An outcome that could not be saved is shown from this visit."""
+    rows, last = list(RECORDS), st.session_state.get(LAST)
+    if last is not None:
+        rows = [last if (x.booking, x.attempt, x.nonce) == (last.booking, last.attempt, last.nonce)
+                and x.status == L.SENDING else x for x in rows]
+    rows = [x for i, x in enumerate(rows) if i < 10 or x.status in L.BLOCKING]
+    if rows:
+        st.subheader("Your codes")
+        for a in rows:
+            _record(a)
+
+
 def page() -> None:
+    kind, text = st.session_state.pop(NOTICE, ("", ""))
+    if text:
+        {"error": st.error, "warning": st.warning, "success": st.success}.get(kind, st.info)(text)
     try:
         pool = V.acc_pool(V.key(), V.POOL_DAYS)              # the one cached pool of every page that shows selections
     except Exception as exc:  # noqa: BLE001 - earlier codes are still shown
@@ -274,10 +349,7 @@ def page() -> None:
         elif kept and (review := kept["done"].review):
             _show_review(review)
             _confirm(review, now_print)
-    if tried := LEDGER.attempts(datetime.now(UTC)):
-        st.subheader("Your codes")
-        for a in tried[:10]:
-            _attempt(a)
+    _history()
 
 
 page()

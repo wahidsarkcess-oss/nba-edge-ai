@@ -14,18 +14,18 @@ it too.
 The provider's field names and values are those of its documentation (https://managebetcodes.app/docs, read
 2026-12-24). An answer that looks different is refused, never interpreted.
 
-A request for a code is sent once per review. ``Ledger`` remembers it for the whole app, so a second tap, a second tab
-or a page that was interrupted can't send it again. The ``Idempotency-Key`` comes from the review, so even a request
-sent after a restart can't be charged twice for it.
+A paid request is written down in a lasting record (``nba_edge.booking.ledger``) before it leaves the app, under the picks
+themselves and not under the review. Without that record nothing is paid. A second tap, a second tab, another process or a
+restarted app finds the entry, and a request with an unknown outcome blocks these picks until the provider says what became
+of it (``look_up``) or the owner, who carries the risk, ends the block (``clear``). Nothing ends it by itself.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
-import threading
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -35,6 +35,8 @@ from nba_edge import accumulator as A
 from nba_edge import mixed_slip as M
 from nba_edge import sportybet_names as N
 from nba_edge.booking import client as C
+from nba_edge.booking import ledger as L
+from nba_edge.booking.ledger import CREATED, FAILED, SENDING, UNKNOWN
 
 # The bookmakers offered, by the provider's own key. The provider lists 1xBet Ghana for search, resolve and book, but
 # that does not show that its codes load in the Ghana app: try the first code there before relying on it.
@@ -64,8 +66,10 @@ PROVIDER_SPORT = {"Soccer": "football", "NBA": "basketball", "NCAAB": "basketbal
 
 MAX_LEGS = 20                                   # as in the Accumulator Builder, and the provider's limit of queries
 KICKOFF_TOLERANCE = timedelta(minutes=30)       # the same two teams at another time are another fixture
-EXPIRY_MARGIN = timedelta(seconds=20)           # a plan about to expire is not used
+EXPIRY_MARGIN = timedelta(seconds=60)           # a plan about to expire is not used: the record is written first
+SEND_WITHIN = timedelta(seconds=90)             # a claim older than this is not used any more: the process was held up
 STUCK_AFTER = timedelta(minutes=4)              # a request "being sent" for longer was interrupted: outcome unknown
+CLEAR_AFTER = timedelta(minutes=10)             # no request can still be on its way when the owner may end a block
 SEARCH_LIMIT = 10
 # a second team, a women's or youth side, or a simulated game under the same two names
 _OTHER_SIDE = re.compile(r"\b(women|woman|ladies|femin\w*|frauen|reserves?|youth|u-?\d{2}|under-?\d{2}|srl|simulated|cyber\w*|"
@@ -142,7 +146,7 @@ class Line:
 
 @dataclass(frozen=True)
 class Review:
-    id: str                       # made from the plan's id: also the source of the Idempotency-Key
+    id: str                       # made from the plan's id
     bookmaker: str
     plan_id: str
     lines: tuple[Line, ...]
@@ -164,7 +168,8 @@ class Confirmation:
     """The owner's yes to one review. ``accepts_cost``: they were told what it costs and ticked the box."""
     review_id: str
     accepts_cost: bool
-    after_unknown: bool = False   # they looked up an earlier request for the same picks whose outcome was unknown
+    after_attempt: int = 0        # the last paid request for these picks that the owner knew of (0: none)
+    another: bool = False         # they want one more code although these picks have one
 
 
 @dataclass(frozen=True)
@@ -181,17 +186,14 @@ class ReviewOutdated(ValueError):
     """The review can't be used any more: check the selections again. No code was requested."""
 
 
-class AlreadyRequested(ValueError):
-    """A code was already requested for this review."""
-
-
-class UnresolvedRequest(ValueError):
-    """An earlier request for the same picks has an unknown outcome."""
+class TooEarly(ValueError):
+    """The request may still be on its way."""
 
 
 # ---------------------------------------------------------------- the picks
 def fingerprint(bookmaker: str, picks: Iterable[tuple[str, str]]) -> str:
-    """The same picks at the same bookmaker have the same fingerprint, in any order. ``picks``: (key, side) pairs, because
+    """What one booking is, for the lasting record: the same picks at the same bookmaker have the same fingerprint, in any
+    order, on any day and in any process. It holds nothing of the check, the plan or the odds. ``picks``: (key, side) pairs, because
     a refreshed prediction can switch the side of an NBA leg under the same key."""
     text = "|".join([bookmaker, *sorted(f"{k}={s}" for k, s in picks)])
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
@@ -364,62 +366,17 @@ def _unreadable() -> C.ApiError:
     return C.ApiError("Manage Bet Codes sent an answer the app can't read. No code was requested.", "bad_response")
 
 
-# ---------------------------------------------------------------- what was requested
-SENDING, CREATED, FAILED, UNKNOWN = "sending", "created", "failed", "unknown"
-
-
-@dataclass(frozen=True)
-class Attempt:
-    """One request for a code and what became of it."""
-    review: Review
-    status: str
-    at: datetime
-    message: str = ""
-    code: str = ""
-    verified: bool | None = None            # the provider loaded the code back; None: it did not say
-    total_odds: Decimal | None = None       # the provider's figure for the finished code
-    credits: int | None = None
-    request_id: str = ""
-    operation_id: str = ""
-    warnings: tuple[str, ...] = field(default=())
-
-
-class Ledger:
-    """Every request of this app process, so that none is sent twice. Holds no key and no identity."""
-
-    def __init__(self):
-        self._lock, self._rows = threading.Lock(), {}
-
-    def start(self, review: Review, now: datetime) -> None:
-        with self._lock:
-            if review.id in self._rows:
-                raise AlreadyRequested("A code was already requested for this check. Check the selections again for a new one.")
-            self._rows[review.id] = Attempt(review, SENDING, now)
-
-    def finish(self, attempt: Attempt) -> Attempt:
-        with self._lock:
-            self._rows[attempt.review.id] = attempt
-        return attempt
-
-    def attempts(self, now: datetime) -> list[Attempt]:
-        """The newest first. A request that was interrupted while it was being sent has an unknown outcome."""
-        with self._lock:
-            rows = list(self._rows.values())
-        rows = [replace(a, status=UNKNOWN, message=C.UNKNOWN) if a.status == SENDING and now - a.at > STUCK_AFTER else a
-                for a in rows]
-        return sorted(rows, key=lambda a: a.at, reverse=True)
-
-    def open_question(self, picks: str, now: datetime) -> Attempt | None:
-        """The last request for these picks, if nobody knows whether it made a code."""
-        last = next((a for a in self.attempts(now) if a.review.fingerprint == picks and a.status != FAILED), None)
-        return last if last and last.status in (UNKNOWN, SENDING) else None
-
-
 # ---------------------------------------------------------------- the steps
-class BookingDesk:
-    """The steps above. ``guard`` is called before every call to the provider and must raise unless the owner is asking."""
+def shown_status(record: L.Record, now: datetime) -> str:
+    """The status to show: a request that has been "sending" for long was interrupted, so its outcome is unknown."""
+    return UNKNOWN if record.status == SENDING and now - record.at > STUCK_AFTER else record.status
 
-    def __init__(self, client: C.ManageBetCodes, guard: Callable[[], None], ledger: Ledger,
+
+class BookingDesk:
+    """The steps above. ``guard`` is called before every call to the provider and every use of the record, and must raise
+    unless the owner is asking."""
+
+    def __init__(self, client: C.ManageBetCodes, guard: Callable[[], None], ledger: L.Ledger,
                  now: Callable[[], datetime] = lambda: datetime.now(UTC)):
         self.client, self.guard, self.ledger, self.now = client, guard, ledger, now
 
@@ -506,46 +463,60 @@ class BookingDesk:
         if any(min(x.leg.t, x.kickoff) <= now for x in review.lines):
             raise ReviewOutdated("One of the matches has started. Check the selections again.")
 
-    def generate(self, review: Review, confirmation: Confirmation | None, picks: str) -> Attempt:
+    def _look_again(self, review: Review) -> Review:
+        """A fresh plan for the same slip with exactly the reviewed odds and times, or ``ReviewOutdated``. The provider
+        allows small moves of the odds ("tolerance"); the owner's yes does not."""
+        try:
+            fresh, problems = self._plan(review.bookmaker, list(review.found), [x.odds for x in review.lines])
+        except C.ApiError as e:
+            raise ReviewOutdated(str(e)) from None
+        if fresh is None:
+            raise ReviewOutdated(f"No code was requested. {problems[0].title}: {problems[0].message}")
+        if [(x.event_id, x.odds, x.kickoff) for x in fresh.lines] != [(x.event_id, x.odds, x.kickoff) for x in review.lines]:
+            raise ReviewOutdated(C.MESSAGES["odds_changed"])
+        self._still_valid(fresh)
+        return fresh
+
+    def generate(self, review: Review, confirmation: Confirmation | None, picks: str) -> L.Record:
         """SPENDS CREDITS, once. ``picks``: the fingerprint of the picks on the page now, which must be the reviewed ones.
 
-        Raises, with nothing sent, unless the owner confirmed exactly this review. Otherwise returns what became of the
-        request; an unknown outcome is kept as unknown and is never tried again."""
+        Raises, with nothing sent, unless the owner confirmed exactly this review and the lasting record allows and holds
+        the request. Otherwise returns what became of it; an unknown outcome is kept as unknown and is never tried again."""
         self.guard()
         if confirmation is None or confirmation.accepts_cost is not True or confirmation.review_id != review.id:
             raise ConfirmationRequired("Tick the box to confirm this slip and its cost first.")
         if picks != review.fingerprint:
             raise ReviewOutdated("Your picks have changed since this check. Check the selections again.")
         self._still_valid(review)
-        if self.ledger.open_question(review.fingerprint, self.now()) and confirmation.after_unknown is not True:
-            raise UnresolvedRequest("An earlier request for these picks has an unknown outcome. Look it up first.")
-        self.ledger.start(review, self.now())
-        sent = False
+        L.allowed(self.ledger.records(), review.fingerprint, confirmation.after_attempt, confirmation.another)
+        fresh = self._look_again(review)
+        self.guard()
+        # from here on the request counts as sent, whatever happens to this process
+        record = self.ledger.claim(review.fingerprint, review.bookmaker, tuple(_words_for(x.leg) for x in review.lines),
+                                   str(review.combined_odds), self.now(), confirmation.after_attempt, confirmation.another)
+        if self.now() - record.at > SEND_WITHIN:
+            return self._settle(record, FAILED, message="Saving the record took too long, so no code was requested.")
         try:
-            # once more, with the reviewed odds: the provider allows small moves ("tolerance"), the owner's yes does not
-            fresh, problems = self._plan(review.bookmaker, list(review.found), [x.odds for x in review.lines])
-            if fresh is None:
-                raise C.ApiError(f"No code was created. {problems[0].title}: {problems[0].message}", "recheck")
-            if [(x.event_id, x.odds, x.kickoff) for x in fresh.lines] != \
-                    [(x.event_id, x.odds, x.kickoff) for x in review.lines]:
-                raise C.ApiError(C.MESSAGES["odds_changed"], "odds_changed")
-            self._still_valid(fresh)
-            self.guard()
-            sent = True
-            data = self.client.book(review.bookmaker, fresh.plan_id, f"nba-edge-{review.id}")
+            data = self.client.book(review.bookmaker, fresh.plan_id, record.idempotency_key)
         except C.OutcomeUnknown as e:
-            return self.ledger.finish(Attempt(review, UNKNOWN, self.now(), str(e), request_id=e.request_id,
-                                              operation_id=e.operation_id))
-        except (C.ApiError, ReviewOutdated, PermissionError) as e:
-            return self.ledger.finish(Attempt(review, FAILED, self.now(), str(e),
-                                              request_id=getattr(e, "request_id", "")))
+            return self._settle(record, UNKNOWN, message=str(e), request_id=e.request_id, operation_id=e.operation_id)
+        except C.ApiError as e:
+            return self._settle(record, FAILED, message=str(e), request_id=e.request_id)
         except BaseException:
-            self.ledger.finish(Attempt(review, UNKNOWN if sent else FAILED, self.now(),
-                                       C.UNKNOWN if sent else "The app stopped before asking for a code. No code was requested."))
+            self._settle(record, UNKNOWN, message=C.UNKNOWN)
             raise
-        return self.ledger.finish(self._created(review, data))
+        return self._settle(record, CREATED, **self._created(review, data))
 
-    def _created(self, review: Review, data: dict) -> Attempt:
+    def _settle(self, record: L.Record, status: str, **found) -> L.Record:
+        """Save the outcome. If that fails, it is shown now, and the saved claim goes on blocking these picks."""
+        try:
+            return self.ledger.finish(record, status, **found)
+        except L.LedgerUnavailable:
+            found["warnings"] = (*found.get("warnings", ()), "This outcome could not be saved in the booking record. Until you look "
+                                 "it up, these picks stay blocked." + (" Copy the code now." if status == CREATED else ""))
+            return replace(record, status=status, **found)
+
+    def _created(self, review: Review, data: dict) -> dict:
         """The documented answer of POST /book. Whatever does not fit the review becomes a warning: the code exists."""
         code, total, warnings = data["code"].strip(), _decimal(data.get("total_odds")), []
         verified = data.get("verified") if isinstance(data.get("verified"), bool) else None
@@ -559,22 +530,83 @@ class BookingDesk:
             warnings.append(f"The provider gives combined odds of {total}, not the {review.combined_odds} you confirmed.")
         if not re.fullmatch(r"[A-Za-z0-9]{3,32}", code):
             warnings.append("The code does not look like a usual booking code.")
-        credits = _dict(data.get("billing")).get("price")
-        return Attempt(review, CREATED, self.now(), "The code was created.", code, verified, total,
-                       credits if type(credits) is int else None, C._token(data.get("request_id")), "", tuple(warnings))
+        return {"code": code, "verified": verified, "total_odds": "" if total is None else str(total),
+                "credits": _count(_dict(data.get("billing")).get("price")), "request_id": C._token(data.get("request_id")),
+                "warnings": tuple(warnings)}
 
-    def look_up(self, attempt: Attempt) -> Attempt:
-        """Ask the provider what became of a request with an unknown outcome. Free, and it never makes a code."""
+    # ------------------------------------------------------------ after an unknown outcome
+    def look_up(self, record: L.Record) -> tuple[L.Record, str]:
+        """Ask the provider what became of a request with an unknown outcome: by its number if there is one, else by its
+        Idempotency-Key. Free, and it never makes a code. Returns the record as it is now and what the provider said, in a
+        sentence. Only a clear "succeeded" or "failed" for exactly this request ends the block."""
         self.guard()
-        row = self.client.operation(attempt.operation_id)
-        code = row.get("destination_code")
-        if row.get("action") != "book" or row.get("operation_id") != attempt.operation_id:
-            raise _unreadable()
+        now = self.now()
+        record = L.latest([r for r in self.ledger.records() if r.attempt == record.attempt], record.booking) or record
+        if record.status not in L.BLOCKING:
+            return record, ""
+        if shown_status(record, now) == SENDING:
+            raise TooEarly("This request may still be on its way. Look again in a few minutes.")
+        try:
+            row = self.client.operation(record.operation_id) if record.operation_id else \
+                self._only_row(self.client.operations(record.idempotency_key))
+        except C.ApiError as e:
+            if e.status is None and e.code != "bad_response" or e.status in (401, 403, 408, 429) or (e.status or 0) >= 500:
+                raise                                        # nobody answered the question
+            return record, "The provider's answer doesn't settle it."
+        if row is None:
+            return record, "The provider has no entry for this request. That does not prove that nothing was charged."
+        if not self._is_about(row, record):
+            return record, "The provider's answer doesn't clearly belong to this request, so it is not used."
+        code, number = row.get("destination_code"), C._token(row.get("operation_id"))
         if row.get("status") == "succeeded" and isinstance(code, str) and code.strip():
-            return self.ledger.finish(replace(attempt, status=CREATED, code=code.strip(), message="The code was created after all.",
-                                              credits=row.get("credits") if type(row.get("credits")) is int else None,
-                                              warnings=("This code was found afterwards, so the provider's check of it is not "
-                                                        "known. Compare every pick before you use it.",)))
+            return self.ledger.finish(record, CREATED, code=code.strip(), message="", operation_id=number,
+                                      credits=_count(row.get("credits")), warnings=(
+                "This code was found afterwards, so the provider's check of it is not known. Compare every pick before you use it.",
+            )), "The code had been created."
         if row.get("status") == "failed":
-            return self.ledger.finish(replace(attempt, status=FAILED, message="The provider says no code was created."))
-        return attempt
+            return self.ledger.finish(record, FAILED, message="The provider says that no code was created.",
+                                      operation_id=number), "No code had been created."
+        if number and number != record.operation_id:
+            record = self.ledger.finish(record, UNKNOWN, operation_id=number)
+        return record, "The provider doesn't know the outcome yet either."
+
+    @staticmethod
+    def _only_row(data: dict) -> dict | None:
+        """The one entry of a list answer; None for an empty list. The documentation describes the entries but not the name
+        of the list that holds them, so it is the answer's only list. Anything else can't be read."""
+        lists = [x for x in data.values() if isinstance(x, list)]
+        if len(lists) != 1 or len(lists[0]) > 1 or not all(isinstance(x, dict) for x in lists[0]):
+            raise _unreadable()
+        return lists[0][0] if lists[0] else None
+
+    @staticmethod
+    def _is_about(row: dict, record: L.Record) -> bool:
+        """Whether an entry of the provider's ledger is this request: a booking at this bookmaker, under the number the
+        app was given or, without one, started when the app sent it."""
+        if row.get("action") != "book" or _dict(row.get("target")).get("key", record.bookmaker) != record.bookmaker:
+            return False
+        if record.operation_id:
+            return row.get("operation_id") == record.operation_id
+        t = _utc(row.get("created_at"))
+        return t is not None and record.at - timedelta(minutes=2) <= t <= record.at + CLEAR_AFTER
+
+    def clear(self, record: L.Record, accepts_risk: bool) -> tuple[L.Record, str]:
+        """End a block on the owner's own word. They take the risk that a code exists and was paid for. The provider is
+        asked once more first: if it knows the outcome, that counts and nothing is cleared."""
+        self.guard()
+        if accepts_risk is not True:
+            raise ConfirmationRequired("Tick the box first.")
+        if self.now() - record.at < CLEAR_AFTER:
+            raise TooEarly("A block can be ended 10 minutes after the request at the earliest.")
+        now, said = self.look_up(record)
+        if now.status not in L.BLOCKING:
+            return now, said
+        return self.ledger.finish(now, L.CLEARED, message="You ended this block yourself. Its outcome was never known."), said
+
+
+def _words_for(leg: Leg) -> str:
+    return f"{leg.pick} · {leg.match}"
+
+
+def _count(x) -> int | None:
+    return x if type(x) is int else None

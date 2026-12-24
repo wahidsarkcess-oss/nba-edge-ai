@@ -5,6 +5,7 @@
   POST /resolve                 turn picks into a plan that is good for 10 minutes; 0 credits, 1 data unit per pick
   POST /book                    create the code of a plan; costs ``CREDITS_PER_CODE`` credits
   GET  /operations/{id}         what became of a request whose answer was lost; 0 credits
+  GET  /operations?...          the same, by the request's Idempotency-Key, where no number came back; 0 credits
 
 The key goes only into the ``X-API-Key`` header of requests to ``API``. Redirects are not followed, so it can't be
 carried to another address, and it never appears in an error, a log or a repr. Every call is made once: nothing here
@@ -14,6 +15,7 @@ credits may be held, so the request must not be repeated blindly (the provider's
 
 from __future__ import annotations
 
+import json
 import re
 
 import requests
@@ -70,7 +72,7 @@ class OutcomeUnknown(ApiError):
 
 def _token(value, pattern=_ID) -> str:
     """An id or error code from the provider if it looks like one, else an empty text."""
-    return value if isinstance(value, str) and pattern.fullmatch(value) else ""
+    return value if isinstance(value, str) and pattern.fullmatch(value) and "mbc_" not in value else ""      # no API key
 
 
 def _body(response) -> dict:
@@ -108,6 +110,10 @@ class ManageBetCodes:
     def _headers(self, **more) -> dict:
         return {"X-API-Key": self.__key, "Accept": "application/json", **more}
 
+    def _clean(self, data: dict) -> dict:
+        """The answer, or nothing if it repeats the key: what the app shows and records can't hold it then."""
+        return {} if self.__key in json.dumps(data) else data
+
     def _read(self, call) -> dict:
         """One call that makes no code: its JSON object, or ``ApiError``."""
         try:
@@ -118,7 +124,7 @@ class ManageBetCodes:
             raise ApiError("Manage Bet Codes can't be reached right now. No code was requested.", "client_network") from None
         if not 200 <= response.status_code < 300:
             raise _error(response)
-        if not (data := _body(response)):
+        if not (data := self._clean(_body(response))):
             raise ApiError("Manage Bet Codes sent an answer the app can't read. No code was requested.", "bad_response",
                            response.status_code)
         return data
@@ -145,6 +151,12 @@ class ManageBetCodes:
         return self._read(lambda: requests.get(f"{API}/operations/{operation_id}", headers=self._headers(), timeout=TIMEOUT,
                                                allow_redirects=False))
 
+    def operations(self, idempotency_key: str) -> dict:
+        """The provider's entries for the booking request that was sent with this key."""
+        asked = {"idempotency_key": idempotency_key, "action": "book", "limit": 10}
+        return self._read(lambda: requests.get(f"{API}/operations", params=asked, headers=self._headers(), timeout=TIMEOUT,
+                                               allow_redirects=False))
+
     def book(self, bookmaker: str, plan_id: str, idempotency_key: str) -> dict:
         """SPENDS CREDITS: ask once for the booking code of a plan. All or nothing (strict), and no changed odds.
 
@@ -157,7 +169,7 @@ class ManageBetCodes:
         except requests.RequestException:
             raise OutcomeUnknown(UNKNOWN, "client_timeout") from None
         if 200 <= response.status_code < 300:
-            data = _body(response)
+            data = self._clean(_body(response))
             if data.get("success") is True and isinstance(data.get("code"), str) and data["code"].strip():
                 return data
             raise OutcomeUnknown(UNKNOWN, "bad_response", response.status_code, _token(data.get("request_id")))

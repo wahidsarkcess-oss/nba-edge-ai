@@ -1,12 +1,13 @@
 """Private booking codes (nba_edge/booking): who may use them, what is sent, what is refused and what is never repeated.
 
-Every HTTP call is mocked: ``provider`` below stands in for ``requests.get`` and ``requests.post``, and a call it does not
-expect fails the test. No test can reach the provider, spend a credit or create a code. All names, keys and addresses are
-made up.
+Every HTTP call is mocked: ``provider`` below stands in for ``requests.get``, ``post`` and ``put``, for the code provider and for
+GitHub, and a call it does not expect fails the test. No test can reach either, spend a credit or create a code. All names,
+keys and addresses are made up. The lasting record has its own tests in test_booking_ledger.py.
 """
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import pickle
@@ -21,6 +22,7 @@ import requests
 
 from nba_edge import accumulator as A
 from nba_edge.booking import client as C
+from nba_edge.booking import ledger as L
 from nba_edge.booking import owner as O
 from nba_edge.booking import workflow as W
 
@@ -30,6 +32,7 @@ T = pd.Timestamp("2030-01-05T20:00:00Z")
 KEY = "mbc_test_0123456789abcdef"
 OWNER = "owner@example.com"
 BOOK = "onexbet_gh"
+REPO, TOKEN = "someone/private-record", "github_test_0123456789"
 
 
 def _row(key, sport, match, market, side, prob=0.7, price=float("nan"), t=T, competition="Some League"):
@@ -77,10 +80,10 @@ class Provider:
     def sent(self, path):
         return [body for _, p, body, _ in self.calls if p == path]
 
-    def __call__(self, method, url, json=None, headers=None, timeout=None, allow_redirects=True):
+    def __call__(self, method, url, json=None, headers=None, timeout=None, allow_redirects=True, params=None):
         assert url.startswith(C.API + "/") and timeout and allow_redirects is False
         path = url.removeprefix(C.API)
-        self.calls.append((method, path, copy.deepcopy(json), dict(headers or {})))
+        self.calls.append((method, path, copy.deepcopy(json or params), dict(headers or {})))
         planned = self.answers.get(path)
         if isinstance(planned, list):
             planned = planned.pop(0) if planned else None
@@ -129,11 +132,68 @@ class Provider:
                 "billing": {"action": "book", "price": 2, "credits_used": 2}, **changes}
 
 
+class GitHub:
+    """A private repository with one file, as GitHub's documentation describes the two endpoints: a file is replaced only by
+    a writer that names its current version, and every writer after the first one gets a conflict. ``answers``: what to do
+    instead of the next calls of a method (an exception, an ``Answer``, or a function of the usual answer)."""
+
+    def __init__(self, records: str | None = "new", private=True):
+        self.lock, self.calls, self.answers = threading.Lock(), [], {"GET": [], "PUT": []}
+        self.private, self.versions = private, []            # every version of the file, the newest last
+        if records is not None:
+            self.versions.append(L._dump([]).encode() if records == "new" else records.encode())
+
+    @property
+    def text(self) -> str:
+        return self.versions[-1].decode()
+
+    def __call__(self, method, url, json=None, headers=None, timeout=None, allow_redirects=True):
+        assert timeout and allow_redirects is False and headers["Authorization"] == f"Bearer {TOKEN}"
+        path = url.removeprefix(L.GITHUB)
+        file = f"/repos/{REPO}/contents/{L.FILE}"
+        assert path in (f"/repos/{REPO}", file)              # nothing else of GitHub, and never the app's own repository
+        self.calls.append((method, path, json))
+        planned = self.answers[method].pop(0) if path == file and self.answers[method] else None
+        if planned is not None and not callable(planned):
+            if isinstance(planned, Exception):
+                raise planned
+            return planned
+        answer = self._answer(method, path == file, json)
+        if planned is None:
+            return answer
+        if isinstance(done := planned(answer), Exception):   # it happened, but the answer got lost
+            raise done
+        return done
+
+    def _answer(self, method, is_file, body):
+        with self.lock:
+            if not is_file:
+                return Answer(200, {"full_name": REPO, "private": self.private})
+            now = self.versions[-1] if self.versions else None
+            if method == "GET":
+                return Answer(404, {}) if now is None else Answer(200, {
+                    "type": "file", "encoding": "base64", "sha": L._version(now), "content": base64.encodebytes(now).decode()})
+            if body.get("sha") != (L._version(now) if now is not None else None):
+                return Answer(409 if "sha" in body else 422, {"message": "does not match"})
+            self.versions.append(base64.b64decode(body["content"]))
+            return Answer(200 if now is not None else 201, {"content": {"sha": L._version(self.versions[-1])}, "commit": {"sha": "c"}})
+
+
+def new_ledger() -> L.Ledger:
+    """The record as a freshly started process opens it: it knows nothing but the settings."""
+    return L.Ledger(L.GitHubFile(REPO, TOKEN), pause=lambda s: None)
+
+
 @pytest.fixture
 def provider(monkeypatch) -> Provider:
     p = Provider()
-    monkeypatch.setattr(requests, "get", lambda url, **k: p("GET", url, **k))
-    monkeypatch.setattr(requests, "post", lambda url, **k: p("POST", url, **k))
+    p.github = GitHub()
+
+    def send(method):
+        return lambda url, **k: (p.github if url.startswith(L.GITHUB) else p)(method, url, **k)
+    monkeypatch.setattr(requests, "get", send("GET"))
+    monkeypatch.setattr(requests, "post", send("POST"))
+    monkeypatch.setattr(requests, "put", send("PUT"))
 
     def no_network(*a, **k):
         raise AssertionError("a test tried to use the network")
@@ -151,7 +211,14 @@ class Clock:
 
 @pytest.fixture
 def desk(provider) -> W.BookingDesk:
-    return W.BookingDesk(C.ManageBetCodes(KEY), lambda: None, W.Ledger(), Clock())
+    return new_desk()
+
+
+def new_desk(guard=lambda: None, now=NOW) -> W.BookingDesk:
+    """Everything a process holds, made anew: what a restarted app starts with."""
+    clock = Clock()
+    clock.now = now
+    return W.BookingDesk(C.ManageBetCodes(KEY), guard, new_ledger(), clock)
 
 
 def _review(desk, *rows) -> W.Review:
@@ -251,16 +318,17 @@ def test_the_passwords_do_not_open_it(monkeypatch):
 def test_every_step_asks_who_it_is_and_nothing_is_sent_for_others(provider):
     def nobody():
         raise O.NotOwner("no")
-    ledger = W.Ledger()
-    review = _review(W.BookingDesk(C.ManageBetCodes(KEY), lambda: None, ledger, Clock()))
+    review = _review(new_desk())
     provider.calls.clear()
-    closed = W.BookingDesk(C.ManageBetCodes(KEY), nobody, ledger, Clock())
-    lost = W.Attempt(review, W.UNKNOWN, NOW, operation_id="op_1")
+    provider.github.calls.clear()
+    closed = new_desk(nobody)
+    lost = L.Record(review.fingerprint, 1, BOOK, ("a",), "3.61", NOW, "n", L.UNKNOWN, operation_id="op_1")
     for step in (lambda: closed.prepare([EPL["key"]], _pool(EPL), BOOK), lambda: closed.check_bookmaker(BOOK),
-                 lambda: closed.generate(review, _yes(review), review.fingerprint), lambda: closed.look_up(lost)):
+                 lambda: closed.generate(review, _yes(review), review.fingerprint), lambda: closed.look_up(lost),
+                 lambda: closed.clear(lost, True)):
         with pytest.raises(O.NotOwner):
             step()
-    assert provider.calls == [] and ledger.attempts(NOW) == []
+    assert provider.calls == [] and provider.github.calls == []
 
 
 def test_an_owner_who_signs_out_half_way_gets_no_code(provider):
@@ -271,12 +339,13 @@ def test_an_owner_who_signs_out_half_way_gets_no_code(provider):
         if len(asked) > limit:
             raise O.NotOwner("signed out")
     limit = 99
-    desk = W.BookingDesk(C.ManageBetCodes(KEY), guard, W.Ledger(), Clock())
+    desk = new_desk(guard)
     review = _review(desk)
     asked.clear()
     limit = 2                                          # let the start and the last check through, not the request itself
-    done = desk.generate(review, _yes(review), review.fingerprint)
-    assert done.status == W.FAILED and "/book" not in provider.paths()
+    with pytest.raises(O.NotOwner):
+        desk.generate(review, _yes(review), review.fingerprint)
+    assert "/book" not in provider.paths() and desk.ledger.records() == []
 
 
 # ---------------------------------------------------------------- the key
@@ -294,7 +363,7 @@ def test_the_key_goes_only_into_the_header_and_never_into_a_text(provider, desk,
     for method, path, body, headers in provider.calls:
         assert KEY not in json.dumps(body) and KEY not in path
         assert headers.get("X-API-Key") == (None if path == "/bookmakers" else KEY)
-    assert KEY not in repr(desk.client) + str(desk.client) + repr(desk.ledger.attempts(NOW))
+    assert KEY not in repr(desk.client) + str(desk.client) + repr(desk.ledger.records())
     with pytest.raises(TypeError):
         pickle.dumps(desk.client)
     for problem in (_refusal(401, "invalid_key"), _refusal(500, f"x{KEY}"), requests.ConnectionError(f"header {KEY}"), Answer(200)):
@@ -367,7 +436,8 @@ def test_every_side_the_mixed_slip_knows_is_covered():
 @pytest.mark.parametrize(("row", "words"), [
     (NHL, "football, NBA and college"), ({**EPL, "side": "cs10"}, "can't be booked"), ({**EPL, "t": pd.NaT}, "kick-off time"),
     ({**EPL, "t": pd.Timestamp("2030-01-05T11:00:00Z")}, "has started"), ({**EPL, "prob": float("nan")}, "incomplete"),
-    ({**EPL, "side": None}, "incomplete")])
+    ({**EPL, "side": None}, "incomplete"),
+    (_row("atp:9:pick", "Tennis", "Ann Example vs Bea Sample", "Ann Example to win", "home"), "football, NBA and college")])
 def test_a_pick_that_cannot_be_used_stops_the_slip_before_any_call(desk, provider, row, words):
     done = desk.prepare([row["key"], NBA["key"]], _pool(row, NBA), BOOK)
     assert done.review is None and [p.key for p in done.problems] == [row["key"]]
@@ -525,7 +595,7 @@ def test_no_code_without_the_owners_explicit_yes(desk, provider):
                  W.Confirmation(review.id, accepts_cost=1), W.Confirmation(review.id, accepts_cost="yes")):
         with pytest.raises(W.ConfirmationRequired):
             desk.generate(review, said, review.fingerprint)
-    assert provider.calls == [] and desk.ledger.attempts(NOW) == []
+    assert provider.calls == [] and desk.ledger.records() == []
 
 
 def test_a_confirmed_slip_asks_once_strictly_and_shows_the_code(desk, provider):
@@ -533,13 +603,13 @@ def test_a_confirmed_slip_asks_once_strictly_and_shows_the_code(desk, provider):
     provider.calls.clear()
     done = desk.generate(review, _yes(review), review.fingerprint)
     assert (done.status, done.code, done.verified, done.credits, done.total_odds, done.warnings) == (
-        W.CREATED, "TEST5", True, 2, Decimal("3.61"), ())
+        L.CREATED, "TEST5", True, 2, "3.61", ())
     assert provider.paths() == ["/resolve", "/book"]                      # one last look, then one request
     assert provider.sent("/book") == [{"bookmaker": BOOK, "plan_id": "plan_2", "strict": True, "accept_odds_change": False}]
     again = provider.sent("/resolve")[0]
     assert again["strict"] is True and again["accept_odds_change"] is False
     assert [p["odds"] for p in again["picks"]] == ["1.90", "1.90"]         # the odds the owner saw
-    assert provider.calls[-1][3]["Idempotency-Key"] == f"nba-edge-{review.id}"
+    assert provider.calls[-1][3]["Idempotency-Key"] == f"nba-edge-{review.fingerprint}-1"      # of the picks, not the check
 
 
 def test_changed_picks_an_old_check_and_a_started_match_are_refused(desk, provider):
@@ -550,7 +620,7 @@ def test_changed_picks_an_old_check_and_a_started_match_are_refused(desk, provid
     switched = W.fingerprint(BOOK, [(EPL["key"], "o25"), (NBA["key"], "away")])        # the NBA pick moved to the other team
     with pytest.raises(W.ReviewOutdated, match="picks have changed"):
         desk.generate(review, _yes(review), switched)
-    desk.now.now = NOW + timedelta(minutes=9, seconds=45)
+    desk.now.now = NOW + timedelta(minutes=9, seconds=5)
     with pytest.raises(W.ReviewOutdated, match="10 minutes"):
         desk.generate(review, _yes(review), review.fingerprint)
     provider.expires = "2030-01-05T23:00:00Z"
@@ -568,28 +638,29 @@ def test_changed_picks_an_old_check_and_a_started_match_are_refused(desk, provid
 def test_any_change_of_the_odds_after_the_review_stops_the_code(desk, provider, odds):
     review = _review(desk)
     provider.odds["ev-Arsenal"] = odds                                    # even a move the provider would tolerate
-    done = desk.generate(review, _yes(review), review.fingerprint)
-    assert done.status == W.FAILED and "odds have changed" in done.message
-    assert "/book" not in provider.paths()
+    with pytest.raises(W.ReviewOutdated, match="odds have changed"):
+        desk.generate(review, _yes(review), review.fingerprint)
+    assert "/book" not in provider.paths() and desk.ledger.records() == []
 
 
 def test_the_provider_refusing_changed_odds_is_a_plain_no(desk, provider):
     review = _review(desk)
     provider.answers["/resolve"] = lambda body: Answer(200, provider.resolve(body, status="odds_changed"))
-    done = desk.generate(review, _yes(review), review.fingerprint)
-    assert done.status == W.FAILED and "odds have changed" in done.message and "/book" not in provider.paths()
+    with pytest.raises(W.ReviewOutdated, match="odds have changed"):
+        desk.generate(review, _yes(review), review.fingerprint)
+    assert "/book" not in provider.paths()
     provider.answers.clear()
-    review = _review(desk)
     provider.answers["/book"] = _refusal(422, "odds_changed")
     done = desk.generate(review, _yes(review), review.fingerprint)
-    assert (done.status, done.code, done.request_id) == (W.FAILED, "", "req_9") and "odds have changed" in done.message
+    assert (done.status, done.code, done.request_id) == (L.FAILED, "", "req_9") and "odds have changed" in done.message
 
 
 def test_a_moved_kick_off_stops_the_code(desk, provider):
     review = _review(desk)
     provider.answers["/resolve"] = lambda body: Answer(200, provider.resolve(body, event={
         "id": "ev-Arsenal", "home": "Arsenal", "away": "Everton", "kickoff": "2030-01-05T21:30:00Z"}))
-    assert desk.generate(review, _yes(review), review.fingerprint).status == W.FAILED
+    with pytest.raises(W.ReviewOutdated):
+        desk.generate(review, _yes(review), review.fingerprint)
     assert "/book" not in provider.paths()
 
 
@@ -622,102 +693,49 @@ def test_a_refused_request_makes_no_code_and_is_not_retried(desk, provider, stat
     review = _review(desk)
     provider.answers["/book"] = _refusal(status, code)
     done = desk.generate(review, _yes(review), review.fingerprint)
-    assert (done.status, done.code) == (W.FAILED, "") and provider.paths().count("/book") == 1
-    with pytest.raises(W.AlreadyRequested):                               # a new try needs a new check
+    assert (done.status, done.code) == (L.FAILED, "") and provider.paths().count("/book") == 1
+    with pytest.raises(L.AlreadyRequested):                               # the same tick is not good for a second request
         desk.generate(review, _yes(review), review.fingerprint)
     assert provider.paths().count("/book") == 1
+    provider.answers.clear()                                              # nothing was charged, so a new yes is enough
+    again = desk.generate(review, _yes(review, after_attempt=1), review.fingerprint)
+    assert (again.status, again.attempt) == (L.CREATED, 2)
 
 
 # ---------------------------------------------------------------- an unknown outcome is never repeated
-@pytest.mark.parametrize("problem", [
-    requests.ReadTimeout("x"), requests.ConnectTimeout("x"), requests.ConnectionError("x"), requests.exceptions.ChunkedEncodingError("x"),
-    _refusal(504, "timeout"), _refusal(504, "outcome_unknown", operation_id="op_7"), _refusal(502, "bookmaker_unavailable"),
-    _refusal(500, "internal_error"), _refusal(409, "idempotency_conflict"), _refusal(408, ""), Answer(504), Answer(302, {}),
-    Answer(200), Answer(201, {}), Answer(201, {"success": True}), Answer(201, {"success": True, "code": " "}),
-    Answer(201, {"success": False, "code": "TEST5"})])
+LOST = [requests.ReadTimeout("x"), requests.ConnectTimeout("x"), requests.ConnectionError("x"),
+        requests.exceptions.ChunkedEncodingError("x"), _refusal(504, "timeout"),
+        _refusal(504, "outcome_unknown", operation_id="op_7"), _refusal(502, "bookmaker_unavailable"),
+        _refusal(500, "internal_error"), _refusal(409, "idempotency_conflict"), _refusal(408, ""), Answer(504), Answer(302, {}),
+        Answer(200), Answer(201, {}), Answer(201, {"success": True}), Answer(201, {"success": True, "code": " "}),
+        Answer(201, {"success": False, "code": "TEST5"}), Answer(201, {"success": True, "code": KEY})]
+
+
+@pytest.mark.parametrize("problem", LOST)
 def test_a_lost_answer_is_unknown_and_never_sent_again(desk, provider, problem):
     review = _review(desk)
     provider.answers["/book"] = problem
     done = desk.generate(review, _yes(review), review.fingerprint)
-    assert (done.status, done.code) == (W.UNKNOWN, "") and "may or may not have been created" in done.message
+    assert (done.status, done.code) == (L.UNKNOWN, "") and "may or may not have been created" in done.message
+    provider.answers.clear()
+    for later in (desk, new_desk(), new_desk(now=NOW + timedelta(minutes=5))):       # this process, and restarted ones
+        fresh = _review(later)                                            # a new check has a new plan
+        for said in (_yes(fresh), _yes(fresh, after_attempt=1), _yes(fresh, after_attempt=1, another=True)):
+            with pytest.raises(L.UnresolvedRequest):
+                later.generate(fresh, said, fresh.fingerprint)
     assert provider.paths().count("/book") == 1
-    with pytest.raises((W.AlreadyRequested, W.UnresolvedRequest)):
-        desk.generate(review, _yes(review), review.fingerprint)
-    fresh = _review(desk)                                                 # not even after a new check of the same picks...
-    with pytest.raises(W.UnresolvedRequest):
-        desk.generate(fresh, _yes(fresh), fresh.fingerprint)
-    assert provider.paths().count("/book") == 1
-    provider.answers.clear()                                              # ...unless the owner looked it up and asks again
-    assert desk.generate(fresh, _yes(fresh, after_unknown=True), fresh.fingerprint).status == W.CREATED
-    assert provider.paths().count("/book") == 2
 
 
-def test_the_code_has_no_retry_anywhere():
+def test_the_code_has_no_retry_of_a_paid_request():
     import ast
     for name in ("client.py", "workflow.py"):
         src = (ROOT / "nba_edge/booking" / name).read_text(encoding="utf-8")
         assert not any(isinstance(n, ast.While) for n in ast.walk(ast.parse(src)))
         assert not [x for x in ("Retry(", "HTTPAdapter", "sleep", "Force-Fresh") if x in src]
-    assert (ROOT / "nba_edge/booking/workflow.py").read_text(encoding="utf-8").count("client.book(") == 1
-
-
-def test_looking_up_an_unknown_request_is_free_and_makes_no_code(desk, provider):
-    review = _review(desk)
-    provider.answers["/book"] = _refusal(504, "outcome_unknown", operation_id="op_7")
-    lost = desk.generate(review, _yes(review), review.fingerprint)
-    row = {"operation_id": "op_7", "action": "book", "status": "outcome_unknown", "destination_code": None, "credits": 2}
-    provider.answers["/operations/op_7"] = [Answer(200, row), Answer(200, {**row, "action": "convert", "status": "failed"}),
-                                            Answer(200, {**row, "status": "succeeded", "destination_code": "TEST5"})]
-    provider.calls.clear()
-    assert desk.look_up(lost).status == W.UNKNOWN
-    with pytest.raises(C.ApiError):
-        desk.look_up(lost)                                                # an answer about something else is not used
-    found = desk.look_up(lost)
-    assert (found.status, found.code, found.verified, found.credits) == (W.CREATED, "TEST5", None, 2) and found.warnings
-    assert desk.ledger.attempts(NOW)[0].code == "TEST5"
-    assert {(m, p) for m, p, *_ in provider.calls} == {("GET", "/operations/op_7")}
-    provider.answers["/operations/op_7"] = Answer(200, {**row, "status": "failed"})
-    assert desk.look_up(lost).status == W.FAILED
-
-
-def test_a_request_without_a_number_is_not_guessed(desk, provider):
-    review = _review(desk)
-    provider.answers["/book"] = requests.ReadTimeout("x")
-    lost = desk.generate(review, _yes(review), review.fingerprint)
-    provider.calls.clear()
-    for number in ("", "../book", "a/b", "x?y=1"):
-        with pytest.raises(C.ApiError):
-            desk.client.operation(number)
-    with pytest.raises(C.ApiError):
-        desk.look_up(lost)
-    assert provider.calls == []
-
-
-def test_two_taps_at_the_same_time_send_one_request(desk, provider):
-    review, go, refused = _review(desk), threading.Barrier(2), []
-
-    def tap():
-        go.wait()
-        try:
-            desk.generate(review, _yes(review), review.fingerprint)
-        except (W.AlreadyRequested, W.UnresolvedRequest) as e:
-            refused.append(e)
-    taps = [threading.Thread(target=tap) for _ in range(2)]
-    [t.start() for t in taps]
-    [t.join() for t in taps]
-    assert provider.paths().count("/book") == 1 and len(refused) == 1
-
-
-def test_an_interrupted_request_counts_as_unknown(desk, provider):
-    review = _review(desk)
-    provider.answers["/book"] = lambda body: (_ for _ in ()).throw(KeyboardInterrupt())
-    with pytest.raises(KeyboardInterrupt):
-        desk.generate(review, _yes(review), review.fingerprint)
-    assert desk.ledger.attempts(NOW)[0].status == W.UNKNOWN
-    ledger = W.Ledger()
-    ledger.start(review, NOW)                                             # the process stopped before any answer
-    assert ledger.attempts(NOW)[0].status == W.SENDING and ledger.open_question(review.fingerprint, NOW)
-    assert ledger.attempts(NOW + timedelta(minutes=5))[0].status == W.UNKNOWN
+    src = (ROOT / "nba_edge/booking/workflow.py").read_text(encoding="utf-8")
+    assert src.count("client.book(") == 1 and src.index("ledger.claim(") < src.index("client.book(")
+    ledger = (ROOT / "nba_edge/booking/ledger.py").read_text(encoding="utf-8")
+    assert "client" not in ledger and "managebetcodes" not in ledger      # the part that tries again can't reach the provider
 
 
 # ---------------------------------------------------------------- what the finished code says
@@ -730,7 +748,7 @@ def test_a_code_that_does_not_fit_the_review_comes_with_a_warning(desk, provider
     review = _review(desk)
     provider.answers["/book"] = lambda body: Answer(201, provider.book(body, **change))
     done = desk.generate(review, _yes(review), review.fingerprint)
-    assert (done.status, done.verified) == (W.CREATED, verified)          # the credits are spent: the code is always shown
+    assert (done.status, done.verified) == (L.CREATED, verified)          # the credits are spent: the code is always shown
     assert (words is None and done.warnings == ()) or words in " ".join(done.warnings)
 
 
@@ -738,8 +756,8 @@ def test_a_code_that_does_not_fit_the_review_comes_with_a_warning(desk, provider
 def test_no_bookmaker_login_and_no_way_to_bet():
     """Beside tests/test_no_bet_placement.py, which reads all of the app: this feature's own surface."""
     public = {n for n in dir(C.ManageBetCodes) if not n.startswith("_")}
-    assert public == {"bookmakers", "search", "resolve", "book", "operation"}
-    assert {n for n in dir(W.BookingDesk) if not n.startswith("_")} == {"check_bookmaker", "prepare", "generate", "look_up"}
+    assert public == {"bookmakers", "search", "resolve", "book", "operation", "operations"}
+    assert {n for n in dir(W.BookingDesk) if not n.startswith("_")} == {"check_bookmaker", "prepare", "generate", "look_up", "clear"}
     import ast
     import re
     for path in [*sorted((ROOT / "nba_edge/booking").glob("*.py")), ROOT / "app_pages/booking_codes.py"]:
@@ -748,10 +766,10 @@ def test_no_bookmaker_login_and_no_way_to_bet():
                 {n.attr for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Attribute)}
         assert not [n for n in names if re.search(r"password|stake|deposit|wallet|balance|withdraw", n, re.IGNORECASE)], path
         hosts = set(re.findall(r"https?://([\w.-]+)", src))
-        assert hosts <= {"api.managebetcodes.app", "managebetcodes.app", "accounts.google.com"}, path
+        assert hosts <= {"api.managebetcodes.app", "managebetcodes.app", "accounts.google.com", "api.github.com"}, path
 
 
-def test_nothing_is_predicted_or_stored():
+def test_nothing_is_predicted_and_the_apps_data_is_not_touched():
     import ast
     for path in [*sorted((ROOT / "nba_edge/booking").glob("*.py")), ROOT / "app_pages/booking_codes.py"]:
         src = path.read_text(encoding="utf-8")

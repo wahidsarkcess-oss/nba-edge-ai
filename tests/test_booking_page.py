@@ -13,8 +13,10 @@ from streamlit.testing.v1 import AppTest
 
 from nba_edge import accumulator as A
 from nba_edge.booking import client as C
+from nba_edge.booking import ledger as L
 from nba_edge.booking import owner as O
-from tests.test_booking_codes import AUTH, BOOK, IDENTITY, KEY, OWNER, Answer, _refusal, _row, provider  # noqa: F401
+from tests.test_booking_codes import (AUTH, BOOK, IDENTITY, KEY, OWNER, REPO, TOKEN, Answer, _refusal, _row, new_ledger,
+                                      provider)  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = str(ROOT / "app_pages" / "booking_codes.py")
@@ -24,7 +26,7 @@ EPL = _row("epl:2:o25", "Soccer", "Arsenal vs Everton", "Over 2.5", "o25", price
 NBA = _row("nba:1:pick", "NBA", "New York Knicks @ Boston Celtics", "Boston Celtics to win", "home", price=1.45, t=SOON,
            competition="NBA")
 NHL = _row("nhl:4:pick", "NHL", "Rangers @ Bruins", "Bruins to win", "home", t=SOON, competition="NHL")
-SECRETS = {O.OWNER_SECRET: OWNER, "MBC_API_KEY": KEY, "auth": AUTH}
+SECRETS = {O.OWNER_SECRET: OWNER, "MBC_API_KEY": KEY, L.REPO_SECRET: REPO, L.TOKEN_SECRET: TOKEN, "auth": AUTH}
 
 
 @pytest.fixture(autouse=True)
@@ -80,7 +82,7 @@ def test_others_see_a_closed_door_and_nothing_else(monkeypatch, fixtures, who, w
     assert words in text and [b.label for b in at.button] == [button]
     assert not at.multiselect and not at.selectbox and not at.checkbox and not at.subheader
     assert OWNER not in text and KEY not in text and "Arsenal" not in text
-    assert at.pools == [] and fixtures.calls == []
+    assert at.pools == [] and fixtures.calls == [] and fixtures.github.calls == []
 
 
 @pytest.mark.parametrize("gone", [O.OWNER_SECRET, "auth"])
@@ -123,16 +125,78 @@ def test_the_owner_goes_from_picks_to_a_code(monkeypatch, fixtures):
     assert KEY not in text
 
 
-def test_a_code_is_there_in_a_second_tab_and_is_not_asked_for_twice(monkeypatch, fixtures):
+def _restart():
+    """What a restart of the app takes away: every cache and every session."""
+    st.cache_data.clear()
+    st.cache_resource.clear()
+
+
+def test_a_code_is_there_after_a_restart_and_another_one_needs_its_own_tick(monkeypatch, fixtures):
     at = _open(monkeypatch)
     at.button(key="bc_check").click().run()
     _tick(at, "bc_yes_").check().run()
     _button(at, "bc_generate_").click().run()
+    _restart()
     other = _open(monkeypatch)
     assert [c.value for c in other.code] == ["TEST5"]
     other.button(key="bc_check").click().run()
     assert "You already have a code for these picks: TEST5" in _text(other)
+    _tick(other, "bc_yes_").check().run()
+    assert _button(other, "bc_generate_").disabled                                # one tick is not enough here
     assert fixtures.paths().count("/book") == 1
+    _tick(other, "bc_another_").check().run()
+    _button(other, "bc_generate_").click().run()
+    assert not other.exception and fixtures.paths().count("/book") == 2 and len(other.code) == 2
+
+
+def test_a_confirmation_from_an_old_tab_is_refused(monkeypatch, fixtures):
+    old, new = _open(monkeypatch), _open(monkeypatch)
+    for at in (old, new):
+        at.button(key="bc_check").click().run()
+        _tick(at, "bc_yes_").check().run()
+    _button(new, "bc_generate_").click().run()
+    if button := _button(old, "bc_generate_"):
+        button.click().run()
+    assert not old.exception and fixtures.paths().count("/book") == 1
+
+
+# ---------------------------------------------------------------- the private record
+@pytest.mark.parametrize(("change", "words"), [
+    ({L.REPO_SECRET: None}, "add BOOKING_LEDGER_REPO"), ({L.TOKEN_SECRET: None}, "add BOOKING_LEDGER_TOKEN"),
+    ({L.REPO_SECRET: "nonsense"}, "name/repository")])
+def test_without_the_private_record_the_page_stops(monkeypatch, fixtures, change, words):
+    at = _open(monkeypatch, secrets={k: v for k, v in {**SECRETS, **change}.items() if v is not None})
+    assert "No code can be made right now" in at.error[0].value and words in at.error[0].value
+    assert not at.multiselect and _button(at, "bc_check") is None and fixtures.calls == [] and TOKEN not in _text(at)
+
+
+def test_a_public_or_unreachable_record_stops_the_page_until_it_is_back(monkeypatch, fixtures):
+    fixtures.github.private = False
+    at = _open(monkeypatch)
+    assert "is not private" in at.error[0].value and not at.multiselect
+    fixtures.github.private = True
+    at.button(key="bc_retry").click().run()
+    assert not at.error and at.multiselect
+
+
+def test_the_record_is_made_only_on_the_owners_word(monkeypatch, fixtures):
+    fixtures.github.versions.clear()
+    at = _open(monkeypatch)
+    assert "Your private booking record" in _text(at) and not at.multiselect
+    assert at.button(key="bc_make").disabled and fixtures.github.versions == []
+    at.checkbox(key="bc_first").check().run()
+    at.button(key="bc_make").click().run()
+    assert not at.exception and "Your booking record is ready" in _text(at) and at.multiselect
+    assert new_ledger().records() == []
+
+
+def test_a_claim_that_can_not_be_saved_pays_nothing(monkeypatch, fixtures):
+    at = _open(monkeypatch)
+    at.button(key="bc_check").click().run()
+    _tick(at, "bc_yes_").check().run()
+    fixtures.github.answers["PUT"] = [requests.ConnectionError("x")] * 9
+    _button(at, "bc_generate_").click().run()
+    assert not at.exception and "no code was requested" in at.error[0].value and "/book" not in fixtures.paths()
 
 
 def test_a_pick_that_is_refused_is_named_and_no_code_is_offered(monkeypatch, fixtures):
@@ -179,32 +243,69 @@ def test_changed_odds_give_a_clear_message_and_no_code(monkeypatch, fixtures):
     assert "odds have changed" in _text(at) and not at.code and "/book" not in fixtures.paths()
 
 
-def test_a_time_out_is_shown_as_unknown_and_blocks_a_blind_second_request(monkeypatch, fixtures):
+def _lost(monkeypatch, fixtures, problem=None) -> AppTest:
     at = _open(monkeypatch)
     at.button(key="bc_check").click().run()
     _tick(at, "bc_yes_").check().run()
-    fixtures.answers["/book"] = requests.ReadTimeout("x")
+    fixtures.answers["/book"] = problem or requests.ReadTimeout("x")
     _button(at, "bc_generate_").click().run()
-    text = _text(at)
-    assert "Outcome unknown" in text and "may or may not have been created" in text and not at.code
-    assert "dashboard" in text and _button(at, "bc_look_") is None                # no number to look it up by
-    at.button(key="bc_check").click().run()
-    _tick(at, "bc_yes_").check().run()
-    assert _button(at, "bc_generate_").disabled                                   # the second box is missing
+    fixtures.answers.clear()
+    return at
+
+
+def test_a_time_out_blocks_these_picks_also_after_a_restart(monkeypatch, fixtures):
+    at = _lost(monkeypatch, fixtures)
+    for _ in range(2):
+        text = _text(at)
+        assert "Outcome unknown" in text and "may or may not have been created" in text and not at.code
+        assert "These picks are blocked" in text and at.button(key="bc_check").disabled
+        assert _button(at, "bc_generate_") is None and _button(at, "bc_look_") is not None
+        _restart()
+        at = _open(monkeypatch)
+    at.multiselect(key="bc_picks").set_value([EPL["key"]]).run()                  # other picks are another booking
+    assert "These picks are blocked" not in _text(at) and "Outcome unknown" in _text(at)
     assert fixtures.paths().count("/book") == 1
 
 
-def test_an_unknown_request_with_a_number_can_be_looked_up(monkeypatch, fixtures):
+def _long_ago(monkeypatch, fixtures):
+    """The same record, as if the request had been made half an hour earlier."""
+    import json
+    data = json.loads(fixtures.github.text)
+    at = pd.Timestamp(data["records"][0]["at"]) - pd.Timedelta(minutes=30)
+    data["records"][0]["at"] = at.isoformat()
+    fixtures.github.versions.append(json.dumps(data).encode())
+    _restart()
+    return at
+
+
+def test_a_lost_request_can_be_looked_up_after_a_restart(monkeypatch, fixtures):
+    _lost(monkeypatch, fixtures)
+    sent = _long_ago(monkeypatch, fixtures)
     at = _open(monkeypatch)
-    at.button(key="bc_check").click().run()
-    _tick(at, "bc_yes_").check().run()
-    fixtures.answers["/book"] = _refusal(504, "outcome_unknown", operation_id="op_7")
-    _button(at, "bc_generate_").click().run()
-    fixtures.answers["/operations/op_7"] = Answer(200, {"operation_id": "op_7", "action": "book", "status": "succeeded",
-                                                        "destination_code": "TEST5", "credits": 2})
+    row = {"operation_id": "op_7", "action": "book", "status": "outcome_unknown", "target": {"key": BOOK}, "destination_code": None,
+           "credits": 2, "created_at": sent.isoformat()}
+    fixtures.answers["/operations"] = Answer(200, {"items": [row]})
     _button(at, "bc_look_").click().run()
+    assert "stay blocked" in _text(at) and not at.code
+    fixtures.answers["/operations/op_7"] = Answer(200, {**row, "status": "succeeded", "destination_code": "TEST5"})
+    _button(at, "bc_look_").click().run()                                         # by the number it has learned
     assert not at.exception and [c.value for c in at.code] == ["TEST5"]
     assert "Verification not reported" in _text(at) and fixtures.paths().count("/book") == 1
+
+
+def test_ending_a_block_needs_the_tick_and_states_the_risk(monkeypatch, fixtures):
+    at = _lost(monkeypatch, fixtures)
+    assert "asking again pays a second time" in _text(at) and _button(at, "bc_clear_").disabled
+    _tick(at, "bc_risk_").check().run()
+    _button(at, "bc_clear_").click().run()
+    assert "10 minutes after the request" in _text(at) and new_ledger().records()[0].status == L.UNKNOWN
+    _long_ago(monkeypatch, fixtures)
+    at = _open(monkeypatch)
+    fixtures.answers["/operations"] = Answer(200, {"items": []})
+    _tick(at, "bc_risk_").check().run()
+    _button(at, "bc_clear_").click().run()
+    assert not at.exception and "Block ended by you" in _text(at) and not at.button(key="bc_check").disabled
+    assert fixtures.paths().count("/book") == 1                                   # ending a block asks for nothing
 
 
 def test_a_provider_error_is_shown_in_plain_words(monkeypatch, fixtures):
