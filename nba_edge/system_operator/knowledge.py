@@ -578,6 +578,8 @@ def _help_answer() -> Answer:
          "over 1.5 goals with minimum probability 60%', 'Build a 4-leg acca with combined odds above 5'."),
         (f"Odds: a number of picks starts at {C.START_ODDS[0]:.2f}, as in the Accumulator Builder. Say 'odds of at least "
          "1.50' for higher ones, or 'any odds' to see every pick."),
+        ("Accumulator Builder: one tap under a list of up to 20 picks puts them there, one per match. You change and save "
+         "them in the Builder."),
         "Saved slips: 'Show me my latest accumulator', 'Walk me through my mixed slip saved on 12 December'.",
         "Results: 'How did my accumulators do this month?', 'Why did my last accumulator lose?'.",
         "Accuracy: 'How accurate are NBA picks?', 'What is the hit rate of over 2.5 goals in the last 30 days?'.",

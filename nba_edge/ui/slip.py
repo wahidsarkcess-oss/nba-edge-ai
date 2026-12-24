@@ -28,6 +28,7 @@ BUILDER, SPORTYBET = "app_pages/accumulator.py", "app_pages/mixed_slip.py"
 STARTS = "edge_leg_starts"            # {key: kick-off, in minutes since 1970} of the legs picked on this visit
 COOKIE, COOKIE_DAYS = "edge_legs", 31
 _READ = "edge_legs_read"              # this visit has already read the cookie
+_UNDO = "edge_legs_undo"              # the last ``put_all`` tap: (the picks it was for, the legs before it, the legs after)
 _LEG = re.compile(r"([A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)+)@(\d{1,9})")      # one leg in the cookie, and nothing else
 
 
@@ -139,6 +140,91 @@ def add_buttons(room: list, get_pool: Callable[[], pd.DataFrame]) -> None:
                     st.caption(f"Under {LOWEST:.0%} in the Builder, so no Add button.")
                 else:
                     button(r, f"{name}_{i}", blocked(r), name=True)
+
+
+# ---------------------------------------------------------------- a whole list of picks with one tap
+def fitting(rows: pd.DataFrame, pool: pd.DataFrame, have: list[str]) -> tuple[list[tuple], dict[str, list[str]]]:
+    """Which picks can join the legs ``have``, as (key, start) in the order of ``rows``, and the matches of the others by
+    the reason why not. The same rules as "Fill my slip": one per match, ``MAX_LEGS`` at most, ``LOWEST`` or more. A pick
+    must still be in the ``pool`` (indexed by key), and its game must not have started."""
+    used, fit, out = set(pool.loc[have, "match_key"]), [], {}
+    names = N.rows(rows)["match"] if len(rows) else []
+    for r, match in zip(rows.to_dict("records"), names):
+        if r["key"] in have:
+            continue
+        if r["key"] not in pool.index or not pd.Timestamp(r["t"]) > pd.Timestamp.now(tz="UTC"):
+            why = "the game has started or is off the list"
+        elif not pool.at[r["key"], "prob"] >= LOWEST:
+            why = f"its chance is under {LOWEST:.0%}"
+        elif r["match_key"] in used:
+            why = "only one pick per match is added"
+        elif len(have) + len(fit) >= MAX_LEGS:
+            why = f"the Builder takes {MAX_LEGS} legs at most"
+        else:
+            used.add(r["match_key"])
+            fit.append((r["key"], r["t"]))
+            continue
+        out.setdefault(why, []).append(match)
+    return fit, out
+
+
+def _put(new: list[tuple], stay: list[str], asked: tuple) -> None:
+    """Make ``stay`` and the ``new`` legs, given as (key, start) pairs, the picked ones."""
+    new = [(k, t) for k, t in new if pd.Timestamp(t) > pd.Timestamp.now(tz="UTC")]     # the page may have been open for hours
+    s, before = st.session_state, legs()
+    s[KEY] = [*stay, *(k for k, _ in new)]
+    s[_UNDO] = (asked, before, s[KEY])
+    remember(new)
+
+
+def _undo() -> None:
+    st.session_state[KEY] = st.session_state.pop(_UNDO)[1]
+
+
+def put_all(rows: pd.DataFrame, get_pool: Callable[[], pd.DataFrame], place: str) -> None:
+    """One button that adds all these picks (rows of the pool, the best first) to the picked legs, and what became of
+    them: how many are in the Builder now, and why the others can't be. Legs picked before stay unless the user chooses
+    "Use only these". The last tap can be undone. Nothing is saved."""
+    try:
+        pool = get_pool().set_index("key", drop=False)
+    except Exception as exc:  # noqa: BLE001 - the picks themselves are already there
+        st.caption(f"The button for the Builder could not be shown ({type(exc).__name__}: {exc}).")
+        return
+    asked, have = tuple(rows["key"]), [k for k in legs() if k in pool.index]
+    inside, others = [k for k in asked if k in have], [k for k in have if k not in asked]
+    (fit, out), (only, _) = fitting(rows, pool, have), fitting(rows, pool, [])
+    before = f"{len(others)} {'leg' if len(others) == 1 else 'legs'}"
+
+    def these(n: int) -> str:
+        return "this pick" if len(asked) == 1 else f"these {n} picks" if n == len(asked) else f"{n} of these {len(asked)} picks"
+
+    with st.container(key=f"{place}_put"):
+        if inside:
+            said = these(len(inside))
+            st.success(f"{said[0].upper()}{said[1:]} {'is' if len(inside) == 1 else 'are'} in the Builder"
+                       + (f", with {before} from before." if others else "."), icon=":material/check_circle:")
+        elif others and (fit or only):
+            st.caption(f"The Builder has {before} from before. \"Use only\" takes {'it' if len(others) == 1 else 'them'} out.")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            if fit:
+                label = (f"Add {len(fit)} more" if inside else f"Add {these(len(fit))} to my {before}" if others else
+                         f"Put {these(len(fit))} in the Builder")
+                st.button(label, key=f"{place}_put_add", on_click=_put, args=(fit, have, asked), type="primary",
+                          icon=":material/playlist_add:")
+            if inside and st.button("Open the Builder", key=f"{place}_put_open", icon=":material/playlist_add_check:",
+                                    type="secondary" if fit else "primary"):
+                st.switch_page(BUILDER)
+            last = st.session_state.get(_UNDO)
+            if last and last[0] == asked and last[2] == legs():
+                st.button("Undo", key=f"{place}_put_undo", on_click=_undo, icon=":material/undo:")
+            elif others and only:
+                st.button(f"Use only {these(len(only))}", key=f"{place}_put_only", on_click=_put, args=(only, [], asked),
+                          icon=":material/swap_horiz:")
+        for why, matches in out.items():
+            named = list(dict.fromkeys(matches))
+            st.caption(f"Left out, because {why}: {', '.join(named) if len(named) <= 3 else f'{len(matches)} picks'}.")
+        if fit or only:
+            st.caption("This does not save anything. In the Builder you can change the legs and save them.")
 
 
 # ---------------------------------------------------------------- from page to page, and until the next visit
