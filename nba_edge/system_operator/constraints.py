@@ -17,8 +17,9 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 
 from nba_edge import accumulator as A
+from nba_edge.system_operator import names as NM
 
-API = 5   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+API = 6   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 # the window is the operator's own: it only offers saved predictions, which are made about 36 hours before kick-off, so the
@@ -236,6 +237,15 @@ class Constraints:
     timezone: str = TIMEZONE
     defaults_used: tuple[str, ...] = field(default=())
     saved_query: SavedQuery | None = None    # saved-slip requests only: which saved slip is meant
+    # teams and leagues named in the request (``names``): league keys, teams ("epl:Everton", "nba:LAL") and matches (two
+    # teams). A sport with a name of its own is limited to its names; a selection needs one of them, not all
+    leagues: tuple[str, ...] = ()
+    teams: tuple[str, ...] = ()
+    matches: tuple[tuple[str, str], ...] = ()
+    not_leagues: tuple[str, ...] = ()        # "no Premier League", "except Arsenal"
+    not_teams: tuple[str, ...] = ()
+    # "3 Premier League and 2 La Liga": (a sport, "league:epl" or "team:epl:Everton", number), as ``market_counts``
+    name_counts: tuple[tuple[str, int], ...] = ()
 
     @property
     def starts_at(self) -> float | None:
@@ -247,6 +257,28 @@ class Constraints:
         """Goals lines the user named one by one ("over 0.5"): shown whatever they pay, unless the user sets the
         minimum odds too."""
         return frozenset(NAMED_LINES[m] for m in self.markets if m in NAMED_LINES)
+
+    @property
+    def named(self) -> bool:
+        """Whether the request names a team or league to choose from."""
+        return bool(self.leagues or self.teams or self.matches)
+
+    @property
+    def named_sports(self) -> set[str]:
+        """The sports that are limited to the teams and leagues named ("NBA and Premier League legs": football only)."""
+        return {NM.sport_of(x) for x in (*self.leagues, *self.teams, *(t for m in self.matches for t in m))}
+
+    def name_refusal(self, row) -> str | None:
+        """Why a pool row does not fit the names in the request, as a reason code, or None when it fits."""
+        league = str(row.get("match_key") or row.get("key") or "").partition(":")[0]
+        if league in self.not_leagues or any(NM.plays(t, row) for t in self.not_teams):
+            return "name_left_out"
+        if row.get("sport") not in self.named_sports:
+            return None
+        if league in self.leagues or any(NM.plays(t, row) for t in self.teams) or \
+                any(NM.plays(a, row) and NM.plays(b, row) for a, b in self.matches):
+            return None
+        return "name_not_requested"
 
     def price_required(self, sport: str) -> bool:
         """Whether a selection without a stored price is left out. Always with a combined-odds target, which multiplies
@@ -264,7 +296,82 @@ class Constraints:
         d = asdict(self)
         d["sports"], d["markets"], d["defaults_used"] = list(self.sports), list(self.markets), list(self.defaults_used)
         d["market_counts"], d["open_sports"] = [list(g) for g in self.market_counts], list(self.open_sports)
+        d["matches"], d["name_counts"] = [list(m) for m in self.matches], [list(g) for g in self.name_counts]
+        d |= {k: list(getattr(self, k)) for k in NAME_LISTS}
         return d
+
+
+NAME_LISTS = ("leagues", "teams", "not_leagues", "not_teams")
+
+
+def name_group(key: str, row) -> bool:
+    """Whether a pool row counts towards a group of ``name_counts``."""
+    kind, _, rest = key.partition(":")
+    if key in SPORTS:
+        return row.get("sport") == key
+    if kind == "team":
+        return NM.plays(rest, row)
+    return str(row.get("match_key") or row.get("key") or "").partition(":")[0] in rest.split("+")
+
+
+def name_group_label(key: str) -> str:
+    kind, _, rest = key.partition(":")
+    if key in SPORTS:
+        return SPORT_LABEL[key]
+    return NM.team_label(rest) if kind == "team" else ", ".join(map(NM.league_label, rest.split("+")))
+
+
+def _name_groups_overlap(a: str, b: str) -> bool:
+    """Whether one match could count for both groups (two teams of one match can: it counts for the first)."""
+    def parts(key):
+        kind, _, rest = key.partition(":")
+        return (key, None) if key in SPORTS else (NM.sport_of(rest), rest)
+    (sa, xa), (sb, xb) = parts(a), parts(b)
+    if sa != sb:
+        return False
+    if xa is None or xb is None:
+        return True
+    if a.startswith("team:") and b.startswith("team:"):
+        return a == b
+    if a.startswith("league:") and b.startswith("league:"):
+        return bool(set(xa.split("+")) & set(xb.split("+")))
+    team, leagues = (xa, xb) if a.startswith("team:") else (xb, xa)
+    return NM.COUNTRY.get(team.partition(":")[0]) in {NM.COUNTRY.get(k) for k in leagues.split("+")}
+
+
+def _name_problems(c: Constraints) -> list[str]:
+    p: list[str] = []
+    if any(not isinstance(getattr(c, k), tuple) for k in (*NAME_LISTS, "matches", "name_counts")):
+        return ["teams and leagues must be lists of names"]
+    if any(k not in NM.SOCCER for k in (*c.leagues, *c.not_leagues)):
+        p.append("unknown league")
+    pairs_ok = all(isinstance(m, tuple) and len(m) == 2 for m in c.matches)
+    if not pairs_ok or not all(map(NM.valid_team, (*c.teams, *c.not_teams, *(t for m in c.matches for t in m)))):
+        return [*p, "unknown team"]
+    if p:
+        return p
+    if c.named_sports - set(c.sports):
+        p.append("a team or league named belongs to a sport that was not requested")
+    if (c.named or c.not_leagues or c.not_teams) and c.intent not in ("proposal", "list"):
+        p.append("teams and leagues belong to a request for selections only")
+    if set(c.leagues) & set(c.not_leagues) or set(c.teams) & set(c.not_teams):
+        p.append("the same team or league was both asked for and left out")
+    if not c.name_counts:
+        return p
+    if not all(isinstance(g, tuple) and len(g) == 2 and isinstance(g[0], str) and isinstance(g[1], int)
+               and not isinstance(g[1], bool) and 1 <= g[1] <= MAX_LEGS for g in c.name_counts):
+        return [*p, f"the numbers per team or league must be pairs of a name and a number from 1 to {MAX_LEGS}"]
+    keys = [k for k, _n in c.name_counts]
+    asked = {*c.sports, *(f"team:{t}" for t in c.teams)}
+    if any(k not in asked and not (k.startswith("league:") and set(k[7:].split("+")) <= set(c.leagues)) for k in keys):
+        p.append("every team or league with a number must also be requested")
+    elif any(_name_groups_overlap(a, b) for i, a in enumerate(keys) for b in keys[i + 1:]):
+        p.append("the numbers per team or league overlap (one match could count for two of them)")
+    if c.count is not None and c.count != sum(n for _k, n in c.name_counts):
+        p.append(f"the numbers per team or league add up to {sum(n for _k, n in c.name_counts)}, not {c.count}")
+    if c.market_counts or c.max_per_market is not None:
+        p.append("give numbers either per team or league, or per market, not both")
+    return p
 
 
 def _is_num(v) -> bool:
@@ -299,6 +406,7 @@ def validate(c: Constraints) -> Constraints:
     if any(m not in MARKETS for m in c.markets):
         p.append("unknown market filter")
     p += _group_problems(c)
+    p += _name_problems(c)
     if c.timezone != TIMEZONE:
         p.append(f"the operator works in {TIMEZONE} time")
     if c.intent == "proposal" and c.count is None:
@@ -363,7 +471,12 @@ def from_dict(d: dict) -> Constraints:
         if not isinstance(mc, (list, tuple)) or not all(isinstance(g, (list, tuple)) and len(g) == 2 for g in mc):
             raise ConstraintError(["market_counts must be a list of [sport or market, number] pairs"])
         kw["market_counts"] = tuple(tuple(g) for g in mc)
-    for k in ("sports", "markets", "defaults_used", "open_sports"):
+    for k in ("matches", "name_counts"):
+        if k in kw:
+            if not isinstance(kw[k], (list, tuple)) or not all(isinstance(x, (list, tuple)) for x in kw[k]):
+                raise ConstraintError([f"{k} must be a list of pairs"])
+            kw[k] = tuple(map(tuple, kw[k]))
+    for k in ("sports", "markets", "defaults_used", "open_sports", *NAME_LISTS):
         if k in kw:
             if not isinstance(kw[k], (list, tuple)) or not all(isinstance(x, str) for x in kw[k]):
                 raise ConstraintError([f"{k} must be a list of names"])
@@ -391,6 +504,20 @@ def describe(c: Constraints) -> list[str]:
     tag = lambda k: " (Accumulator Lab default)" if k in d else ""   # noqa: E731
     sports = " and ".join(SPORT_LABEL[s] for s in c.sports)
     lines = [f"Sports: {sports}{' (both supported sports; none named)' if 'sports' in d else ''}"]
+    if c.leagues:
+        lines.append(f"League{'s' if len(c.leagues) > 1 else ''}: " + ", ".join(map(NM.league_label, c.leagues)))
+    if c.teams:
+        lines.append(f"Team{'s' if len(c.teams) > 1 else ''}: " + ", ".join(map(NM.team_label, c.teams)))
+    if c.matches:
+        lines.append(f"Match{'es' if len(c.matches) > 1 else ''}: "
+                     + ", ".join(f"{NM.short(a)} and {NM.short(b)}" for a, b in c.matches))
+    if c.not_leagues or c.not_teams:
+        lines.append("Left out: " + ", ".join([*map(NM.league_label, c.not_leagues), *map(NM.team_label, c.not_teams)]))
+    if c.named and (rest := [s for s in c.sports if s not in c.named_sports]):
+        lines.append(f"{' and '.join(SPORT_LABEL[s] for s in rest)}: every team")
+    if c.name_counts:
+        lines.append("Selections of each: " + ", ".join(f"{n} {name_group_label(k)}" for k, n in c.name_counts)
+                     + " (one that falls short is never filled from another)")
     if c.scope == "today":
         lines.append(f"Dates: today in {c.timezone} time only")
     elif c.scope == "tomorrow":

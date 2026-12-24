@@ -30,8 +30,8 @@ PAGE = P.C.MAX_LEGS                       # picks listed at once: all of them wh
 
 access.require("internal_pages")
 
-st.caption("Ask for predictions the system has already made (how many, which sports, which days, odds limits, a "
-           "combined odds target), or ask about the app: your results, accuracy, data freshness, models and pages. "
+st.caption("Ask for predictions the system has already made (how many, which sports, teams or leagues, which days, odds "
+           "limits, a combined odds target), or ask about the app: your results, accuracy, data freshness, models and pages. "
            "The operator retrieves, filters and answers from stored records; it is not another prediction engine. "
            "**Informational only - not betting advice.**")
 st.info(E.READ_ONLY, icon=":material/lock:")

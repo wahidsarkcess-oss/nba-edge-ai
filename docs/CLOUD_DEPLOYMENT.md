@@ -297,6 +297,21 @@ default, and lists what was left out. What the user says comes first:
 "Over/under", "overs" and "unders" mean every full-time goals line; "over/under 3.5" the sides of that line that are stored.
 NBA points totals are not among the operator's predictions, and it says so.
 
+**Teams and leagues in a request.** The operator reads them (`system_operator/names.py`): "5 Premier League legs", "Show me
+Everton predictions", "Lakers picks", "Arsenal vs Chelsea", "5 legs from Spain", "3 Premier League and 2 La Liga legs", "10
+football legs, no Bundesliga". It knows the football teams and competitions of `sportybet_names.py` under ESPN's and SportyBet's
+names, the teams of the stored matches, the NBA teams, short forms and common nicknames. Only picks of what was named are shown.
+
+* A league's name that several countries use means the usual one, and the answer says so ("Premier League" is England's; "Ghana
+  Premier League" for the other). Without a usual one ("Super League"), or for a team's name that fits several ("Spurs"), it asks.
+* A competition the app does not cover ("FA Cup") and a name it does not know are named back, with a suggestion for a misspelt
+  one. No other picks are shown in their place.
+* When nothing is there for a name, the answer says why: no match in these dates (with the next one), no saved prediction yet, or
+  the most likely pick and the minimum that would show it.
+* "How accurate are Premier League picks?" counts only the matches of what is named. Saved slips cannot be looked up by team or
+  league; the answer says that the name was not used.
+* A new nickname goes in `_TEAM_NAMES`, an ordinary word that is taken for a name in `_VOCAB`.
+
 **The operator's list** has one row per pick, as in the Builder: the pick, its chance and the stored price (or "no stored
 price"), then the match, its start in Ghana time and the league (`operator_picks` in `nba_edge/ui/cards.py`). A long search
 shows the first 20 and 40 more with each tap. "All details as a table" below the rows holds every column of every pick: match,

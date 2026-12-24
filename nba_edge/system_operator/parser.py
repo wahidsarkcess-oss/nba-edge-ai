@@ -11,12 +11,14 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from nba_edge.system_operator import constraints as C
+from nba_edge.system_operator import names as NM
 
-API = 5   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+API = 6   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 N = r"(\d+(?:\.\d+)?)"
@@ -32,11 +34,13 @@ _DOWN = r"(?:(?:or|and)\s+(?:less|below|under|lower)\b(?!\s+\d+\.\d))"
 _COMBINED = r"(?:combined|total|accumulator|acca|overall|slip)\s+odds"
 _INDIVIDUAL = r"(?:(?:individual|each|single|leg|per[- ]leg|per[- ]selection)\s+odds|odds\s+per\s+(?:leg|selection|pick))"
 _COUNT_NOUN = r"(?:predictions?|selections?|legs?|picks?|games?|matches|fixtures|tips|bets)"
-_COUNT_FILLER = r"(?:(?:nba|football|soccer|and|mixed|system|strongest|safest|best|top|qualifying|more)\s+){0,5}"
+_COUNT_FILLER = (r"(?:(?:nba|football|soccer|and|mixed|system|strongest|safest|best|top|qualifying|more|good|great|nice|sweet|"
+                 r"sure|solid|safe|strong|easy|new|fresh|random|juicy)\s+){0,5}")
 
 EXAMPLES = ("Give me 12 NBA and football selections today, minimum combined odds 10.00 and maximum individual odds "
             "1.35", "Show me the strongest 8 system predictions", "Find system predictions between 1.10 and 1.35",
             "Build a 5-leg NBA accumulator for the next 3 days", "Give me 5 over/under picks for today",
+            "Give me 5 Premier League legs", "Show me Everton predictions",
             "Show me my saved accumulator")
 
 UNSUPPORTED = {"american football": "NFL", "nfl": "NFL", "nhl": "NHL", "hockey": "NHL", "college": "college basketball",
@@ -61,9 +65,11 @@ class _Text:
 
     def __init__(self, s: str):
         self.notes: list[str] = []
-        s = re.sub(r"\s+", " ", s.lower().replace(",", " ").replace("×", "x"))
+        s = re.sub(r"\s*,[\s,]*|\s+", lambda m: "," if "," in m[0] else " ", unicodedata.normalize("NFC", s).replace("×", "x"))
         # "with odd above 1.25" means odds; the odd/even market keeps its name
-        self.s = " " + re.sub(r"\bodd\b(?!\s*(?:/|-|or|and)?\s*even\b|\s+goals?\b)", "odds", s) + " "
+        self.cased = " " + re.sub(r"\bodd\b(?!\s*(?:/|-|or|and)?\s*even\b|\s+goals?\b)", "odds", s, flags=re.I) + " "
+        # ``cased``: as written, commas too, for names that are also words ("Nice") and lists of names
+        self.s = re.sub(r"\s{2,}", " ", self.cased.lower().replace(",", " "))
 
     def take(self, pattern: str):
         """Every match of ``pattern``, each blanked out once read."""
@@ -72,6 +78,9 @@ class _Text:
             out.append(m)
             self.s = self.s[:m.start()] + " " * (m.end() - m.start()) + self.s[m.end():]
         return out
+
+    def blank(self, a: int, b: int) -> None:
+        self.s = self.s[:a] + " " * (b - a) + self.s[b:]
 
     def has(self, pattern: str) -> bool:
         return re.search(pattern, self.s) is not None
@@ -514,6 +523,52 @@ def _group_numbers(t: _Text, asks: list) -> tuple[list[tuple[str, int]], tuple[i
     return list(out.items()), None
 
 
+# the number before a team or league: "5 Premier League", "3 legs from La Liga"
+_NAME_NUMBER = (r"(?<![\d.])\b(\d{1,2})(?:\s*x)?\s+(?:(?:strongest|safest|best|top)\s+)?(?:(?:(?:nba|basketball|football|soccer)\s+)?"
+                r"(?:legs?|selections?|picks?|tips?|games?|matches|predictions?)\s+(?:of\s+|from\s+|with\s+|on\s+|in\s+|for\s+))?"
+                r"(?:the\s+)?$")
+_SPORT_NUMBER = (r"(?<![\d.])\b(\d{1,2})(?:\s*x)?\s+(?:(?:legs?|selections?|picks?|tips?)\s+(?:of\s+|from\s+|in\s+)?)?(?:the\s+)?"
+                 r"(nba|basketball|football|soccer)\b(?!\s+(?:legs?|selections?|picks?|tips?|games?)\s+(?:from|in|of)\b)")
+
+
+def _names(t: _Text, cat: NM.Catalog | None, v: dict, asks: list) -> tuple[NM.Found, tuple[int, int, int] | None]:
+    """The teams and leagues a request names, as ``Constraints`` fields in ``v``, taken out of the text so that "Ligue 1" is
+    never a number and "Man United vs Chelsea" never a market. Numbers per name ("3 Premier League and 2 La Liga") become
+    ``name_counts``; a single one comes back as (number, start, end) for the usual reading."""
+    said = {"NBA"} if t.has(r"\b(?:nba|basketball)\b") else set()
+    said |= {"Soccer"} if t.has(r"\b(?:football|soccer)\b") else set()
+    found = NM.read(t.s, t.cased, said, cat)
+    asks += found.asks
+    t.notes += found.notes
+    numbers = {}
+    for m in found.mentions:
+        if (key := found.key(m)) and (n := re.search(_NAME_NUMBER, t.s[:m.start])):
+            numbers[n.start(1), n.end(1)] = (key, int(n.group(1)), m)
+    for a, b in found.spans:
+        t.blank(a, b)
+    sports = [(m.start(1), m.end(1), {"nba": "NBA", "basketball": "NBA"}.get(m.group(2), "Soccer"), int(m.group(1)))
+              for m in re.finditer(_SPORT_NUMBER, t.s) if (m.start(1), m.end(1)) not in numbers] if numbers else []
+    lone = None
+    if len(numbers) + len(sports) > 1:
+        groups: dict[str, int] = {}
+        for a, b, key, n in sorted([*((a, b, k, n) for (a, b), (k, n, _m) in numbers.items()), *sports]):
+            if groups.setdefault(key, n) != n:
+                asks.append(f"You gave two numbers for {C.name_group_label(key)}. Please give one.")
+            t.blank(a, b)
+        without = [m.text for m in found.mentions if (k := found.key(m)) and k not in groups]
+        if without:
+            asks.append(f"Please give a number for {', '.join(without)} too, or one number for all of them.")
+        else:
+            v["name_counts"] = tuple(groups.items())
+    elif numbers:
+        ((a, b), (_key, n, _m)), = numbers.items()
+        lone = (n, a, b)
+    for field_ in ("leagues", "teams", "matches", "not_leagues", "not_teams"):
+        if x := getattr(found, field_):
+            v[field_] = tuple(x)
+    return found, lone
+
+
 _SAVED_HELP = ("Name the saved slip by its date (for example 12 December 2026), time (07:59 UTC), number of legs "
                "(4-leg) or ID, as shown in 'Show me my saved accumulators'.")
 
@@ -650,7 +705,8 @@ def _start_odds(v: dict) -> float | None:
     return next((odds for odds in C.START_ODDS if odds <= room), None)
 
 
-def parse(text: str | None) -> ParseResult:
+def parse(text: str | None, names: NM.Catalog | None = None) -> ParseResult:
+    """``names``: the teams and leagues to read, by default the written ones (``names.catalog``)."""
     raw = (text or "").strip()
     if not raw:
         return ParseResult(None, "Tell me what to retrieve, for example: " + EXAMPLES[0] + ".", text=raw)
@@ -724,6 +780,8 @@ def parse(text: str | None) -> ParseResult:
     # "my newest accumulator" means a saved accumulator; "the latest slip" either kind; "mixed slip" a mixed slip
     acc_kind = "accumulator" if latest and not mixed_kind and re.search(r"\bacc", latest.group(0)) else None
     if walk or saved or latest:
+        if (named := NM.read(t.s, t.cased, (), names)).any:
+            notes.append(f"Saved slips cannot be looked up by team or league yet, so {named.said()} was not used.")
         intent = "walkthrough" if walk or latest else "saved"
         narrated = stated is not None and re.fullmatch(_NARRATED, stated.group(0)) is not None and not walk \
             and not t.has(_SHOW_VERB) and not t.has(r"\b(?:find|where|which)\b")
@@ -749,6 +807,13 @@ def parse(text: str | None) -> ParseResult:
             return ParseResult(None, " ".join(f"{x[0].upper()}{x[1:]}." for x in exc.problems), notes, raw)
         return ParseResult(c, None, notes, raw)
 
+    # ---- teams and leagues, before anything else takes their words or numbers
+    found, name_number = _names(t, names, v, asks)
+
+    if found.any and not new_acca and t.has(rf"\b(?:my|saved)\s+(?:saved\s+)?{_SLIP_NOUN}\b"):      # "my Arsenal slip"
+        return ParseResult(None, (f"Saved slips cannot be looked up by team or league yet, so nothing was shown for "
+                                  f"{found.said()}. Say 'Show me my saved accumulators' to see all of them."), notes, raw)
+
     # ---- numbers per sport or market, and a limit per market (read before sports, markets and counts take the words)
     # "6 NBA selections" says the selections are NBA, and "double chance markets only" limits the market: neither
     # adds football (below), read before the numbers and words are taken
@@ -759,6 +824,12 @@ def parse(text: str | None) -> ParseResult:
                         r"first|goals?)\b|\b(?:over|under)\s*\d+(?:\.\d+)?(?:\s*goals?)?\s+only\b")
     said_goals = t.has(r"\bgoals?\b")
     groups, lone = _group_numbers(t, asks)
+    if name_number is not None and groups or v.get("name_counts") and (groups or lone):
+        asks.append("Numbers can be given per team or league, or per market, not both in one request. Please ask for one of them.")
+    elif name_number is not None and lone is not None and lone[1:] != name_number[1:]:
+        asks.append(f"You asked for {name_number[0]} of a team or league and {lone[0]} of a market. Please give one number of "
+                    "selections.")
+    lone = lone or name_number
     for m in t.take(_PER_MARKET):
         v["max_per_market"] = int(m.group("n"))
     if t.take(_DIFFERENT_MARKETS):
@@ -769,8 +840,10 @@ def parse(text: str | None) -> ParseResult:
     sports = []
     if t.take(r"\b(?:nba|basketball)\b"):
         sports.append("NBA")
-    if t.take(r"\b(?:football|soccer|premier league|la liga|champions league)\b"):
+    if t.take(r"\b(?:football|soccer)\b"):
         sports.append("Soccer")
+    if found.sports:
+        sports = [s for s in C.SPORTS if s in {*sports, *found.sports}]
     if unsupported:
         notes.append(f"{', '.join(unsupported)} {'is' if len(unsupported) == 1 else 'are'} not supported by the "
                      "operator (NBA and football only).")
@@ -895,7 +968,8 @@ def parse(text: str | None) -> ParseResult:
             v["days"] = d
             if v.get("scope") in ("today", "tomorrow"):
                 asks.append("Please give either a day (today / tomorrow) or a number of days, not both.")
-    if t.has(r"\b(?:weekend|this week|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"):
+    if t.has(r"\b(?:weekend|this week|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+             r"christmas|xmas|boxing\s+day|new\s+year)\b"):
         asks.append(f"Please say today, tomorrow or the next N days (up to {C.MAX_DAYS}).")
 
     # ---- markets
@@ -930,6 +1004,11 @@ def parse(text: str | None) -> ParseResult:
     if points and "NBA" in v.get("sports", ()) and "Soccer" in v["sports"]:
         notes.append(f"{totals}: " + ("the NBA legs are match winners." if v.get("open_sports") else
                                       "only football goals were used."))
+    if v.get("name_counts"):
+        total = sum(n for _k, n in v["name_counts"])
+        if v.setdefault("count", total) != total:
+            asks.append(f"The numbers per team or league add up to {total}, but you asked for {v['count']} selections. Which "
+                        "total do you want?")
     if groups:
         v["market_counts"] = tuple(groups)
         total = sum(n for _k, n in groups)
@@ -958,6 +1037,9 @@ def parse(text: str | None) -> ParseResult:
     if leftover:
         asks.append(f"I couldn't tell what {', '.join(repr(x) for x in leftover)} refers to. Say e.g. "
                     "'12 selections', 'maximum individual odds 1.35' or 'minimum combined odds 10'.")
+    if v.get("max_per_market") is None and t.take(r"\b(?:different|separate|various)\s+(?:leagues?|competitions?|countries)\b"):
+        notes.append("Picks from different leagues cannot be asked for yet. Name the leagues you want, for example '3 Premier "
+                     "League and 2 La Liga legs'.")
     if intent is None and not asks:
         asks.append("I couldn't find a request I can operate. Try: " + "; ".join(EXAMPLES[:3]) + ".")
 

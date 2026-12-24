@@ -30,10 +30,10 @@ import os
 import sys
 
 # bump together with ``API`` in every module listed in API_MODULES whenever the modules' shared interface changes
-EXPECTED_API = 5
+EXPECTED_API = 6
 API_MODULES = ("constraints", "saved", "parser", "engine")
 # dependency order: each module comes after every operator module it imports
-RELOAD_ORDER = ("constraints", "retrieval", "proposal", "saved", "parser", "knowledge", "engine")
+RELOAD_ORDER = ("names", "constraints", "retrieval", "proposal", "saved", "parser", "knowledge", "engine")
 PACKAGE = "nba_edge.system_operator"
 
 

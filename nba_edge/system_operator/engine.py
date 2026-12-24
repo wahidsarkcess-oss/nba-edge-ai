@@ -11,11 +11,12 @@ import pandas as pd
 from nba_edge import sportybet_names as N
 from nba_edge.system_operator import constraints as C
 from nba_edge.system_operator import knowledge as K
+from nba_edge.system_operator import names as NM
 from nba_edge.system_operator import parser as P
 from nba_edge.system_operator import proposal as PR
 from nba_edge.system_operator import saved as SV
 
-API = 5   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+API = 6   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 READ_ONLY = ("Read-only: the operator retrieves and filters predictions the NBA Edge engines already made. It does not "
@@ -46,10 +47,11 @@ def run(text: str, now=None, db_path: Path | None = None, pool_fn=None, saved_lo
         ) -> Result:
     # questions about the app ("how accurate are NBA picks?", "why did my last acca lose?") are answered from stored
     # records; anything else goes to the request parser exactly as before
-    kn = K.answer(text, now=now, db_path=db_path, saved_loaders=saved_loaders, pool_fn=pool_fn)
+    names = NM.catalog(NM.stored_teams(db_path))
+    kn = K.answer(text, now=now, db_path=db_path, saved_loaders=saved_loaders, pool_fn=pool_fn, names=names)
     if kn is not None:
         return Result("answer", str(text).strip(), answer=kn)
-    parsed = P.parse(text)
+    parsed = P.parse(text, names)
     interp = C.describe(parsed.constraints) if parsed.constraints is not None and \
         parsed.constraints.intent in ("proposal", "list") else []
     if not parsed.ok:
@@ -170,12 +172,21 @@ def exclusion_summary(p: PR.Proposal, examples: int = 3) -> list[dict]:
     return out
 
 
+def _wanted(c: C.Constraints) -> str:
+    """The names of a request in a few words: "Premier League", "Everton", "the teams and leagues you named"."""
+    said = [f"{NM.league_label(x).split(' - ')[-1]} ({NM.COUNTRY[x]})" for x in c.leagues] + [NM.short(t) for t in c.teams] + \
+        [f"{NM.short(a)} vs {NM.short(b)}" for a, b in c.matches]
+    return " or ".join(said) if len(said) <= 3 else "matching"
+
+
 def headline(p: PR.Proposal) -> str:
     c = p.constraints
     n = len(p.selected)
     what = "selection" if n == 1 else "selections"
     if p.pool_rows == 0:
         return "The system has no upcoming selections in this window yet, so there is nothing to retrieve."
+    if n == 0 and c.named:
+        return f"No {_wanted(c)} pick qualifies for {p.window.label}. No other team or league was used instead."
     if n == 0:
         return (f"None of the {p.pool_rows} pool selections in {p.window.label} passes your filters. Nothing was "
                 "invented to fill the gap.")

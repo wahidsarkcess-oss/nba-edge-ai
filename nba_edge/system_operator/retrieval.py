@@ -40,6 +40,7 @@ import pandas as pd
 from nba_edge import accumulator as A
 from nba_edge.db import read_sql
 from nba_edge.system_operator import constraints as C
+from nba_edge.system_operator import names as NM
 
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
@@ -90,6 +91,36 @@ def load_pool(w: Window, now=None, db_path: Path | None = None, pool_fn=None) ->
     p = p.reset_index(drop=True).copy()
     p.insert(0, "rank", range(1, len(p) + 1))
     return p
+
+
+def upcoming(leagues=(), teams=(), now=None, db_path: Path | None = None) -> pd.DataFrame:
+    """The stored matches still to be played of some leagues or teams (``names``), soonest first: match, t. They have no
+    prediction of their own here; they say when one can be expected. Read-only; empty when they cannot be read."""
+    now = f"{_utc(now):%Y-%m-%dT%H:%M}"
+    parts = []
+    try:
+        football = [t for t in teams if NM.sport_of(t) == "Soccer"]
+        if leagues or football:
+            wanted = set(leagues) if not football else set(NM.SOCCER)
+            g = read_sql(f"SELECT league, game_id, home_name, away_name, tipoff_utc FROM league_games WHERE league IN "
+                         f"({','.join('?' * len(wanted))}) AND status = 'scheduled' AND tipoff_utc > ? ORDER BY tipoff_utc",
+                         (*sorted(wanted), now), path=db_path)
+            g = g.assign(match=g["home_name"] + " vs " + g["away_name"], match_key=g["league"] + ":" + g["game_id"].astype(str))
+            parts.append(g)
+        if len(football) < len(teams):
+            g = read_sql("SELECT game_id, home_team, away_team, tipoff_utc FROM fixtures WHERE status = 'scheduled' AND "
+                         "tipoff_utc > ? ORDER BY tipoff_utc", (now,), path=db_path)
+            parts.append(g.assign(match=g["away_team"] + " @ " + g["home_team"], match_key="nba:" + g["game_id"].astype(str),
+                                  sport="NBA"))
+    except Exception:  # noqa: BLE001 - only a hint: without it the message is shorter
+        return pd.DataFrame(columns=["match", "match_key", "t"])
+    if not parts:
+        return pd.DataFrame(columns=["match", "match_key", "t"])
+    g = pd.concat(parts, ignore_index=True)
+    if len(g) and teams:
+        g = g[[any(NM.plays(t, r) for t in teams) for r in g.to_dict("records")]]
+    t = pd.to_datetime(g["tipoff_utc"], utc=True, errors="coerce", format="mixed") if len(g) else pd.Series(dtype="datetime64[ns, UTC]")
+    return g.assign(t=t).dropna(subset=["t"]).sort_values("t", kind="stable").reset_index(drop=True)
 
 
 def split_key(key) -> tuple[str, str, str]:

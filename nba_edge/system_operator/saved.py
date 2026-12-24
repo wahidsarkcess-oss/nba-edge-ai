@@ -20,7 +20,7 @@ from nba_edge import mixed_slip as M
 from nba_edge import sportybet_names as N
 from nba_edge.system_operator import constraints as C
 
-API = 5   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+API = 6   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 

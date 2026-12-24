@@ -33,6 +33,7 @@ import pandas as pd
 
 from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
+from nba_edge.system_operator import names as NM
 
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
@@ -295,7 +296,23 @@ GOALS_WORDS = (("h1o05", r"\b(?:first|1st)[- ]half over 0 5\b"), ("o05", r"\bove
                ("u55", r"\bunder 5 5\b"), ("btts", r"\bbtts\b|\bboth teams to score\b"))
 
 
-def _accuracy_answer(text: str, db_path=None, now=None) -> Answer:
+def _named_games(found: NM.Found, sport: str, db_path=None) -> set[tuple[str, str]]:
+    """(league, game id) of every stored match of the teams and leagues named, for one sport."""
+    if sport == "NBA":
+        g = read_sql("SELECT game_id, home_team, away_team FROM fixtures", path=db_path)
+        rows = g.assign(match_key="nba:" + g["game_id"].astype(str), match=g["away_team"] + " @ " + g["home_team"])
+    else:
+        g = read_sql(f"SELECT league, game_id, home_name, away_name FROM league_games WHERE league IN "
+                     f"({','.join('?' * len(NM.SOCCER))})", tuple(NM.SOCCER), path=db_path)
+        rows = g.assign(match_key=g["league"] + ":" + g["game_id"].astype(str), match=g["home_name"] + " vs " + g["away_name"])
+    teams = [t for t in found.teams if NM.sport_of(t) == sport]
+    keys = [tuple(r["match_key"].split(":", 1)) for r in rows[["match_key", "match"]].to_dict("records")
+            if r["match_key"].partition(":")[0] in found.leagues or any(NM.plays(t, r) for t in teams)
+            or any(NM.plays(a, r) and NM.plays(b, r) for a, b in found.matches)]
+    return set(keys)
+
+
+def _accuracy_answer(text: str, db_path=None, now=None, names: NM.Catalog | None = None) -> Answer:
     from nba_edge import terminal as T
     from nba_edge.leagues.goals import EXTRA, MARKETS
     start, end, label = period(text, now)
@@ -309,6 +326,23 @@ def _accuracy_answer(text: str, db_path=None, now=None) -> Answer:
     wants_nba = re.search(r"\b(?:nba|basketball)\b", t) is not None
     wants_fb = re.search(r"\b(?:football|soccer|1x2|match results?)\b", t) is not None
     show_all = not (wants_goals or wants_nba or wants_fb)
+    # "How accurate are Premier League picks?": only the matches of the teams and leagues named
+    lower = " " + " ".join(text.split()) + " "
+    said = {"NBA"} if wants_nba and not wants_fb else {"Soccer"} if wants_fb and not wants_nba else set()
+    found = NM.read(lower.lower(), lower, said, names)
+    if found.asks:
+        return Answer("accuracy", "I need one more detail for this.", found.asks, source="The names in your question.")
+    only: dict[str, set] = {s: _named_games(found, s, db_path) for s in found.sports}
+    if only:
+        wants_nba, wants_fb, show_all = "NBA" in only, "Soccer" in only and not wants_goals, False
+        label = f"{label}, {', '.join([*map(NM.league_label, found.leagues), *map(NM.team_label, found.teams)])}" \
+            if not found.matches else f"{label}, {', '.join(f'{NM.short(a)} vs {NM.short(b)}' for a, b in found.matches)}"
+
+    def named(df: pd.DataFrame, sport: str) -> pd.DataFrame:
+        if sport not in only or not len(df):
+            return df
+        leagues = df["league"] if "league" in df else ["nba"] * len(df)
+        return df[[(lg, str(g)) in only[sport] for lg, g in zip(leagues, df["game_id"], strict=True)]]
     rows, lines = [], []
 
     def add(name: str, df: pd.DataFrame, what: str):
@@ -323,16 +357,17 @@ def _accuracy_answer(text: str, db_path=None, now=None) -> Answer:
             lines.append(f"{name}: no settled predictions in {label}.")
 
     if show_all or wants_nba:
-        add("NBA match winner", T.settled_nba(db_path), "The model's pick in each game, first prediction per game.")
+        add("NBA match winner", named(T.settled_nba(db_path), "NBA"), "The model's pick in each game, first prediction per game.")
     if show_all or (wants_fb and not goal_codes):
-        add("Football match result (1X2)", T.settled_football(db_path),
+        add("Football match result (1X2)", named(T.settled_football(db_path), "Soccer"),
             "The most likely of home / draw / away, first prediction per match.")
     if show_all or wants_goals or wants_fb:
         try:
-            g = read_sql("SELECT market, prob, hit, game_date, tipoff_utc FROM goals_predictions WHERE settled_at IS "
+            g = read_sql("SELECT league, game_id, market, prob, hit, game_date, tipoff_utc FROM goals_predictions WHERE settled_at IS "
                          "NOT NULL AND hit IS NOT NULL", path=db_path)
         except Exception:  # noqa: BLE001 - an older database without the table
-            g = pd.DataFrame(columns=["market", "prob", "hit", "game_date", "tipoff_utc"])
+            g = pd.DataFrame(columns=["league", "game_id", "market", "prob", "hit", "game_date", "tipoff_utc"])
+        g = named(g, "Soccer")
         g = g[_in_period(g["game_date"].fillna(g["tipoff_utc"]), start, end)] if len(g) else g
         labels = {**MARKETS, **EXTRA}
         for code in goal_codes or [c for c, _ in GOALS_WORDS]:
@@ -350,6 +385,7 @@ def _accuracy_answer(text: str, db_path=None, now=None) -> Answer:
                          "predictions are saved about 36 hours before kick-off and settled after the match).")
         if not goal_codes and (wants_goals or wants_fb) and not len(g):
             lines.append(f"Goals markets: no settled saved goals predictions in {label} yet.")
+    lines += found.notes
     table = pd.DataFrame(rows, columns=["Predictions", "Settled", "Won", "Average stated chance", "Gap (points)"])
     return Answer("accuracy", f"How often settled predictions won: {label}", lines, table,
                   "Settled stored predictions only. Gap = won minus stated chance (positive: came in more often than "
@@ -580,6 +616,9 @@ def _help_answer() -> Answer:
          "1.50' for higher ones, or 'any odds' to see every pick."),
         ("Accumulator Builder: one tap under a list of up to 20 picks puts them there, one per match. You change and save "
          "them in the Builder."),
+        ("Teams and leagues: 'Give me 5 Premier League legs', 'Show me Everton predictions', 'Lakers picks', '3 Premier League "
+         "and 2 La Liga legs', '10 football legs, no Bundesliga'. Several countries share a league's name, so add the country "
+         "('Ghana Premier League')."),
         "Saved slips: 'Show me my latest accumulator', 'Walk me through my mixed slip saved on 12 December'.",
         "Results: 'How did my accumulators do this month?', 'Why did my last accumulator lose?'.",
         "Accuracy: 'How accurate are NBA picks?', 'What is the hit rate of over 2.5 goals in the last 30 days?'.",
@@ -589,9 +628,19 @@ def _help_answer() -> Answer:
 
 
 def answer(text: str, now=None, db_path: Path | None = None, saved_loaders: dict | None = None,
-           nav_file: Path | None = None, pool_fn=None) -> Answer | None:
-    """The answer to a question about the app, or None when the question is not one of the topics above."""
+           nav_file: Path | None = None, pool_fn=None, names: NM.Catalog | None = None) -> Answer | None:
+    """The answer to a question about the app, or None when the question is not one of the topics above. ``names``: the teams
+    and leagues to read in it (``names.catalog``)."""
     topic = detect(text)
+    a = _answer(topic, text, now, db_path, saved_loaders, nav_file, pool_fn, names)
+    if topic in ("slips", "slip_loss", "briefing"):
+        lower = " " + " ".join(str(text).split()) + " "
+        if (found := NM.read(lower.lower(), lower, (), names)).any or found.asks and found.mentions:
+            a.lines.append(f"This answer is for all your slips and picks: {found.said()} was not used to narrow it.")
+    return a
+
+
+def _answer(topic: str | None, text: str, now, db_path, saved_loaders, nav_file, pool_fn, names) -> Answer | None:
     if topic is None:
         return None
     if topic == "help":
@@ -607,7 +656,7 @@ def answer(text: str, now=None, db_path: Path | None = None, saved_loaders: dict
     if topic == "models":
         return _models_answer(db_path, now)
     if topic == "accuracy":
-        return _accuracy_answer(text, db_path, now)
+        return _accuracy_answer(text, db_path, now, names)
     if topic == "slips":
         return _slips_answer(text, db_path, now, saved_loaders)
     return _slip_loss_answer(text, db_path, saved_loaders)
