@@ -18,7 +18,7 @@ import streamlit as st
 from nba_edge import access, saved_requests
 from nba_edge import sportybet_names as N
 from nba_edge.system_operator import freshness
-from nba_edge.ui import cards, fresh
+from nba_edge.ui import cards, fresh, slip
 from nba_edge.ui import terminal_view as V
 
 # after an update Streamlit may still hold the previous operator modules: reload them once if they are stale
@@ -248,6 +248,10 @@ if len(p.selected):
     st.caption("In the system's own order, most likely first. Start times are Ghana time."
                + (" The number after @ is a stored bookmaker price, not SportyBet's."
                   if p.selected["price"].notna().any() else ""))
+    if len(p.selected) > slip.MAX_LEGS:
+        st.caption(f"To put picks in the Accumulator Builder with one tap, ask for a number of them, up to {slip.MAX_LEGS}.")
+    elif p.status != "failed":              # what failed a check is not for use
+        slip.put_all(p.selected, lambda: _pool(V.POOL_DAYS), "op")
     with st.expander("All details as a table", expanded=len(p.selected) > PAGE, icon=":material/table_rows:"):
         _picks_table(E.selected_table(p))
         st.caption("Pool rank is each selection's place in the Accumulator Builder's own order (highest system "

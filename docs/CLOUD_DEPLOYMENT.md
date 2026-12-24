@@ -303,6 +303,11 @@ shows the first 20 and 40 more with each tap. "All details as a table" below the
 pick and chance fit a phone without swiping, and what is only needed to trace a prediction (pool rank, prediction ID, source,
 model version) comes last.
 
+**From the operator to the Builder.** One tap under a list of up to 20 picks adds them to the Builder's legs (`put_all` in
+`nba_edge/ui/slip.py`), by the rules of "Fill my slip": one per match, 20 legs at most, 50% or more, and no game that has
+started. What stays out is listed with the reason. Legs from before stay, unless "Use only these" is tapped, and the last tap
+can be undone. Picks that failed a check have no button. Nothing is saved: that is still done in the Builder.
+
 **Fill my slip** (3, 5 or 10 legs) takes the most likely selections of the Builder's list, one per match and from different
 leagues: the best of each league, then each league's second best. It leaves out the college winners that SportyBet probably
 locks, never removes a picked leg, and says so when the list has fewer. The percentage on each button multiplies the stated
