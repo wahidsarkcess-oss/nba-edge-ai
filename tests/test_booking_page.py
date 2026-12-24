@@ -243,6 +243,20 @@ def test_the_search_finds_other_picks_of_the_pool(monkeypatch, fixtures):
     assert not at.button(key="bc_check").disabled
 
 
+def test_new_builder_picks_replace_those_of_the_last_visit(monkeypatch, fixtures):
+    def visit(legs, kept):
+        monkeypatch.setattr(O, "_claims", lambda: dict(IDENTITY))
+        monkeypatch.setattr(A, "pool", lambda *a, **k: pd.DataFrame([EPL, NBA], columns=A.COLS))
+        at = AppTest.from_file(PAGE, default_timeout=60)
+        for k, v in SECRETS.items():
+            at.secrets[k] = v
+        at.session_state["acc_legs"], at.session_state["bc_kept_picks"] = legs, kept
+        return at.run().multiselect(key="bc_picks").value
+    kept = {"builder": [EPL["key"]], "picks": [EPL["key"], NBA["key"]]}
+    assert visit([EPL["key"]], kept) == [EPL["key"], NBA["key"]]                  # added here on the last visit
+    assert visit([NBA["key"]], kept) == [NBA["key"]]                              # the Builder has other picks now
+
+
 # ---------------------------------------------------------------- the rest of the app stays as it is
 def test_the_app_stays_open_without_google_and_only_this_page_is_closed(monkeypatch, db_path, fixtures):
     monkeypatch.setattr(O, "_claims", dict)

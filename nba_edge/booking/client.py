@@ -109,17 +109,17 @@ class ManageBetCodes:
         return {"X-API-Key": self.__key, "Accept": "application/json", **more}
 
     def _read(self, call) -> dict:
-        """One call that spends no credits: its JSON object, or ``ApiError``."""
+        """One call that makes no code: its JSON object, or ``ApiError``."""
         try:
             response = call()
         except requests.Timeout:
-            raise ApiError("Manage Bet Codes took too long to answer. Nothing was spent.", "client_timeout") from None
+            raise ApiError("Manage Bet Codes took too long to answer. No code was requested.", "client_timeout") from None
         except requests.RequestException:
-            raise ApiError("Manage Bet Codes can't be reached right now. Nothing was spent.", "client_network") from None
+            raise ApiError("Manage Bet Codes can't be reached right now. No code was requested.", "client_network") from None
         if not 200 <= response.status_code < 300:
             raise _error(response)
         if not (data := _body(response)):
-            raise ApiError("Manage Bet Codes sent an answer the app can't read. Nothing was spent.", "bad_response",
+            raise ApiError("Manage Bet Codes sent an answer the app can't read. No code was requested.", "bad_response",
                            response.status_code)
         return data
 

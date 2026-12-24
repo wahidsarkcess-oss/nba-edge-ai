@@ -93,7 +93,8 @@ def _choose(pool: pd.DataFrame) -> list[str]:
     st.subheader("1. Your picks")
     rows = pool.drop_duplicates("key").set_index("key", drop=False)
     if PICKED not in st.session_state:
-        st.session_state[PICKED] = list(st.session_state.get(KEPT) or slip.legs())
+        kept = st.session_state.get(KEPT) or {}               # from the last visit, unless the Builder's picks changed since
+        st.session_state[PICKED] = list(kept["picks"] if kept.get("builder") == slip.legs() else slip.legs())
     chosen = st.session_state[PICKED] = [k for k in st.session_state[PICKED] if k in rows.index]
     if gone := [k for k in slip.legs() if k not in rows.index]:
         st.warning(f"{len(gone)} of your Builder picks {'is' if len(gone) == 1 else 'are'} not here: the match has started or "
@@ -109,7 +110,7 @@ def _choose(pool: pd.DataFrame) -> list[str]:
     shown = {r["key"]: r for r in N.rows(rows.loc[options]).to_dict("records")} if options else {}
     picks = st.multiselect("Picks for the code", options, key=PICKED, format_func=lambda k: _label(shown[k]) if k in shown else k,
                            max_selections=W.MAX_LEGS, placeholder="Choose picks")
-    st.session_state[KEPT] = picks
+    st.session_state[KEPT] = {"builder": slip.legs(), "picks": picks}
     if picks:
         st.html('<div class="edge-legs">' + "".join(cards.leg_row(shown[k], unpriced="no stored price") for k in picks) + "</div>")
     st.caption(f"One pick per match. The list shows the {LISTED} likeliest matches of your search. Prices here are the app's "
@@ -128,8 +129,8 @@ def _check(picks: list[str], pool: pd.DataFrame, now_print: str, bookmaker: str)
             st.session_state[PREPARED] = {"print": now_print, "done": done, "error": ""}
         except C.ApiError as exc:
             st.session_state[PREPARED] = {"print": now_print, "done": None, "error": str(exc)}
-    st.caption(f"Checking spends no credits. It uses about {units} of the provider's data lookups "
-               f"(1 to find and 1 to check each pick)." if picks else "Choose at least one pick first.")
+    st.caption(f"Checking makes no code. It uses about {units} of the provider's data lookups: free while your trial lasts, "
+               "and 1 credit per 50 on a paid plan." if picks else "Choose at least one pick first.")
 
 
 def _problems(problems) -> None:

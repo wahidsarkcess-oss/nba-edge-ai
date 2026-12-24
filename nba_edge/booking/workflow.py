@@ -1,7 +1,7 @@
 """From picks of the accumulator pool to one booking code, in steps the owner can follow.
 
   1. ``BookingDesk.prepare``   the picks (keys of ``accumulator.pool``, as they are: nothing is predicted or chosen here)
-                               -> the bookmaker's fixtures -> the provider's plan. Costs no credits.
+                               -> the bookmaker's fixtures -> the provider's plan. Makes no code: it uses data lookups.
   2. the page shows the ``Review``: every fixture, market, selection and price as the bookmaker has them.
   3. ``BookingDesk.generate``  only with the owner's ``Confirmation`` of exactly that review: the plan is checked once
                                more, and one request for the code is sent. This spends credits.
@@ -178,7 +178,7 @@ class ConfirmationRequired(ValueError):
 
 
 class ReviewOutdated(ValueError):
-    """The review can't be used any more: check the selections again. Nothing was spent."""
+    """The review can't be used any more: check the selections again. No code was requested."""
 
 
 class AlreadyRequested(ValueError):
@@ -361,7 +361,7 @@ def check_pick(f: Found, item: dict) -> tuple[Line | None, str]:
 
 
 def _unreadable() -> C.ApiError:
-    return C.ApiError("Manage Bet Codes sent an answer the app can't read. Nothing was spent.", "bad_response")
+    return C.ApiError("Manage Bet Codes sent an answer the app can't read. No code was requested.", "bad_response")
 
 
 # ---------------------------------------------------------------- what was requested
@@ -484,7 +484,7 @@ class BookingDesk:
                       expires, fingerprint(bookmaker, ((f.leg.key, f.leg.side) for f in found))), []
 
     def prepare(self, keys: Iterable[str], pool: pd.DataFrame, bookmaker: str) -> Preparation:
-        """Find and check every pick at the bookmaker. A review only if all of them pass. Spends no credits."""
+        """Find and check every pick at the bookmaker. A review only if all of them pass. Makes no code."""
         self.guard()
         legs, problems = legs_from_pool(keys, pool, self.now())
         if problems or not legs:
@@ -541,7 +541,7 @@ class BookingDesk:
                                               request_id=getattr(e, "request_id", "")))
         except BaseException:
             self.ledger.finish(Attempt(review, UNKNOWN if sent else FAILED, self.now(),
-                                       C.UNKNOWN if sent else "The app stopped before asking for a code. Nothing was spent."))
+                                       C.UNKNOWN if sent else "The app stopped before asking for a code. No code was requested."))
             raise
         return self.ledger.finish(self._created(review, data))
 

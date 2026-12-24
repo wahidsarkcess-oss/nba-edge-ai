@@ -56,7 +56,7 @@ If something is missing or wrong, the page stays closed and names the setting, n
 
 1. Pick legs in the Accumulator Builder as always, then open **Booking Codes** and press **Sign in with Google**. Google brings
    you back to the start of the app; if it asks for the app's password again, enter it and open the page once more.
-2. **Check selections** finds every pick at the bookmaker. This spends no credits.
+2. **Check selections** finds every pick at the bookmaker. This makes no code; it uses data lookups (see the costs below).
 3. Compare each match, market and price with your pick.
 4. Tick the box and press **Generate Booking Code**. This spends 2 credits.
 5. Load the code in the bookmaker's app and compare everything again before you do anything with it.
@@ -89,7 +89,7 @@ The app therefore checks the odds itself right before it asks for the code, and 
 
 No key was available when this was built, so nothing was tried against the live API. The app follows the documented field names
 and refuses an answer that looks different. If the first check says "an answer the app can't read", the provider's real answers
-differ from its documentation: nothing was spent, and the app needs a small change.
+differ from its documentation: no code was requested, and the app needs a small change.
 
 ## If the answer gets lost
 
