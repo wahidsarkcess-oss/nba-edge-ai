@@ -18,7 +18,7 @@ import streamlit as st
 from nba_edge import access, saved_requests
 from nba_edge import sportybet_names as N
 from nba_edge.system_operator import freshness
-from nba_edge.ui import fresh
+from nba_edge.ui import cards, fresh
 from nba_edge.ui import terminal_view as V
 
 # after an update Streamlit may still hold the previous operator modules: reload them once if they are stale
@@ -26,6 +26,7 @@ if freshness.outdated():
     freshness = importlib.reload(freshness)
 E, P = freshness.current_modules()
 SR = fresh.reloaded(saved_requests)       # Streamlit Cloud keeps old modules after an update
+PAGE = P.C.MAX_LEGS                       # picks listed at once: all of them when a number was asked for
 
 access.require("internal_pages")
 
@@ -43,6 +44,10 @@ def _pool(days: int) -> pd.DataFrame:
 @st.cache_data(ttl=300, show_spinner=False)
 def _load_saved() -> list[dict]:
     return SR.load()
+
+
+def _more(asked: str, shown: int) -> None:
+    st.session_state["op_more"] = (asked, shown + 2 * PAGE)
 
 
 def _use(text: str) -> None:              # a saved request's button: fill the box and run it
@@ -134,6 +139,21 @@ if res.kind == "clarification":
     st.stop()
 
 pct = st.column_config.NumberColumn(format="percent")
+PICK = st.column_config.TextColumn("Pick", width=100)
+
+
+def _picks_table(df: pd.DataFrame) -> None:
+    """Every detail of some picks. The first three columns are as wide as a phone, so match, pick and chance need no
+    swiping, and long names wrap."""
+    st.dataframe(df, hide_index=True, width="stretch", placeholder="-", row_height=66,        # over 64 px: text wraps
+                 height="content" if len(df) <= PAGE else 430, column_config={
+        "Fixture": st.column_config.TextColumn("Match", width=160), "Market / system selection": PICK, "Market": PICK,
+        "System probability": st.column_config.NumberColumn("Chance", format="percent", width=68,
+                                                            help="The system's own probability"),
+        "Reference odds": st.column_config.NumberColumn(format="%.2f", help="A stored bookmaker price, not SportyBet's"),
+        "NBA raw probability": pct, "Prediction ID": st.column_config.NumberColumn(format="%d"),
+        "Pool rank": st.column_config.NumberColumn(format="%d")})
+
 
 def _slips_table(items: list[tuple[str, dict]], with_kind: bool = False) -> None:
     cols = {"Type": [k for k, _s in items]} if with_kind else {}
@@ -218,13 +238,20 @@ if len(p.selected) and p.constraints.intent == "proposal":   # a prediction sear
                       border=True)
 if len(p.selected):
     st.subheader("Proposed selections" if p.constraints.intent == "proposal" else "Retrieved predictions")
-    st.dataframe(E.selected_table(p), hide_index=True, width="stretch", column_config={
-        "System probability": pct, "NBA raw probability": pct,
-        "Reference odds": st.column_config.NumberColumn(format="%.2f"),
-        "Prediction ID": st.column_config.NumberColumn(format="%d"),
-        "Pool rank": st.column_config.NumberColumn(format="%d")})
-    st.caption("Pool rank is each selection's place in the Accumulator Builder's own order (highest system "
-               "probability first). Nothing is re-ranked or re-scored.")
+    asked, show = st.session_state.get("op_more", (None, PAGE))
+    show = show if asked == request else PAGE
+    with st.container(border=True, key="op_picks"):          # pick, chance, odds and match at a glance on a phone
+        st.html(cards.operator_picks(N.rows(p.selected.head(show)).to_dict("records")))      # names as on SportyBet
+        if len(p.selected) > show:
+            st.button(f"Show more ({len(p.selected) - show:,} left)", key="op_show_more", on_click=_more,
+                      args=(request, show), icon=":material/expand_more:")
+    st.caption("In the system's own order, most likely first. Start times are Ghana time."
+               + (" The number after @ is a stored bookmaker price, not SportyBet's."
+                  if p.selected["price"].notna().any() else ""))
+    with st.expander("All details as a table", expanded=len(p.selected) > PAGE, icon=":material/table_rows:"):
+        _picks_table(E.selected_table(p))
+        st.caption("Pool rank is each selection's place in the Accumulator Builder's own order (highest system "
+                   "probability first). Nothing is re-ranked or re-scored.")
 
 with st.expander("Validation", expanded=p.status == "failed", icon=":material/fact_check:"):
     if p.checks:
@@ -243,11 +270,9 @@ with st.expander(f"Excluded ({len(p.excluded):,} of {p.pool_rows:,} pool selecti
                                                               if s["examples"] else ""))
     if len(p.excluded):
         ex = N.rows(p.excluded.head(500))      # team names as on SportyBet
-        st.dataframe(pd.DataFrame({"Pool rank": ex["rank"], "Sport": ex["sport"].replace({"Soccer": "Football"}),
-                                   "Fixture": ex["match"], "Market": ex["market"], "System probability": ex["prob"],
-                                   "Reference odds": ex["price"], "Why excluded": ex["reason"]}),
-                     hide_index=True, width="stretch", column_config={
-                         "System probability": pct, "Reference odds": st.column_config.NumberColumn(format="%.2f")})
+        _picks_table(pd.DataFrame({"Fixture": ex["match"], "Market": ex["market"], "System probability": ex["prob"],
+                                   "Reference odds": ex["price"], "Why excluded": ex["reason"],
+                                   "Sport": ex["sport"].replace({"Soccer": "Football"}), "Pool rank": ex["rank"]}))
 
 st.caption(f"Data window: {p.window.label}. Retrieved {p.now:%Y-%m-%d %H:%M} UTC from the stored predictions "
            "(refreshed by the scheduled pipeline). Nothing on this page is saved.")

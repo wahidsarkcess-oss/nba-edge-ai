@@ -297,6 +297,12 @@ default, and lists what was left out. What the user says comes first:
 "Over/under", "overs" and "unders" mean every full-time goals line; "over/under 3.5" the sides of that line that are stored.
 NBA points totals are not among the operator's predictions, and it says so.
 
+**The operator's list** has one row per pick, as in the Builder: the pick, its chance and the stored price (or "no stored
+price"), then the match, its start in Ghana time and the league (`operator_picks` in `nba_edge/ui/cards.py`). A long search
+shows the first 20 and 40 more with each tap. "All details as a table" below the rows holds every column of every pick: match,
+pick and chance fit a phone without swiping, and what is only needed to trace a prediction (pool rank, prediction ID, source,
+model version) comes last.
+
 **Fill my slip** (3, 5 or 10 legs) takes the most likely selections of the Builder's list, one per match and from different
 leagues: the best of each league, then each league's second best. It leaves out the college winners that SportyBet probably
 locks, never removes a picked leg, and says so when the list has fewer. The percentage on each button multiplies the stated

@@ -357,6 +357,10 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-leg-pick b { color: var(--edge-gold-hi); font-variant-numeric: tabular-nums; margin-left: 0.2rem; }
 .edge-leg-fair { color: var(--edge-text-2); font-size: 0.85rem; font-weight: 400; font-variant-numeric: tabular-nums; }
 .edge-leg-game { font-size: 0.9rem; }
+/* the same rows without a button (AI System Operator), side by side where there is room */
+.edge-legs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); column-gap: 2rem;
+  overflow: hidden; }
+.edge-legs > .edge-leg { padding: 0.6rem 0; margin-top: -1px; border-top: 1px solid var(--edge-glass-line-soft); }
 [class*="st-key-acc_row_"], [class*="st-key-acc_mine_"] { padding-bottom: 0.7rem;
   border-bottom: 1px solid var(--edge-glass-line-soft); }
 [class*="st-key-acc_row_"] [data-testid="stMarkdownContainer"], [class*="st-key-acc_mine_"] [data-testid="stMarkdownContainer"] {
