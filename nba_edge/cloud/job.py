@@ -342,12 +342,21 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
                 storage.push(("db",))   # keep the sent record so the next run does not repeat it
         except Exception as exc:  # noqa: BLE001 - never break the pipeline over a notification
             print(f"risky picks: {type(exc).__name__}: {exc}", flush=True)
+        try:   # the surest tennis picks -> a message from the first run after 6:00 in Ghana, and one from 15:00 for the
+            # matches that got their start time since then. As above, the quiet hours don't hold them.
+            from nba_edge.leagues import TENNIS, daily, health, tennis
+            msg = tennis.phone_message() if set(TENNIS) & set(daily.enabled_leagues()) else None
+            if msg and notify.send(*msg[:2], tags="tennis", page="tennis"):
+                health.mark_sent(msg[2])
+                storage.push(("db",))   # keep the sent record so the next run does not repeat it
+        except Exception as exc:  # noqa: BLE001 - never break the pipeline over a notification
+            print(f"tennis picks: {type(exc).__name__}: {exc}", flush=True)
         if "run" in jobs:   # once a day: other leagues' picks for today
-            from nba_edge.leagues import LEAGUES, daily, goals, messages
+            from nba_edge.leagues import LEAGUES, TENNIS, daily, goals, messages
             enabled = daily.enabled_leagues()
             for league in enabled:
-                if LEAGUES[league].get("three_way"):
-                    continue   # soccer: one goals-screener message below instead of one per competition
+                if LEAGUES[league].get("three_way") or league in TENNIS:
+                    continue   # soccer: one goals-screener message below instead of one per competition; tennis: above
                 msg = messages.picks_message(league)
                 if msg:
                     notify.send(*msg, tags="mortar_board", page="leagues")

@@ -1,4 +1,4 @@
-"""Other leagues: data and backtests.
+"""Other leagues: data and backtests (tennis: ``scripts/tennis_ratings.py``).
 
     python -m nba_edge.leagues.cli backfill ncaab --start 2025-11-03 --end 2026-04-06
     python -m nba_edge.leagues.cli refresh ncaab                 # yesterday .. +2 days (results, fixtures, odds)
@@ -13,7 +13,7 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from nba_edge.leagues import LEAGUES, espn, model, store
+from nba_edge.leagues import LEAGUES, TENNIS, espn, model, store
 
 
 def refresh(league: str, db_path=None, today: date | None = None, back: int = 1, ahead: int = 2) -> dict:
@@ -23,16 +23,17 @@ def refresh(league: str, db_path=None, today: date | None = None, back: int = 1,
 
 
 def main(argv: list[str] | None = None) -> int:
+    leagues = sorted(set(LEAGUES) - set(TENNIS))
     ap = argparse.ArgumentParser(prog="python -m nba_edge.leagues.cli")
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("backfill")
-    b.add_argument("league", choices=sorted(LEAGUES))
+    b.add_argument("league", choices=leagues)
     b.add_argument("--start", type=date.fromisoformat, required=True)
     b.add_argument("--end", type=date.fromisoformat, required=True)
     r = sub.add_parser("refresh")
-    r.add_argument("league", choices=sorted(LEAGUES))
+    r.add_argument("league", choices=leagues)
     t = sub.add_parser("backtest")
-    t.add_argument("league", choices=sorted(LEAGUES))
+    t.add_argument("league", choices=leagues)
     t.add_argument("--seasons", type=int, nargs="+", required=True)
     t.add_argument("--min-games", type=int, default=0, help="only games where both teams played this many")
     args = ap.parse_args(argv)

@@ -148,6 +148,14 @@ for _c in LEAGUES.values():
 
 SOCCER = [k for k, c in LEAGUES.items() if c.get("three_way")]
 
+# Tennis: one rating per player and surface instead of team ratings (nba_edge/leagues/tennis.py). Last in the list, so
+# that the pipeline has refreshed the other leagues before it asks for tennis.
+TENNIS = ["atp", "wta"]
+for _key, _who in zip(TENNIS, ("men", "women")):
+    LEAGUES[_key] = {"label": f"Tennis, {_who} ({_key.upper()})", "short": f"Tennis {_who}", "sport": "Tennis",
+                     "espn_path": f"tennis/{_key}", "espn_params": {}, "season_start_month": 1, "model": "tennis",
+                     "overdue_hours": 84}   # a first round can take three days under one stand-in date, and rain adds one
+
 # UEFA club cups: ratings fitted on European league and cup games together (teams keep one ESPN id everywhere).
 # Backtest 2025-27 (pooled vs cup-only, same games): Champions League log loss 0.883 vs 0.898 (64.1% vs 61.6% right),
 # Europa League 0.969 vs 1.059 (57.3% vs 53.6%), Conference League 1.010 vs 1.076 (53.4% vs 46.6%).

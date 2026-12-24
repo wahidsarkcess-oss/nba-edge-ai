@@ -173,6 +173,13 @@ def goals(db: str) -> pd.DataFrame:
     return screen()
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def tennis(db: str) -> pd.DataFrame:
+    """Every stored tennis pick beside its match as it stands now (``leagues.tennis.picks``)."""
+    from nba_edge.leagues.tennis import picks
+    return picks()
+
+
 DAYS = (1, 2, 3, 4, 5, 7, 14, 30)     # how far ahead the accumulator pages can look
 POOL_DAYS = DAYS[-1]
 
