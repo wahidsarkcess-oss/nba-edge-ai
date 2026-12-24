@@ -279,8 +279,23 @@ ahead as on the day before (`docs/audit/10_MONTH_AHEAD.md`).
 1.03. A pick counts with the stored bookmaker price, or with its fair odds (1 divided by its chance) where there is none; for
 football goals the lower of the two counts. "Any" shows everything as before. Mixed Accumulators has a switch for it, and Home
 and the daily briefing list the strongest picks worth 1.25 or more. The number and the rule are `MIN_ODDS` and `worth` in
-`nba_edge/accumulator.py`. The app has no SportyBet odds. The proposals of the AI System Operator are unchanged: it takes the
-strongest saved predictions, whatever they pay.
+`nba_edge/accumulator.py`. The app has no SportyBet odds.
+
+**The AI System Operator starts at 1.25 too** when a number of picks is asked for ("Give me 5 football legs for today"), judged
+by the same rule. It keeps the system's own order and one pick per match, says in its reading of the request that 1.25 is the
+default, and lists what was left out. What the user says comes first:
+
+* "any odds" shows every pick, and so does a goals line named by itself ("over 0.5"). A minimum of the user's own counts
+  instead of the default: "odds of at least 1.50", "1.50+", "not less than 1.50", "odds 1.25 to 1.60".
+* Where 1.25 leaves little room beside another limit ("at least 85%", "maximum odds 1.35") it starts at 1.10, or without a
+  minimum (`START_ODDS` in `system_operator/constraints.py`, `_start_odds` in `parser.py`).
+* A football pick without a stored price counts with what its chance is worth when a number of picks with a minimum is asked
+  for ("5 legs with odds of at least 1.25"). It is still shown without a price. A combined odds target, a maximum alone, an
+  open search and NBA picks need a stored price, as before.
+* A search without a number ("Show me football predictions today") still shows every qualifying prediction.
+
+"Over/under", "overs" and "unders" mean every full-time goals line; "over/under 3.5" the sides of that line that are stored.
+NBA points totals are not among the operator's predictions, and it says so.
 
 **Fill my slip** (3, 5 or 10 legs) takes the most likely selections of the Builder's list, one per match and from different
 leagues: the best of each league, then each league's second best. It leaves out the college winners that SportyBet probably

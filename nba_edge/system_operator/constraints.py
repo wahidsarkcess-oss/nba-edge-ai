@@ -1,8 +1,9 @@
 """The operator's structured request: a strict schema, validated before anything is retrieved.
 
 Every value is either typed by the user or a documented default (a 5-day window; from the existing Accumulator Lab, 0.70
-minimum leg probability and at most 20 legs). Defaults that were used are listed in ``defaults_used`` so the
-interpretation shown to the user never hides one. ``from_dict`` is the only way structured input from anywhere other
+minimum leg probability and at most 20 legs; for a request with a number of selections, the Accumulator Builder's
+smallest odds). Defaults that were used are listed in ``defaults_used`` so the interpretation shown to the user never
+hides one. ``from_dict`` is the only way structured input from anywhere other
 than ``parser`` (for example a future AI provider) may enter: unknown fields and wrong types are refused, never
 guessed.
 """
@@ -15,6 +16,8 @@ import re
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 
+from nba_edge import accumulator as A
+
 API = 5   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
@@ -26,6 +29,10 @@ MAX_DAYS = 5
 WHY_DAYS = ("only saved predictions are offered here, and those are made about 36 hours before kick-off; the Accumulator "
             "Builder shows football goals up to a month ahead")
 DEFAULT_MIN_PROB = 0.70
+# the smallest odds a number of selections starts at: the Accumulator Builder's start, or its next step down when the
+# request rules that out ("at least 85%" is worth 1.18 at most). Under 5.5 and Over 0.5 goals would otherwise come first
+# for almost every match, and pay about 1.03
+START_ODDS = (A.MIN_ODDS, 1.10)
 MIN_PROB_RANGE = (0.50, 0.99)
 MAX_LEGS = 20
 TIMEZONE = "Africa/Accra"
@@ -60,6 +67,12 @@ for (_half, _kind, _line), _side in GOAL_LINES.items():
     MARKETS[f"goals_{_side}"] = (_side,)
     MARKET_LABEL[f"goals_{_side}"] = f"{'first-half ' if _half == 'first_half' else ''}{_kind} {_line:g} goals"
 MARKETS["btts"], MARKET_LABEL["btts"] = ("btts",), "both teams to score (yes)"
+NAMED_LINES = {f"goals_{_side}": _side for _side in GOAL_LINES.values()}      # "over 1.5": one line, named by the user
+# "over/under", "overs", "unders" without a line: every full-time line of that kind
+for _key, _label, _kinds in (("over_under", "over/under goals", ("over", "under")), ("overs", "over goals", ("over",)),
+                             ("unders", "under goals", ("under",))):
+    MARKETS[_key] = tuple(s for (half, kind, _x), s in GOAL_LINES.items() if half == "match" and kind in _kinds)
+    MARKET_LABEL[_key] = f"{_label} (any line)"
 # goals markets: traceable only once their estimate is saved (goals_predictions, ~36 h before kick-off); further
 # ahead the pool has only the goals screener's live estimates, which are never offered
 GOALS_SIDES = frozenset({*GOAL_LINES.values(), "btts"})
@@ -225,10 +238,27 @@ class Constraints:
     saved_query: SavedQuery | None = None    # saved-slip requests only: which saved slip is meant
 
     @property
-    def needs_price(self) -> bool:
-        """Any odds filter or target means a leg without a valid stored price cannot be judged, so it is excluded."""
-        return any(v is not None for v in (self.min_odds, self.max_odds, self.min_combined_odds,
-                                           self.max_combined_odds))
+    def starts_at(self) -> float | None:
+        """The minimum odds when they are the default (``START_ODDS``), not the user's own."""
+        return self.min_odds if "min_odds" in self.defaults_used else None
+
+    @property
+    def free_sides(self) -> frozenset:
+        """Goals lines the user named one by one ("over 0.5"): shown whatever they pay, unless the user sets the
+        minimum odds too."""
+        return frozenset(NAMED_LINES[m] for m in self.markets if m in NAMED_LINES)
+
+    def price_required(self, sport: str) -> bool:
+        """Whether a selection without a stored price is left out. Always with a combined-odds target, which multiplies
+        stored prices. With odds limits of the user's own: always for the NBA, in an open search, and with a maximum
+        alone. Otherwise it counts with what its chance is worth, 1 / chance (``accumulator.worth``): most football
+        goals and every double chance are stored without a price."""
+        if self.min_combined_odds is not None or self.max_combined_odds is not None:
+            return True
+        own_min = self.min_odds is not None and self.starts_at is None
+        if not own_min and self.max_odds is None:
+            return False
+        return sport == "NBA" or self.count is None or not own_min
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -372,7 +402,16 @@ def describe(c: Constraints) -> list[str]:
         lines.append(f"Selections: the first {c.count} that qualify, in the system's own order")
     lines.append(f"Minimum system probability per selection: {c.min_prob:.0%}{tag('min_prob')}")
     if c.min_odds is not None or c.max_odds is not None:
-        lines.append("Individual odds: " + _range(c.min_odds, c.max_odds))
+        line = "Individual odds: " + _range(c.min_odds, c.max_odds)
+        if c.starts_at is not None:
+            line += (f" ({c.starts_at:.2f} is the default minimum, "
+                     + ("as in the Accumulator Builder" if c.starts_at == START_ODDS[0] else
+                        f"as {START_ODDS[0]:.2f} would leave little room beside your other limits")
+                     + ("; the goals lines you named are shown whatever they pay" if c.free_sides else "")
+                     + "; say 'any odds' to see every pick)")
+        lines.append(line)
+        if c.min_odds is not None and any(not c.price_required(s) for s in c.sports):
+            lines.append("A selection without a stored bookmaker price counts with what its chance is worth: 80% is 1.25")
     if c.min_combined_odds is not None or c.max_combined_odds is not None:
         lines.append("Combined odds target (reported, never optimised): "
                      + _range(c.min_combined_odds, c.max_combined_odds))

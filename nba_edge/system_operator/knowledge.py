@@ -571,10 +571,13 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
 
 
 def _help_answer() -> Answer:
+    from nba_edge.system_operator import constraints as C
     return Answer("help", "What you can ask", [
         "Today: 'What's today looking like?' or 'daily briefing'.",
-        ("Predictions: 'Give me 6 NBA legs', 'Show me 10 football selections over 1.5 goals with minimum "
-         "probability 60%', 'Build a 4-leg acca with combined odds above 5'."),
+        ("Predictions: 'Give me 6 NBA legs', 'Give me 5 over/under picks for today', 'Show me 10 football selections "
+         "over 1.5 goals with minimum probability 60%', 'Build a 4-leg acca with combined odds above 5'."),
+        (f"Odds: a number of picks starts at {C.START_ODDS[0]:.2f}, as in the Accumulator Builder. Say 'odds of at least "
+         "1.50' for higher ones, or 'any odds' to see every pick."),
         "Saved slips: 'Show me my latest accumulator', 'Walk me through my mixed slip saved on 12 December'.",
         "Results: 'How did my accumulators do this month?', 'Why did my last accumulator lose?'.",
         "Accuracy: 'How accurate are NBA picks?', 'What is the hit rate of over 2.5 goals in the last 30 days?'.",

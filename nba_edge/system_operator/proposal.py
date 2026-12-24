@@ -12,7 +12,15 @@ qualifying row is kept only while its group is short of its number, and with a l
 markets") only while its market is under the limit; the walk is the same, so each group holds its own first qualifying
 rows and a group that falls short is reported, never filled from another. There is no scoring, no re-ordering and no
 search over
-combinations. Combined odds (accumulators only) are a target that is reported as met or not met; the selections are
+combinations.
+
+A request for a number of selections starts at the Accumulator Builder's smallest odds unless the user says otherwise
+(``Constraints.starts_at``), judged as the Builder does (``accumulator.worth``: the stored price or 1 / the chance, for
+football goals the lower of the two). An odds limit of the user's own is judged by the stored price; without one a
+football selection counts with 1 / its chance where ``Constraints.price_required`` allows it. That figure only decides
+whether a selection is kept: it is named as such in the reasons and never shown as a price.
+
+Combined odds (accumulators only) are a target that is reported as met or not met; the selections are
 never changed to reach it, and a shortfall in the number of selections is reported, never filled.
 
 Every pool row the operator looked at and did not use is returned with the reason. Checks reuse the existing
@@ -55,6 +63,9 @@ REASONS = {
     "no_price": "No stored price, so the requested odds filters cannot be applied to it.",
     "below_min_odds": "Odds {price:.2f} are below the {lim:.2f} minimum.",
     "above_max_odds": "Odds {price:.2f} are above the {lim:.2f} maximum.",
+    "low_odds": "Worth {price:.2f}, less than the {lim:.2f} the operator starts at. Say 'any odds' to include it.",
+    "below_min_worth": "No stored price, and its {prob:.1%} chance is worth {price:.2f}, below the {lim:.2f} minimum.",
+    "above_max_worth": "No stored price, and its {prob:.1%} chance is worth {price:.2f}, above the {lim:.2f} maximum.",
     "failed_check": "Failed a mandatory check: {detail}",
     "checks_unavailable": "The mandatory fixture, start-time and settlement checks could not run ({detail}), so it "
                           "cannot be offered.",
@@ -81,6 +92,9 @@ REASON_LABELS = {
     "no_price": "No stored price, so the requested odds filters cannot be applied to it",
     "below_min_odds": "Odds below the requested minimum",
     "above_max_odds": "Odds above the requested maximum",
+    "low_odds": "Worth less than the odds the operator starts at (say 'any odds' to include them)",
+    "below_min_worth": "No stored price, and worth less than the requested minimum by its chance",
+    "above_max_worth": "No stored price, and worth more than the requested maximum by its chance",
     "failed_check": "Failed a mandatory check",
     "checks_unavailable": "Mandatory checks could not run",
     "same_match": "A higher-ranked selection from the same match was kept",
@@ -137,6 +151,20 @@ def _reason(code: str, **kw) -> str:
         return REASONS[code].split("{")[0].strip()
 
 
+def _outside_odds(c: C.Constraints, r: dict, price: float | None, worth: float) -> tuple[str, dict] | None:
+    """The odds limit a selection breaks, as (reason code, its numbers), or None. ``worth``: see ``accumulator.worth``."""
+    counts, unpriced = (worth, True) if price is None else (price, False)
+    kw = {"price": counts, "prob": r["prob"]}
+    if c.starts_at is not None:
+        if worth < c.starts_at and r.get("side") not in c.free_sides:
+            return "low_odds", {**kw, "price": worth, "lim": c.starts_at}
+    elif c.min_odds is not None and counts < c.min_odds:
+        return "below_min_worth" if unpriced else "below_min_odds", {**kw, "lim": c.min_odds}
+    if c.max_odds is not None and counts > c.max_odds:
+        return "above_max_worth" if unpriced else "above_max_odds", {**kw, "lim": c.max_odds}
+    return None
+
+
 def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None) -> Proposal:
     c = C.validate(c)
     now_ts = pd.Timestamp(R._utc(now))
@@ -188,22 +216,21 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
 
     # ---- traceability to the stored prediction record
     traces = R.trace(pd.DataFrame(stage1), db_path) if stage1 else []
+    worths = A.worth(pd.DataFrame(stage1)).tolist() if stage1 else []
     candidates = []
-    for r, tr in zip(stage1, traces, strict=True):
+    for r, tr, worth in zip(stage1, traces, worths, strict=True):
         if not tr.get("ok"):
             drop(r, tr.get("reason", "no_record"), detail=tr.get("detail", "unknown difference"))
             continue
         price, _valid = _price(r.get("price"))
-        if price is None and c.needs_price:
+        if price is None and c.price_required(r["sport"]):
             drop(r, "no_price")
             continue
-        if price is not None and c.min_odds is not None and price < c.min_odds:
-            drop(r, "below_min_odds", price=price, lim=c.min_odds)
+        broken = _outside_odds(c, r, price, worth)
+        if broken is not None:
+            drop(r, broken[0], **broken[1])
             continue
-        if price is not None and c.max_odds is not None and price > c.max_odds:
-            drop(r, "above_max_odds", price=price, lim=c.max_odds)
-            continue
-        candidates.append({**r, "price": price, "_trace": tr})
+        candidates.append({**r, "price": price, "worth": worth, "_trace": tr})
 
     # ---- mandatory checks on every candidate, before any is taken: a failing leg never enters the result and the
     # next qualifying leg in pool order takes its place
@@ -250,6 +277,10 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         unmet.append(f"You asked for {c.count} selections; only {len(take)} qualif"
                      f"{'ies' if len(take) == 1 else 'y'} under your filters. No selections were added to make up "
                      "the difference.")
+    low = sum(1 for e in excluded if e["reason_code"] == "low_odds")
+    if low and c.count is not None and len(take) < c.count:
+        unmet.append(f"{low} selection{'s' if low != 1 else ''} worth less than {c.starts_at:.2f} "
+                     f"{'were' if low != 1 else 'was'} left out. Say 'any odds' to include {'them' if low != 1 else 'it'}.")
     short = [(k, n, per_group.get(k, 0)) for k, n in c.market_counts if per_group.get(k, 0) < n]
     if short:
         unmet.append("Short of the number you asked for: " + "; ".join(
@@ -280,7 +311,9 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
     if selected["price"].isna().any() if len(selected) else False:
         n = int(selected["price"].isna().sum())
         disclosures.append(f"{n} selection(s) have no stored price" + (", so the combined odds cannot be calculated."
-                                                                       if accumulator else "."))
+                                                                       if accumulator else ".")
+                           + (" The minimum odds were judged by what the chance is worth; bookmakers usually pay a "
+                              "little less than that." if c.min_odds is not None else ""))
     if (selected["sport"] == "Soccer").any() if len(selected) else False:
         disclosures.append("Football confidence is the Prediction Terminal's label for the match pick (strong 65%+, "
                            "moderate 55-65%, lean 45-55%, toss-up below 45%), not a rating of the selection itself. "
@@ -342,8 +375,12 @@ def _selected_frame(rows: list[dict], c: C.Constraints, w: R.Window) -> pd.DataF
                f"kicks off within {w.label}"]
         if r["price"] is not None:
             why.append(f"price {r['price']:.2f} traced to {tr['price_source']}")
-        if r["price"] is not None and (c.min_odds is not None or c.max_odds is not None):
+        if c.starts_at is not None and r["side"] in c.free_sides:
+            why.append("on a goals line you named, so shown whatever it pays")
+        elif r["price"] is not None and (c.min_odds is not None or c.max_odds is not None):
             why.append(f"odds {r['price']:.2f} within {C._range(c.min_odds, c.max_odds)}")
+        elif c.min_odds is not None or c.max_odds is not None:
+            why.append(f"no stored price: its chance is worth {r['worth']:.2f} (limit: {C._range(c.min_odds, c.max_odds)})")
         why.append("passed the fixture, start-time, settlement and mixed-slip leg checks")
         if c.intent == "proposal":
             why.append("highest-ranked qualifying selection of its match")
@@ -424,21 +461,29 @@ def _checks(sel, pool, c, w, now_ts, db_path, combined, disclosures):
     checks.append(_check("Within requested dates", "pass" if in_window else "fail", f"All kick-offs in {w.label}."))
     upcoming = (sel["t"] > now_ts).all()
     checks.append(_check("Not kicked off", "pass" if upcoming else "fail", "No selection has started."))
-    if c.needs_price:
-        ok = sel["price"].notna().all() and (sel["price"] > 1).all()
+    unpriced = sel["price"].isna()
+    n = int(unpriced.sum())
+    if any(c.price_required(s) for s in sel["sport"]):
+        needed = unpriced & sel["sport"].map(c.price_required).astype(bool)
+        ok = not needed.any() and (sel.loc[~unpriced, "price"] > 1).all()
         checks.append(_check("Odds present and valid", "pass" if ok else "fail",
-                             "Every selection has a stored decimal price above 1.00."))
+                             "Every selection has a stored decimal price above 1.00." if n == 0 else
+                             f"{n} selection(s) have no stored price."))
     else:
-        n = int(sel["price"].isna().sum())
+        how = ("the minimum odds were judged by what the chance is worth" if c.min_odds is not None else
+               "no odds filter was requested")
         checks.append(_check("Odds present and valid", "pass" if n == 0 else "warn",
                              "Every selection has a stored price." if n == 0 else
-                             f"{n} selection(s) have no stored price (no odds filter was requested)."))
+                             f"{n} selection(s) have no stored price ({how})."))
     if c.min_odds is not None or c.max_odds is not None:
-        p = sel["price"]
-        ok = ((c.min_odds is None) | (p >= (c.min_odds or 0))).all() and ((c.max_odds is None) | (
-            p <= (c.max_odds or math.inf))).all()
+        counts = sel["price"].where(~unpriced, (1 / sel["prob"]).round(2))
+        least = A.worth(sel).where(~sel["side"].isin(c.free_sides), math.inf) if c.starts_at is not None else counts
+        ok = (c.min_odds is None or (least >= c.min_odds).all()) and (c.max_odds is None or (counts <= c.max_odds).all())
         checks.append(_check("Individual odds limits", "pass" if ok else "fail",
-                             f"Every price is {C._range(c.min_odds, c.max_odds)}."))
+                             f"Every {'selection counts with' if n or c.starts_at is not None else 'price is'} "
+                             f"{C._range(c.min_odds, c.max_odds)}"
+                             + (", except the goals lines you named." if c.starts_at is not None and c.free_sides
+                                else ".")))
     if c.count is not None:
         checks.append(_check("Selection count", "pass" if len(sel) == c.count else "warn",
                              f"{len(sel)} of {c.count} requested."))
