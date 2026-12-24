@@ -342,8 +342,9 @@ def upcoming_fixtures(db_path=None, hours: float = 24, now: datetime | None = No
     fx = read_sql("SELECT * FROM fixtures WHERE status='scheduled'", path=db_path)
     if fx.empty:
         return fx
-    tip = pd.to_datetime(fx["tipoff_utc"], utc=True, errors="coerce")
-    return fx[(tip > now) & (tip <= now + pd.Timedelta(hours=hours))].assign(tip=tip).sort_values("tip")
+    # the column is added before the filter: added to an empty table, it would bring back every game as an empty row
+    fx = fx.assign(tip=pd.to_datetime(fx["tipoff_utc"], utc=True, errors="coerce"))
+    return fx[(fx["tip"] > now) & (fx["tip"] <= now + pd.Timedelta(hours=hours))].sort_values("tip")
 
 
 def odds_readiness(db_path=None, hours: float | None = None, now: datetime | None = None) -> pd.DataFrame:
