@@ -82,7 +82,8 @@ Being a little too sure matters most for the shortest odds: at 1.03 a pick has t
   and `nba_edge/leagues/goals.py` records that the bookmaker is usually right then.
 * "Fill my slip" takes the leagues in turn. Otherwise ten legs can all be the same market in the same league.
 * Unchanged: the estimates and models, the 36-hour horizon of saved predictions, saved accumulators, the phone messages, Risky
-  Picks and the AI System Operator's selection rules.
+  Picks and the AI System Operator's selection rules. (Since December 24 the operator starts at 1.25 as well when a number of
+  picks is asked for, see `docs/CLOUD_DEPLOYMENT.md`.)
 
 ## The other pages with a month of matches
 

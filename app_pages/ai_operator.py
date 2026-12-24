@@ -70,6 +70,8 @@ with st.form("op_form", border=True):
     text = st.text_area("Your request", key="op_text", height=90,
                         placeholder=P.EXAMPLES[0])
     st.caption("Examples: " + " · ".join(f"*{e}*" for e in P.EXAMPLES))
+    st.caption(f"Odds: a number of picks starts at **{P.C.START_ODDS[0]:.2f}**, as in the Accumulator Builder. Say "
+               "*any odds* to see every pick.")
     st.caption("Questions: " + " · ".join(f"*{e}*" for e in E.K.EXAMPLES) + " · *help*")
     submitted = st.form_submit_button("Run request", type="primary", icon=":material/play_arrow:")
 

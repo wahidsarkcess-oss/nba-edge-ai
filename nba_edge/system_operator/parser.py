@@ -2,13 +2,14 @@
 
 Each recognised phrase is consumed as it is read. Anything left that still holds a number is something the parser
 could not place, and the request goes back as a short clarification instead of being guessed. A missing value with a
-default (window, minimum probability) uses that default and says so; a missing value without one (how many selections
-an accumulator should have) is asked for.
+default (window, minimum probability, and the smallest odds where a number of selections is asked for) uses that default
+and says so; a missing value without one (how many selections an accumulator should have) is asked for.
 """
 
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,17 +20,24 @@ API = 5   # interface version; must equal freshness.EXPECTED_API (see freshness.
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 N = r"(\d+(?:\.\d+)?)"
-_MIN_WORDS = r"min(?:imum)?|at least|over|above|from|no less than|more than|greater than"
-_MAX_WORDS = r"max(?:imum)?|at most|under|below|up to|no more than|less than|not above|not more than"
+_MIN_WORDS = (r"min(?:imum)?|at least|over|above|from|(?:no|not|nothing) (?:less|lower) than|"
+              r"(?:not|nothing) (?:below|under)|(?:more|greater|higher) than")
+_MAX_WORDS = (r"max(?:imum)?|at most|under|below|up to|(?:no|not|nothing) (?:more|greater|higher) than|"
+              r"(?:not|nothing) (?:above|over)|(?:less|lower) than")
 _QUAL = rf"(?P<q>{_MIN_WORDS}|{_MAX_WORDS})"
+# the same after the number: "1.25+", "1.25 or more"; not before another number ("1.5 and over 2.5")
+_UP = (r"(?:\+|(?:plus|upwards|(?:(?:or|and)\s+)?up(?!\s+to\b)|(?:or|and)\s+(?:more|above|over|higher|better))\b"
+       r"(?!\s+\d+\.\d))")
+_DOWN = r"(?:(?:or|and)\s+(?:less|below|under|lower)\b(?!\s+\d+\.\d))"
 _COMBINED = r"(?:combined|total|accumulator|acca|overall|slip)\s+odds"
 _INDIVIDUAL = r"(?:(?:individual|each|single|leg|per[- ]leg|per[- ]selection)\s+odds|odds\s+per\s+(?:leg|selection|pick))"
 _COUNT_NOUN = r"(?:predictions?|selections?|legs?|picks?|games?|matches|fixtures|tips|bets)"
-_COUNT_FILLER = r"(?:(?:nba|football|soccer|and|mixed|system|strongest|best|top|qualifying|more)\s+){0,5}"
+_COUNT_FILLER = r"(?:(?:nba|football|soccer|and|mixed|system|strongest|safest|best|top|qualifying|more)\s+){0,5}"
 
 EXAMPLES = ("Give me 12 NBA and football selections today, minimum combined odds 10.00 and maximum individual odds "
             "1.35", "Show me the strongest 8 system predictions", "Find system predictions between 1.10 and 1.35",
-            "Build a 5-leg NBA accumulator for the next 3 days", "Show me my saved accumulator")
+            "Build a 5-leg NBA accumulator for the next 3 days", "Give me 5 over/under picks for today",
+            "Show me my saved accumulator")
 
 UNSUPPORTED = {"american football": "NFL", "nfl": "NFL", "nhl": "NHL", "hockey": "NHL", "college": "college basketball",
                "ncaa": "college basketball", "ncaab": "college basketball", "tennis": "tennis", "baseball": "baseball",
@@ -49,10 +57,13 @@ class ParseResult:
 
 
 class _Text:
-    """The request, lower-cased, with consumed phrases blanked out."""
+    """The request, lower-cased, with consumed phrases blanked out, and what the user is told about its reading."""
 
     def __init__(self, s: str):
-        self.s = " " + re.sub(r"\s+", " ", s.lower().replace(",", " ").replace("×", "x")) + " "
+        self.notes: list[str] = []
+        s = re.sub(r"\s+", " ", s.lower().replace(",", " ").replace("×", "x"))
+        # "with odd above 1.25" means odds; the odd/even market keeps its name
+        self.s = " " + re.sub(r"\bodd\b(?!\s*(?:/|-|or|and)?\s*even\b|\s+goals?\b)", "odds", s) + " "
 
     def take(self, pattern: str):
         """Every match of ``pattern``, each blanked out once read."""
@@ -69,7 +80,7 @@ class _Text:
 def _is_min(q: str | None) -> bool | None:
     if not q:
         return None
-    return bool(re.fullmatch(_MIN_WORDS, q.strip()))
+    return bool(re.fullmatch(rf"{_MIN_WORDS}|{_UP}", q.strip()))
 
 
 def _num(x: str) -> float:
@@ -195,7 +206,7 @@ _SLIP_MODS = (rf"(?:(?:my|the|this|that|these|those|all|every|both|a|an|of|saved
               rf"\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}(?:\s+\d{{4}})?|{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?"
               rf"(?:\s+\d{{4}})?|\d{{4}}-\d{{1,2}}-\d{{1,2}}|yesterday'?s?|today'?s?|two|three|four|other|another|"
               # a market named as the slip's detail: "my over 1.5 accumulator", "my BTTS acca", "my 1X2 slip"
-              rf"(?:over|under)\s+\d+(?:\.\d+)?(?:\s+goals?)?|btts|1x2|1x|x2|double\s+chance|"
+              rf"(?:over|under)\s+\d+(?:\.\d+)?(?:\s+goals?)?|over\s*[/ ]\s*under|btts|1x2|1x|x2|double\s+chance|"
               rf"bet|current|existing)\s+)*")
 _DELETE_VERB = (r"(?:delete|remove|erase|wipe(?:\s+out)?|trash|bin|scrap|purge|destroy|discard|clear(?:\s+out)?|"
                 r"throw\s+(?:away|out)|get\s+rid\s+of)")
@@ -329,6 +340,21 @@ _NOT_WANTED = (r"\b(?:excluding|exclude|except|without|no|not|skip(?:ping)?|remo
                r"leave\s+out|leaving\s+out)\s+(?:the\s+|any\s+|all\s+)?$")
 
 
+# "over/under", "overs and unders", "o/u": every full-time goals line; with a line ("over/under 2.5") both sides of it;
+# "overs" / "over picks" and "unders" / "under picks" one kind
+_HALF = r"(?P<h>(?:first|1st)[-\s]half\s+|fh\s+)?"
+_AND = r"\s*(?:/|-|&|\+|and|or|n)?\s*"
+_OVER_UNDER = rf"(?:overs?{_AND}unders?|unders?{_AND}overs?|o\s*/\s*u|u\s*/\s*o)"
+_PICK_NEXT = r"(?=\s+(?:goals?\s+)?(?:legs?|selections?|picks?|tips?|predictions?|bets?|markets?)\b)"
+_OVERS, _UNDERS = rf"(?:overs\b|over{_PICK_NEXT})", rf"(?:unders\b|under{_PICK_NEXT})"
+# "any odds", "whatever the odds", "no minimum odds", "odds don't matter": the user wants every pick, also those that
+# pay next to nothing
+_ANY_ODDS = (r"\b(?:(?:at|with|for|on)\s+)?(?:any|all|whatever|every)\s+(?:the\s+|kinds?\s+of\s+)?(?:odds?|prices?)\b"
+             r"|\bwhatever\s+(?:it|they)\s+pays?\b|\b(?:regardless|irrespective)\s+of\s+(?:the\s+)?(?:odds|prices?)\b"
+             r"|\b(?:no|without\s+(?:an?\s+)?)\s*(?:min(?:imum)?\s+(?:odds|price)|(?:odds|price)\s+(?:limits?|min(?:imum)?|"
+             r"filters?))\b|\bno\s+matter\s+(?:what\s+)?(?:the\s+)?odds\b|\bodds\s+(?:do(?:es)?\s*n[o']?t|don\u2019t)\s+matter\b")
+
+
 def _goal_lines_text() -> str:
     return ", ".join(f"{'first-half ' if h == 'first_half' else ''}{k.title()} {x:g}"
                      for h, k, x in sorted(C.GOAL_LINES, key=lambda g: (g[0] != "match", g[1] != "over", g[2])))
@@ -354,7 +380,31 @@ def _football_markets(t: _Text, asks: list) -> list:
     for m in t.take(r"\b(?:a\s+)?goals?\s+before\s+half[-\s]?time\b"):
         add("goals_" + C.GOAL_LINES[("first_half", "over", 0.5)], m)
     line = r"(?P<x>\d+(?:\.\d+)?)"
-    goal_line = (rf"\b(?P<h>(?:first|1st)[-\s]half\s+|fh\s+)?(?P<k>over|under)\s*{line}(?P<g>\s*goals?\b)?(?!\s*%)"
+    # a line is a half goal ("over/under 2.5") or written with "goals"; "over under 5 picks" asks for five
+    for m in t.take(rf"\b{_HALF}{_OVER_UNDER}\s*(?:(?P<x>\d+\.5)(?![\d.]|\s*%)(?:\s*goals?\b)?|{line.replace('x>', 'x2>')}\s*"
+                    r"goals?\b)"):
+        half, x = "first_half" if m.group("h") else "match", float(m.group("x") or m.group("x2"))
+        sides = {k: C.GOAL_LINES.get((half, k, x)) for k in ("over", "under")}
+        said = f"{'first-half ' if half == 'first_half' else ''}{x:g}"
+        for side in filter(None, sides.values()):
+            add(f"goals_{side}", m)
+        missing = [k for k, side in sides.items() if side is None]
+        if len(missing) == 2:
+            asks.append(f"Over/under {said} is not a line in the stored predictions, so no selections can be given for "
+                        f"it and no other line was used instead. Available goals lines: {_goal_lines_text()}.")
+        elif missing:
+            there = "under" if missing == ["over"] else "over"
+            t.notes.append(f"{missing[0].title()} {said} goals is not in the stored predictions, so only {there} {said} "
+                           "goals is used.")
+    for m in t.take(rf"\b{_HALF}{_OVER_UNDER}\b(?:\s+goals?\b)?"):
+        if m.group("h"):
+            for (half, _kind, _x), side in C.GOAL_LINES.items():
+                if half == "first_half":
+                    add(f"goals_{side}", m)
+        else:
+            add("over_under", m)
+    goal_line = (rf"\b(?P<h>(?:first|1st)[-\s]half\s+|fh\s+)?(?P<k>over|under)(?:s(?=\s*\d+\.5))?\s*{line}"
+                 rf"(?P<g>\s*goals?\b)?(?!\s*%)"
                  rf"(?!\s*(?:odds|individual|combined|probability|chance|confidence)\b)"
                  rf"|\b(?P<k2>[ou]){line.replace('x>', 'x2>')}\b")
     while (m := next((m for m in re.finditer(goal_line, t.s) if not re.search(_PROB_BEFORE, t.s[:m.start()])),
@@ -376,9 +426,13 @@ def _football_markets(t: _Text, asks: list) -> list:
         elif side is None:
             asks.append(f"{said} goals is not a line in the stored predictions, so no selections can be given for it "
                         f"and no other line was used instead. Available goals lines: {_goal_lines_text()}."
-                        + ("" if m.group("g") else f" If you meant odds, say for example 'maximum odds {x}'."))
+                        + ("" if m.group("g") else " If you meant odds, say for example "
+                           f"'{'minimum' if kind == 'over' else 'maximum'} odds {x}'."))
         else:
             add(f"goals_{side}", m)
+    for pattern, key in ((_OVERS, "overs"), (_UNDERS, "unders")):      # after the lines: "over 1.5 picks" is one
+        for m in t.take(rf"\b{pattern}(?:\s+goals?\b)?"):
+            add(key, m)
     for m in t.take(r"\b(?:btts|both\s+teams\s+(?:to\s+)?score)(?:\s*[-:]?\s*yes)?\b")[:1]:
         add("btts", m)
     for code, key in (("1x", "dc_1x"), ("x2", "dc_x2"), ("12", "dc_12")):
@@ -394,13 +448,15 @@ def _football_markets(t: _Text, asks: list) -> list:
 # "2 over 1.5 and 2 BTTS", "3 NBA and 3 football": a number written right before a sport or market. Read as numbers
 # per group only when two or more groups have one; a single number stays the request's number of selections
 # the number is followed by a space (or "x "), so "1X2" is never read as 1 x X2
-_GROUP_NUMBER = (r"\b(?P<n>\d{1,2})(?:\s*x)?\s+(?:(?:legs?|selections?|picks?|tips?)\s+"
-                 r"(?:of\s+|from\s+|with\s+|on\s+|in\s+)?)?(?:the\s+)?")
+_GROUP_NUMBER = (r"(?<![\d.])\b(?P<n>\d{1,2})(?:\s*x)?\s+(?:(?:strongest|safest|best|top)\s+)?"
+                 r"(?:(?:legs?|selections?|picks?|tips?)\s+(?:of\s+|from\s+|with\s+|on\s+|in\s+)?)?(?:the\s+)?")
 _GROUP_PHRASES = (
     (r"(?:nba|basketball)", "NBA"),
     (r"(?:football|soccer)", "Soccer"),
-    ((r"(?:(?P<h>(?:first|1st)[-\s]half\s+)?(?P<k>over|under)\s*(?P<x>\d+\.5)(?:\s*goals?)?|(?P<k2>[ou])(?P<x2>\d+\.5))"
+    ((r"(?:(?P<h>(?:first|1st)[-\s]half\s+)?(?P<k>over|under)s?\s*(?P<x>\d+\.5)(?:\s*goals?)?|(?P<k2>[ou])(?P<x2>\d+\.5))"
       r"(?!\s*(?:%|odds|individual|combined|probability|chance))"), "goals"),
+    (rf"{_OVER_UNDER}(?:\s*(?P<both>\d+\.5))?(?:\s*goals?)?(?!\s*\d)", "over_under"),
+    (_OVERS, "overs"), (_UNDERS, "unders"),
     (r"(?:a\s+)?goals?\s+before\s+half[-\s]?time", "goals_first_half"),
     (r"(?:btts|both\s+teams\s+(?:to\s+)?score)(?:\s*[-:]?\s*yes)?", "btts"),
     (r"(?:double\s+chances?|dc)\s*[-:]?\s*(?P<dc>1x|x2|12)|(?P<dc2>1x|x2)", "dc"),
@@ -411,15 +467,17 @@ _GROUP_PHRASES = (
 )
 _PER_MARKET = (r"\b(?:at\s+most|max(?:imum)?|no\s+more\s+than|up\s+to|only)?\s*(?P<n>\d{1,2})\s+"
                r"(?:selections?\s+|legs?\s+|picks?\s+)?(?:per|from\s+each|of\s+each|in\s+each|each)\s+market\b")
-_DIFFERENT_MARKETS = (r"\b(?:(?:all|each|every)\s+)?(?:(?:from|in|across|on|with|using|of)\s+)?(?:\w+\s+)?"
+_DIFFERENT_MARKETS = (r"\b(?:(?:all|each|every)\s+)?(?:(?:from|in|across|on|with|using|of)\s+)?(?:(?!odds\b)\w+\s+)?"
                       r"(?:different|separate|distinct|various|varied)\s+markets?\b|\b(?:each|every)\s+(?:one\s+|leg\s+|"
                       r"selection\s+)?(?:from|in|on)\s+a\s+different\s+market\b|\bno\s+(?:repeated|duplicate|same)\s+"
                       r"markets?\b|\bnot\s+(?:all\s+)?(?:from\s+)?the\s+same\s+market\b")
 
 
-def _group_numbers(t: _Text, asks: list) -> list[tuple[str, int]]:
+def _group_numbers(t: _Text, asks: list) -> tuple[list[tuple[str, int]], tuple[int, int, int] | None]:
     """Numbers per sport or market ("2 over 1.5 and 2 BTTS"), in the order written; the numbers are blanked so they
-    are not read again as a number of selections (the sport and market words stay for the usual reading)."""
+    are not read again as a number of selections (the sport and market words stay for the usual reading). A single one
+    is no group: for a football market it comes back as (number, start, end) and is the number of selections when the
+    request has no other ("5 unders for today")."""
     found = []
     for pattern, kind in _GROUP_PHRASES:
         for m in re.finditer(_GROUP_NUMBER + f"(?:{pattern})" + r"(?![\w.])", t.s):
@@ -432,6 +490,11 @@ def _group_numbers(t: _Text, asks: list) -> list[tuple[str, int]]:
                 key = f"goals_{side}"
             elif kind == "goals_first_half":
                 key = "goals_" + C.GOAL_LINES[("first_half", "over", 0.5)]
+            elif kind == "over_under" and m.group("both"):
+                stored = [s for k in ("over", "under") if (s := C.GOAL_LINES.get(("match", k, float(m.group("both")))))]
+                if len(stored) != 1:
+                    continue
+                key = f"goals_{stored[0]}"
             elif kind == "dc":
                 key = {"1x": "dc_1x", "x2": "dc_x2", "12": "dc_12"}[m.group("dc") or m.group("dc2")]
             else:
@@ -439,7 +502,8 @@ def _group_numbers(t: _Text, asks: list) -> list[tuple[str, int]]:
             if not any(m.start("n") == f[2] for f in found):
                 found.append((key, int(m.group("n")), m.start("n"), m.end("n")))
     if len({f[0] for f in found}) < 2:
-        return []
+        lone = [f for f in found if f[0] in C.MARKETS and f[0] not in ("win", "draw", "result")]
+        return [], (lone[0][1:] if len(lone) == 1 else None)
     found.sort(key=lambda f: f[2])
     out: dict[str, int] = {}
     for key, n, a, b in found:
@@ -447,7 +511,7 @@ def _group_numbers(t: _Text, asks: list) -> list[tuple[str, int]]:
             asks.append(f"You gave two numbers for {C.group_label(key)}. Please give one.")
         out[key] = n
         t.s = t.s[:a] + " " * (b - a) + t.s[b:]
-    return list(out.items())
+    return list(out.items()), None
 
 
 _SAVED_HELP = ("Name the saved slip by its date (for example 12 December 2026), time (07:59 UTC), number of legs "
@@ -572,13 +636,27 @@ def _saved_query(t: _Text, mixed_kind: bool, kind: str | None = None, gone: str 
     return C.SavedQuery(**{k: v for k, v in q.items() if v is not None}), None
 
 
+def _start_odds(v: dict) -> float | None:
+    """The smallest odds a number of selections starts at: the first of ``C.START_ODDS`` that leaves room beside the
+    user's own limits (a maximum, a minimum chance: "at least 85%" is worth 1.18 at most, a maximum for the combined
+    odds), or None. The user's own minimum always counts instead, and goals lines named one by one ("over 0.5") are
+    shown whatever they pay."""
+    markets = v.get("markets", ())
+    if v.get("count") is None or v.get("min_odds") is not None or \
+            (markets and not v.get("open_sports") and all(m in C.NAMED_LINES for m in markets)):
+        return None
+    room = min(v.get("max_odds", math.inf) / 1.2, 1 / v.get("min_prob", C.DEFAULT_MIN_PROB) / 1.06,
+               (v.get("max_combined_odds", math.inf) / 1.1) ** (1 / max(v["count"], 1)))
+    return next((odds for odds in C.START_ODDS if odds <= room), None)
+
+
 def parse(text: str | None) -> ParseResult:
     raw = (text or "").strip()
     if not raw:
         return ParseResult(None, "Tell me what to retrieve, for example: " + EXAMPLES[0] + ".", text=raw)
     t = _Text(raw)
     v: dict = {}
-    notes: list[str] = []
+    notes = t.notes
     asks: list[str] = []
 
     # ---- intent words for saved slips (checked first: "my accumulator" is not a new proposal)
@@ -679,7 +757,8 @@ def parse(text: str | None) -> ParseResult:
         t.has(r"\b(?:only|just)\s+(?:nba|basketball)\b|\b(?:nba|basketball)\s+only\b")
     market_only = t.has(r"\bmarkets?\s+only\b|\bonly\s+(?:the\s+)?(?:double|over|under|btts|both|draws?|1x|x2|"
                         r"first|goals?)\b|\b(?:over|under)\s*\d+(?:\.\d+)?(?:\s*goals?)?\s+only\b")
-    groups = _group_numbers(t, asks)
+    said_goals = t.has(r"\bgoals?\b")
+    groups, lone = _group_numbers(t, asks)
     for m in t.take(_PER_MARKET):
         v["max_per_market"] = int(m.group("n"))
     if t.take(_DIFFERENT_MARKETS):
@@ -707,23 +786,25 @@ def parse(text: str | None) -> ParseResult:
         v["min_combined_odds" if _is_min(m.group("q")) else "max_combined_odds"] = _num(m.group(2))
     for m in t.take(rf"{_COMBINED}\s+(?:of\s+)?{_QUAL}\s+{N}"):
         v["min_combined_odds" if _is_min(m.group("q")) else "max_combined_odds"] = _num(m.group(2))
-    for m in t.take(rf"\b{N}\s*(?:\+|or more|and above|plus)\s*(?:{_COMBINED}|odds)\b"):
+    for m in t.take(rf"\b{N}\s*{_UP}\s*(?P<what>{_COMBINED}|{_INDIVIDUAL}|odds)\b"):
+        # "10+ odds" is the slip's; "1.25+ odds" is each selection's, as any two pay more than that together
+        each = re.fullmatch(_INDIVIDUAL, m.group("what")) or (m.group("what") == "odds" and _num(m.group(1)) < 2)
+        v["min_odds" if each else "min_combined_odds"] = _num(m.group(1))
+    for m in t.take(rf"{_COMBINED}\s+(?:of\s+)?{N}\s*{_UP}"):
         v["min_combined_odds"] = _num(m.group(1))
-    for m in t.take(rf"{_COMBINED}\s+(?:of\s+)?{N}\s*(?:\+|or more|and above|plus)"):
-        v["min_combined_odds"] = _num(m.group(1))
-    for m in t.take(rf"{_COMBINED}\s+(?:of\s+)?{N}\s*(?:or less|or below|max)\b"):
+    for m in t.take(rf"{_COMBINED}\s+(?:of\s+)?{N}\s*(?:{_DOWN}|max\b)"):
         v["max_combined_odds"] = _num(m.group(1))
     for m in t.take(rf"{_COMBINED}\s+(?:of\s+)?{N}|\b{N}\s+{_COMBINED}"):
         x = m.group(1) or m.group(2)
         asks.append(f"Should combined odds of {x} be a minimum or a maximum? (e.g. 'minimum combined odds {x}')")
 
     # ---- individual odds
-    ind = rf"(?:{_INDIVIDUAL}|odds)"
+    ind = rf"(?:{_INDIVIDUAL}|odds|prices?)"
     for m in t.take(rf"{ind}\s+(?:of\s+)?(?:between|from)\s+{N}\s+(?:and|to|-)\s+{N}"):
         v["min_odds"], v["max_odds"] = _num(m.group(1)), _num(m.group(2))
     for m in t.take(rf"\b{_QUAL}\s+(?:of\s+)?{ind}\s+(?:of\s+)?{N}"):
         v["min_odds" if _is_min(m.group("q")) else "max_odds"] = _num(m.group(2))
-    for m in t.take(rf"{ind}\s+(?:of\s+)?{_QUAL}\s+{N}"):
+    for m in t.take(rf"{ind}\s+(?:(?:of|are|is|should|must|to|be|starting)\s+){{0,3}}{_QUAL}\s+{N}"):
         v["min_odds" if _is_min(m.group("q")) else "max_odds"] = _num(m.group(2))
     for m in t.take(rf"\bbetween\s+{N}\s+(?:and|to|-)\s+{N}(?:\s+odds)?"):   # "predictions between 1.10 and 1.35"
         a, b = _num(m.group(1)), _num(m.group(2))
@@ -733,9 +814,32 @@ def parse(text: str | None) -> ParseResult:
         else:
             asks.append(f"What does 'between {m.group(1)} and {m.group(2)}' refer to: individual odds, combined "
                         "odds or probability?")
+    # "odds 1.25 to 1.60", "1.25-1.60"; without the word odds not from 1.5, which may be a goals line
+    to = r"\s*(?:(?:and\s+)?up\s+to|to|-|\u2013)\s*(\d\.\d+)(?![\d.]|\s*(?:%|goals?\b))"
+    for m in t.take(rf"{ind}\s+(?:of\s+)?(1\.\d+){to}|(?<![\d.])(?:from\s+)?(1\.(?!50?\b)\d+){to}(?:\s+{ind})?"):
+        a, b = (g for g in m.groups() if g)
+        v["min_odds"], v["max_odds"] = _num(a), _num(b)
+        notes.append(f"Read '{a} to {b}' as individual decimal odds.")
+    # "odds of 1.25 or more", "1.25 odds and above", "at least 1.25 odds": each selection's below 2, as above, or when
+    # the words say so; "1.25+" and "not less than 1.25" too, as a goals line is written 1.5 and a chance with %
+    side, x = rf"(?P<q>{_UP}|{_DOWN})", r"(?P<x>\d+(?:\.\d+)?)"
+    for pat in (rf"(?P<i>{ind})\s+(?:(?:of|at)\s+)?{x}\s*{side}", rf"\b{x}\s*{side}\s*(?P<i>{ind})",
+                rf"\b{x}\s+(?P<i>{ind})\s+{side}", rf"\b{_QUAL}\s+{x}\s+(?P<i>{ind})"):
+        for m in t.take(pat):
+            if _num(m.group("x")) < 2 or re.fullmatch(_INDIVIDUAL, m.group("i")):
+                v["min_odds" if _is_min(m.group("q")) else "max_odds"] = _num(m.group("x"))
+            else:
+                asks.append(f"Should odds of {m.group('x')} be per selection or combined?")
+    for pat in (rf"(?<![\d.])(?<!over )(?<!under )(?P<x>1\.\d\d)\s*{side}",
+                rf"\b(?P<q>(?!over\b|under\b)(?:{_MIN_WORDS}|{_MAX_WORDS}))\s+(?P<x>1\.\d\d)"):
+        for m in t.take(pat + r"(?![\d.]|\s*(?:%|goals?\b))"):
+            v["min_odds" if _is_min(m.group("q")) else "max_odds"] = _num(m.group("x"))
+            notes.append(f"Read '{m.group(0).strip()}' as individual decimal odds.")
     for m in t.take(rf"{ind}\s+(?:of\s+)?{N}|\b{N}\s+{ind}"):
         x = m.group(1) or m.group(2)
         asks.append(f"Should odds of {x} be a minimum or a maximum, and per selection or combined?")
+
+    any_odds = bool(t.take(_ANY_ODDS))      # after the limits: "any odds above 1.10" is one
 
     # ---- football markets and their lines ("over 1.5", "under 3.5 goals", "BTTS", "1X"), read before probability
     # and counts so a line is never taken for odds, a probability or a number of legs
@@ -746,7 +850,7 @@ def parse(text: str | None) -> ParseResult:
     found = [(m.group("q"), m.group(2)) for pat in (
         rf"\b{_QUAL}\s+(?:of\s+)?{prob}\s+(?:of\s+)?{N}\s*%?", rf"{prob}\s+(?:of\s+)?{_QUAL}\s+{N}\s*%?",
         rf"\b{_QUAL}\s+{N}\s*%(?:\s*{prob})?") for m in t.take(pat)]
-    found += [("min", m.group(1)) for m in t.take(rf"\b{N}\s*%\s*\+?\s*{prob}|\b{N}\s*%\s*\+")]
+    found += [("min", m.group(1) or m.group(2)) for m in t.take(rf"\b{N}\s*%\s*(?:{_UP})?\s*{prob}|\b{N}\s*%\s*{_UP}")]
     for q, x in found:
         if not _is_min(q):
             asks.append("A maximum probability is not supported; the Accumulator Lab filters by a minimum.")
@@ -758,7 +862,7 @@ def parse(text: str | None) -> ParseResult:
     # "give me 6 NBA legs, my 4-leg acca was deleted": a leg count that describes an existing slip ("my 4-leg acca")
     # is not the requested number; the requested one wins. Two different requested numbers are asked about.
     counts = []
-    for m in t.take(rf"\b(?:top|strongest|best)\s+(\d+)\b|\b(\d+)\s*-?\s*{_COUNT_FILLER}{_COUNT_NOUN}\b"
+    for m in t.take(rf"\b(?:top|strongest|safest|best)\s+(\d+)\b|\b(\d+)\s*-?\s*{_COUNT_FILLER}{_COUNT_NOUN}\b"
                     rf"|\b(\d+)\s*-?\s*(?:leg|fold|selection)\s+(?:accumulator|acca|slip|multiple|parlay)\b"):
         n = int(next(g for g in m.groups() if g))
         slip = m.group(3) is not None or re.match(rf"\s*(?:{_SLIP_NOUN}|multiples?|parlays?)\b", t.s[m.end():])
@@ -771,6 +875,10 @@ def parse(text: str | None) -> ParseResult:
                         f" and {requested[-1]}).")
     elif counts:
         v["count"] = counts[-1][0]
+    elif lone is not None and "count" not in v:      # "5 unders for today", "4 BTTS tomorrow"
+        n, a, b = lone
+        v["count"] = n
+        t.s = t.s[:a] + " " * (b - a) + t.s[b:]
 
     # ---- dates
     if t.take(r"\b(?:today|tonight|this evening)\b"):
@@ -804,12 +912,24 @@ def parse(text: str | None) -> ParseResult:
     # that market. NBA keeps every NBA market unless an NBA market (match winner) is named too
     football_only = [m for m in markets if not set(C.MARKETS[m]) & C.NBA_SIDES]
     counted_football = any(k in football_only for k, _n in groups)      # "2 NBA legs and 2 double chance"
-    if v.get("sports") == ("NBA",) and football_only and not market_only and (counted_football or not nba_selections):
+    totals = "NBA over/under (total points) picks are not among the operator's predictions"
+    points = not said_goals and bool(set(markets) & {"over_under", "overs", "unders"})      # may mean NBA points
+    if v.get("sports") == ("NBA",) and points and not counted_football:
+        asks.append(f"{totals}, so nothing was used instead. It has the NBA match winners, and over/under picks for "
+                    "football goals, for example 'Give me 5 football over/under picks'.")
+    elif v.get("sports") == ("NBA",) and football_only and not market_only and \
+            (counted_football or not nba_selections):
         v["sports"] = ("NBA", "Soccer")
         if not any(set(C.MARKETS[m]) & C.NBA_SIDES for m in markets):
             v["open_sports"] = ("NBA",)
         notes.append(f"Football was added because {C.MARKET_LABEL[football_only[0]]} is a football market; NBA "
                      "selections are included as well.")
+    elif markets and len(football_only) == len(markets) and "Soccer" in v.get("sports", ()) and \
+            any(k == "NBA" for k, _n in groups):      # "3 NBA and 3 football over 1.5 picks"
+        v["open_sports"] = ("NBA",)
+    if points and "NBA" in v.get("sports", ()) and "Soccer" in v["sports"]:
+        notes.append(f"{totals}: " + ("the NBA legs are match winners." if v.get("open_sports") else
+                                      "only football goals were used."))
     if groups:
         v["market_counts"] = tuple(groups)
         total = sum(n for _k, n in groups)
@@ -842,6 +962,12 @@ def parse(text: str | None) -> ParseResult:
         asks.append("I couldn't find a request I can operate. Try: " + "; ".join(EXAMPLES[:3]) + ".")
 
     used = []
+    start = None if any_odds else _start_odds(v)
+    if start is not None:
+        v["min_odds"] = start
+        used.append("min_odds")
+    elif any_odds and "min_odds" not in v:
+        notes.append("Any odds: picks that pay next to nothing are included too.")
     if "sports" not in v:
         used.append("sports")
     if "days" not in v and v.get("scope", "window") == "window":

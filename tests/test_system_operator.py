@@ -168,9 +168,10 @@ def test_parse_asks_instead_of_guessing(text, fragment):
 def test_defaults_are_the_accumulator_labs_and_are_disclosed():
     c = P.parse("Give me 3 selections").constraints
     assert (c.days, c.min_prob, c.sports) == (5, 0.70, ("NBA", "Soccer"))
-    assert set(c.defaults_used) == {"days", "min_prob", "sports"}
+    assert set(c.defaults_used) == {"days", "min_prob", "sports", "min_odds"} and c.min_odds == c.starts_at == 1.25
     text = "\n".join(C.describe(c))
     assert "Accumulator Lab default" in text and "5 days" in text and "70%" in text
+    assert "at least 1.25 (1.25 is the default minimum, as in the Accumulator Builder; say 'any odds' to see" in text
     assert "days" not in P.parse("Give me 3 selections today").constraints.defaults_used
 
 
@@ -216,7 +217,7 @@ def test_today_includes_late_fixtures_and_excludes_after_midnight(db):
 # ---------------------------------------------------------------- retrieval, order, traceability
 def test_proposal_keeps_pool_order_and_traces_every_selection(db):
     pool = _pool_fn(db)(5)
-    p = _run(db, "Give me 4 NBA and football selections").proposal
+    p = _run(db, "Give me 4 NBA and football selections at any odds").proposal
     ranks = list(p.selected["rank"])
     assert ranks == sorted(ranks) and len(ranks) == 4
     # the selections are exactly the first 4 qualifying pool rows in pool order (one per match, >= 70%)
@@ -318,7 +319,7 @@ def test_minimum_probability_default_and_override(db):
 
 
 def test_one_selection_per_match_keeps_the_highest_ranked(db):
-    p = _run(db, "Give me 3 football selections today").proposal
+    p = _run(db, "Give me 3 football selections today at any odds").proposal
     assert not p.selected["match_key"].duplicated().any()
     arsenal = p.selected[p.selected["match_key"] == "epl:501"].iloc[0]
     assert arsenal["side"] == "dc1x"                                    # 90% ranks above the 72% home win
@@ -383,8 +384,10 @@ def _no_fixture_twice(sel):
     return len(fx) == len(set(fx)) and not sel["match_key"].duplicated().any()
 
 
-@pytest.mark.parametrize("text", ["Show me 20 football selections", "Find 10 football selections over 75%",
-                                  "Give me 20 football selections", "List 6 football selections for tomorrow"])
+@pytest.mark.parametrize("text", ["Show me 20 football selections at any odds",
+                                  "Find 10 football selections over 75%, any odds",
+                                  "Give me 20 football selections, whatever the odds",
+                                  "List 6 football selections for tomorrow at any odds"])
 def test_psv_and_barcelona_double_chance_never_appear_twice(db, text):
     """The export bug: PSV (#1710) and Barcelona (#1557) each appeared as both 1X and 12."""
     _seed_fixtures(db, FIXTURES)
@@ -408,7 +411,7 @@ def test_the_highest_ranked_selection_is_kept_even_if_a_later_one_has_a_higher_p
         order.remove(i)
         order.insert(order.index(j), i)
         return p.loc[order].reset_index(drop=True)
-    p = _run(db, "Show me 20 football selections", pool_fn=reordered).proposal
+    p = _run(db, "Show me 20 football selections at any odds", pool_fn=reordered).proposal
     psv = p.selected[p.selected["match_key"] == "eredivisie:9101"]
     assert list(psv["side"]) == ["dc12"] and float(psv["prob"].iloc[0]) == pytest.approx(0.82)
     codes = dict(zip(p.excluded["key"], p.excluded["reason_code"], strict=True))
@@ -496,7 +499,7 @@ def test_kept_selections_keep_their_ids_markets_probabilities_competitions_and_r
     _seed_fixtures(db, FIXTURES)
     pool = R.load_pool(R.window(P.parse("Show me 20 football selections").constraints, now=NOW), now=NOW,
                        pool_fn=_pool_fn(db)).set_index("key")
-    sel = _run(db, "Show me 20 football selections").proposal.selected.set_index("key")
+    sel = _run(db, "Show me 20 football selections at any odds").proposal.selected.set_index("key")
     psv = sel.loc["eredivisie:9101:dc1x"]
     assert int(psv["prediction_id"]) == 1710 and psv["competition"] == "Eredivisie"
     assert psv["market"] == "PSV Eindhoven or draw (1X)" and float(psv["prob"]) == pytest.approx(0.88)
@@ -565,7 +568,8 @@ SCREENER = _screener([
 def test_market_lines_and_terms_are_read_as_markets(text, market, count):
     c = P.parse(text).constraints
     assert c.markets == (market,) and c.count == count
-    assert c.min_odds is None and c.max_odds is None and c.min_combined_odds is None and c.max_combined_odds is None
+    assert c.min_odds == c.starts_at and c.max_odds is None and c.min_combined_odds is None and \
+        c.max_combined_odds is None                                      # no odds limit but the default
     assert c.min_prob == 0.7                                           # the default, untouched by the line
 
 
@@ -595,7 +599,7 @@ def test_a_goals_line_the_predictions_do_not_have_is_named_not_replaced(db, text
 ])
 def test_market_lines_are_never_odds_limits(text, max_odds, markets):
     c = P.parse(text).constraints
-    assert c.max_odds == pytest.approx(max_odds) and c.markets == markets and c.min_odds is None
+    assert c.max_odds == pytest.approx(max_odds) and c.markets == markets and c.min_odds == c.starts_at
 
 
 def test_a_bare_line_that_is_not_a_goals_line_is_asked_about_never_taken_as_odds():
@@ -717,10 +721,10 @@ def _postpone(db, game_id):
 
 
 def test_behaviour3_failed_check_is_excluded_and_replaced(db):
-    before = _run(db, "Give me 3 football selections").proposal
+    before = _run(db, "Give me 3 football selections at any odds").proposal
     assert "epl:504" in set(before.selected["match_key"])
     _postpone(db, "504")
-    p = _run(db, "Give me 3 football selections").proposal
+    p = _run(db, "Give me 3 football selections at any odds").proposal
     assert "epl:504" not in set(p.selected["match_key"])               # never enters the accumulator
     ex = p.excluded.set_index("key")
     assert ex.loc["epl:504:dc1x", "reason_code"] == "failed_check"
@@ -738,7 +742,7 @@ def test_behaviour3_failed_check_is_excluded_and_replaced(db):
 def test_behaviour3_finished_or_settled_fixture_is_excluded(db):
     with sqlite3.connect(db) as con:
         con.execute("UPDATE fixtures SET status='final' WHERE game_id='0022600104'")
-    p = _run(db, "Give me 2 NBA selections").proposal
+    p = _run(db, "Give me 2 NBA selections at any odds").proposal
     assert "nba:0022600104:pick" not in set(p.selected["key"])
     row = p.excluded.set_index("key").loc["nba:0022600104:pick"]
     assert row["reason_code"] == "failed_check" and "finished" in row["reason"]
@@ -840,7 +844,7 @@ def test_count_truncates_in_pool_order(db):
 
 
 def test_combined_odds_are_checked_independently(db):
-    p = _run(db, "Give me 3 selections minimum odds 1.1").proposal
+    p = _run(db, "Give me 3 selections minimum odds 1.1 minimum combined odds 1.3").proposal
     prices = list(p.selected["price"])
     assert p.combined["independent_price"] == pytest.approx(math.prod(prices))
     assert p.combined["price"] == pytest.approx(math.prod(prices)) and p.combined["agree"] is True
@@ -2260,7 +2264,7 @@ def test_page_is_read_only_and_asks_for_clarification(_page_env):
 
 
 def test_page_shows_a_traced_proposal(_page_env):
-    at = _page_run("Give me 1 NBA selection")
+    at = _page_run("Give me 1 NBA selection at any odds")                 # 82% without a price is worth 1.22
     assert at.dataframe, _page_text(at)
     table = at.dataframe[0].value
     assert list(table["Prediction ID"]) == [1] and table["System probability"].iloc[0] == pytest.approx(0.82)
@@ -2274,7 +2278,7 @@ def test_page_search_shows_no_accumulator_figures(_page_env):
     at = _page_run("Show me NBA predictions")
     assert at.dataframe and not any("Combined" in m.label for m in at.metric)
     assert any("Retrieved predictions" in h.value for h in at.subheader)
-    acc = _page_run("Give me 1 NBA selection")
+    acc = _page_run("Give me 1 NBA selection at any odds")
     assert any("Combined reference odds" in m.label for m in acc.metric)
 
 

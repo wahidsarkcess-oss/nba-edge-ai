@@ -180,6 +180,33 @@ def test_failed_odds_refresh_preserves_existing_odds(pipe, monkeypatch):
 
 # ---------------------------------------------------------------- 10 closing capture
 
+def _games_in(db, *hours):
+    """Scheduled games that start in this many hours, and no other scheduled game."""
+    now = datetime.now(UTC)
+    for i, h in enumerate(hours):
+        _fixture(db, f"00990001{i:02d}", *((TAA, TBB) if i % 2 else (TCC, TDD)), now + timedelta(hours=h))
+    return now
+
+
+def test_a_window_without_games_is_empty_and_never_every_game(league_db):
+    """A day without NBA games, such as 24 December: the later games used to come back as rows without teams."""
+    now = _games_in(league_db, 40, 60, 90)
+    none = orch.upcoming_fixtures(league_db, 24, now)
+    assert len(none) == 0 and "tip" in none
+    assert orch.odds_readiness(league_db, now=now).empty and collection.fixture_readiness_table(league_db, now).empty
+    assert orch.op_validate_odds(league_db, now) == {"received": 0, "processed": 0, "rejected": 0,
+                                                     "details": {"fixtures": []}}
+    due, why = orch.monitor_due(league_db, now)
+    assert not due and why.startswith("no scheduled fixture within")
+    from nba_edge.markets.evidence import feed_freshness
+    assert [feed_freshness(league_db, now, h)["upcoming_fixtures"] for h in (24, 48, 72, 96)] == [0, 1, 2, 3]
+    assert collection.coverage(league_db, now)["upcoming_fixtures_48h"] == 1
+    # a window with games: only those, complete, the first to start first
+    two = orch.upcoming_fixtures(league_db, 72, now)
+    assert list(two["game_id"]) == ["0099000100", "0099000101"] and list(two["home_team"]) == ["TCC", "TAA"]
+    assert list(two["tip"]) == sorted(two["tip"]) and two["home_team_id"].notna().all()
+
+
 def test_monitor_gating_and_closing_window(pipe, monkeypatch):
     db = pipe["db"]
     _odds(db, "0099000001", TAA, TBB, datetime.now(UTC) - timedelta(minutes=5))
@@ -387,6 +414,12 @@ def test_data_collection_page(pipe):
 
 def test_data_collection_page_empty(db_path):
     _page("data_collection")
+
+
+def test_data_collection_page_on_a_day_without_games(league_db):
+    _games_in(league_db, 40, 60, 90)
+    at = _page("data_collection")
+    assert {m.label: m.value for m in at.metric}["Upcoming fixtures (48 h)"] == "1"
 
 
 def test_dashboard_daily_panel_buttons(pipe):
