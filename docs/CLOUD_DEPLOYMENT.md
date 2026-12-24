@@ -230,9 +230,9 @@ long error) stays one message.
 `https://your-app.streamlit.app`, Settings → Secrets and variables → Actions → Variables). Each phone message
 then opens its page when tapped and shows an "Open in app" button: picks and pre-game updates → Match Centre,
 results and the weekly summary → Performance Record, goals → Goals Screener, risky picks → Risky Picks, other
-leagues → More Leagues, accumulators → Accumulator Builder, line moves → Market Movement, job failures → Data
-Collection Monitor. With a password on the app, that page opens after signing in. Not set (or not an http(s) address):
-messages are sent exactly as before, without a link.
+leagues → More Leagues, a settled accumulator → Accumulator Builder, a saved slip close to winning → Live Slips, line
+moves → Market Movement, job failures → Data Collection Monitor. With a password on the app, that page opens after
+signing in. Not set (or not an http(s) address): messages are sent exactly as before, without a link.
 
 ## Totals & Spreads page
 
@@ -327,6 +327,15 @@ can be undone. Picks that failed a check have no button. Nothing is saved: that 
 leagues: the best of each league, then each league's second best. It leaves out the college winners that SportyBet probably
 locks, never removes a picked leg, and says so when the list has fewer. The percentage on each button multiplies the stated
 chances. Beside them the Builder says how often such football picks won on past matches.
+
+**Live Slips** follows every saved slip that is still open, accumulators and booked SportyBet slips alike: the score of each
+leg now and whether it is won, winning, not there yet or lost, and what it still needs ("1 more goal needed"). While the page
+is open it asks ESPN's free scoreboard every 30 seconds, once per competition with a leg in play (`nba_edge/slip_live.py`). A
+leg is called won or lost during the game only when nothing later can change that; a finished game is graded by the app's own
+rules, football after 90 minutes. A college Over/Under is judged by the pace of the game so far, which says little early on.
+A lost slip leaves the page a day after the leg that lost it, a won one a day after its last game. The page is linked from
+Home while a slip is open, from the Builder's "My accumulators" and from My Slips, and it opens from the phone message about
+a slip that is close to winning. It only reads: nothing is saved or sent, and SportyBet's settlement decides.
 
 **Speed.** The pages share one football table and one pool of the next month (`goals` and `acc_pool` in
 `nba_edge/ui/terminal_view.py`), each worked out at most once in ten minutes. The long list of names in the Builder's "Find a

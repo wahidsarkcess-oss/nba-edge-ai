@@ -325,7 +325,7 @@ def _notify(group: str, jobs: tuple, codes: dict, ok: bool, started: str) -> Non
                 from nba_edge import slip_reminders
                 from nba_edge.leagues import health
                 sent = [key for title, body, key in slip_reminders.messages()
-                        if notify.send(title, body, tags="hourglass_flowing_sand", page="accumulator")]
+                        if notify.send(title, body, tags="hourglass_flowing_sand", page="live_slips")]
                 if sent:
                     health.mark_sent(sent)
                     storage.push(("db",))   # keep the sent record so the next run does not repeat it

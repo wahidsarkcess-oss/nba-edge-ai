@@ -412,6 +412,7 @@ def page() -> None:
     except S.StoreError as exc:
         records, error = None, str(exc)
     _notice()
+    picked_legs.link(picked_legs.LIVE, "Follow your saved slips live", ":material/scoreboard:")
     _builder(error)
     _saved_section(records, error)
 
