@@ -3,13 +3,16 @@
 The page asks for the owner's password before it shows or does anything (``nba_edge.booking.owner``; the Personal and Pro
 passwords are not involved and do not open it). Then: find and choose picks in the Accumulator Builder's pool, all of which can be
 searched, filtered and paged through (``nba_edge.booking.browse``), check them at the bookmaker, compare every fixture, market and
-price, confirm the cost, and get the code. The rules are in ``nba_edge.booking.workflow``. Paid requests are written in a private
-record of their own (``nba_edge.booking.ledger``), so that none is sent twice, also after a restart; without that record the page
-asks for no code. Nothing here predicts or touches the app's data; nothing signs in to a bookmaker, stakes money or places a bet.
+price, confirm the cost, and get the code. What was chosen stays until the owner removes it: a pick that is gone from the pool or
+has changed there is marked, and nothing is checked before the owner has decided about it (``_marks``). The rules are in
+``nba_edge.booking.workflow``. Paid requests are written in a private record of their own (``nba_edge.booking.ledger``), so that
+none is sent twice, also after a restart; without that record the page asks for no code. Nothing here predicts or touches the app's
+data; nothing signs in to a bookmaker, stakes money or places a bet.
 """
 
 import hashlib
 import html
+from collections import Counter
 from datetime import UTC, datetime
 
 import pandas as pd
@@ -17,7 +20,6 @@ import streamlit as st
 
 from nba_edge import access
 from nba_edge import accumulator as A
-from nba_edge import sportybet_names as N
 from nba_edge.booking import browse as B
 from nba_edge.booking import client as C
 from nba_edge.booking import ledger as L
@@ -36,6 +38,8 @@ DOOR = "_booking_door"                       # what the password form has to rem
 FIND, WHEN, SPORT, LEAGUES, SIZE = "bc_find", "bc_when", "bc_sport", "bc_leagues", "bc_size"      # the search and the filters
 FRESH = "bc_fresh"                           # how often "Show all matches" was tapped, see _name()
 ALL = "All sports"
+GONE, CHANGED, DOUBLE = "Not available", "Changed", "Same match"      # what a chosen pick can be marked with, see _marks()
+UNKNOWN = "A pick from your Accumulator Builder"      # one that was gone before this page could see it, see _unseen()
 OUTCOMES = {"home": "Home", "draw": "Draw", "away": "Away", "over": "Over", "under": "Under", "yes": "Yes", "no": "No",
             "1X": "1X (home or draw)", "12": "12 (home or away)", "X2": "X2 (draw or away)"}
 
@@ -155,20 +159,30 @@ def _set_up() -> tuple[W.BookingDesk, list[L.Record]] | None:
 
 
 # ---------------------------------------------------------------- 1. the picks
-def _label(r: dict) -> str:
-    """The pick first: a phone shows only the start of a long choice."""
-    return f"{r['market']} · {r['match']} · {kickoff_gh(r['t'])}"
+def _parts(r: dict) -> list[str]:
+    """What a pick is, as the owner sees it. The pick first: a phone shows only the start of a long choice."""
+    return [r["market"], r["match"], kickoff_gh(r["t"])]
+
+
+def _unseen(key: str) -> dict:
+    """A pick of the Builder that was gone before this page could see it. Only its kick-off is known, if at all."""
+    start = (st.session_state.get(slip.STARTS) or {}).get(key)
+    return {"key": key, "market": UNKNOWN, "match": "", "t": pd.NaT if start is None else pd.Timestamp(start, unit="m", tz="UTC")}
 
 
 @st.cache_data(ttl=600, max_entries=2, show_spinner=False)
-def _listed(pool: pd.DataFrame) -> pd.DataFrame:
-    return B.listed(pool, slip.LOWEST)
+def _listed(pool: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, list[str]]]:
+    return B.listed(pool, slip.LOWEST), B.same(pool)
 
 
 def _kept() -> dict:
-    """The chosen picks, the picks of the Builder they started from, and how often their box was replaced. It is one object that is
-    changed in place, like _book(): a tap that comes while another is being dealt with never leaves half a change."""
-    return st.session_state.setdefault(KEPT, {"builder": None, "picks": []})
+    """The chosen ``picks``, those of the Builder they started from, what each pick looked like when it was chosen (``seen``), how often
+    the box of the picks was replaced, and what it calls them. It is one object that is changed in place, like _book(): a tap that comes
+    while another is being dealt with never leaves half a change."""
+    kept = st.session_state.setdefault(KEPT, {})
+    for name, start in {"builder": None, "picks": [], "seen": {}, "box": 0, "names": {}}.items():
+        kept.setdefault(name, start)
+    return kept
 
 
 def _name(widget: str, n: int) -> str:
@@ -178,47 +192,66 @@ def _name(widget: str, n: int) -> str:
     return f"{widget}_{n}" if n else widget
 
 
-def _drop(key: str) -> None:
+def _drop(*keys: str) -> None:
     kept = _kept()
-    kept["picks"] = [k for k in kept["picks"] if k != key]
+    kept["picks"] = [k for k in kept["picks"] if k not in keys]
 
 
-def _put(key: str, match: list[str]) -> None:
-    """Choose a pick in place of any other from the same ``match``: a code can have only one of them."""
+def _put(r: dict, match: list[str]) -> None:
+    """Choose the pick ``r`` in place of any other from the same match, whose match keys are ``match``: a code can have only one."""
     kept = _kept()
-    others = [k for k in kept["picks"] if k not in match]
-    if key not in kept["picks"] and len(others) < W.MAX_LEGS:
-        kept["picks"] = [*others, key]
+    others = [k for k in kept["picks"] if kept["seen"].get(k, {}).get("match_key") not in match]
+    if r["key"] not in kept["picks"] and len(others) < W.MAX_LEGS:
+        kept["seen"][r["key"]] = r
+        kept["picks"] = [*others, r["key"]]
 
 
-def _from_menu(menu: str, match: list[str], mine: list[str]) -> None:
+def _accept(r: dict) -> None:
+    """The owner keeps a pick that has changed, as it is now."""
+    _kept()["seen"][r["key"]] = r
+
+
+def _from_menu(menu: str, offered: dict[str, dict], match: list[str], mine: list[str]) -> None:
     key = st.session_state.get(menu)
     if key in mine:
         _drop(key)
     elif key:
-        _put(key, match)
+        _put(offered[key], match)
 
 
-def _from_box(box: str, had: list[str]) -> None:
-    """Something was chosen or taken out in the box itself, which held the picks ``had``."""
-    now, kept = st.session_state.get(box), _kept()
-    if now is not None:
-        stay = [k for k in kept["picks"] if k in now or k not in had]
-        kept["picks"] = [*stay, *(k for k in now if k not in had and k not in stay)][:W.MAX_LEGS]
+def _from_box(box: str, had: list[str], offered: dict[str, dict], same: dict[str, list[str]]) -> None:
+    """Something was chosen or taken out in the box itself, which held the picks ``had`` and offered these."""
+    now = st.session_state.get(box)
+    if now is None or any(k not in offered for k in now):      # sent with an old name of a pick, which does not mean "remove it"
+        return
+    _drop(*(k for k in had if k not in now))
+    for r in (offered[k] for k in now if k not in had):
+        _put(r, same[r["match_key"]])
 
 
 def _no_filters() -> None:
     st.session_state[FRESH] = st.session_state.get(FRESH, 0) + 1
 
 
+def _apart(names: dict[str, str], mine: list[str]) -> dict[str, str]:
+    """The names of picks, none twice, because a browser sends back only the name of what was tapped. What has the name of another
+    is that pick under a second key of its match: it is numbered if it is chosen (``mine``), and otherwise not offered again."""
+    times, out = Counter(), {}
+    for k, name in names.items():
+        times[name] += 1
+        if times[name] == 1 or k in mine:
+            out[k] = name if times[name] == 1 else f"{name} ({times[name]})"
+    return out
+
+
 def _match(picks: list[dict], mine: list[dict], match: list[str], full: bool) -> None:
-    """One match of the browser: ``picks`` were found in it, ``mine`` are chosen, ``match`` are the keys of all it has. Its button
-    adds or removes the only pick there is, or opens a menu of them. "Added" is another button than "Add": a second tap that was still
-    meant for "Add" must not remove the pick again."""
-    r = picks[0]
-    name, had = f"bc_{'added' if mine else 'add'}_{r['match_key']}", [x["key"] for x in mine]
-    names = {**{x["key"]: f"Remove {x['market']}" for x in mine},
-             **{x["key"]: f"{x['market']} · {x['prob']:.0%}" for x in picks if x["key"] not in had}}
+    """One match of the browser: ``picks`` were found in it, ``mine`` are chosen, ``match`` are its match keys. Its button adds or
+    removes the only pick there is, or opens a menu of them. "Added" is another button than "Add": a second tap that was still meant
+    for "Add" must not remove the pick again."""
+    r, had, has = picks[0], [x["key"] for x in mine], {x["market"] for x in mine}
+    name = f"bc_{'added' if mine else 'add'}_{r['match_key']}"
+    names = _apart({x["key"]: f"Remove {x['market']}" for x in mine}
+                   | {x["key"]: f"{x['market']} · {x['prob']:.0%}" for x in picks if x["market"] not in has}, had)
     look = {"key": name, "icon": ":material/check:" if mine else ":material/add:", "type": "primary" if mine else "secondary",
             "disabled": full and not mine}
     note = "" if r["sport"] in W.PROVIDER_SPORT else " · no booking codes for this sport"
@@ -226,15 +259,16 @@ def _match(picks: list[dict], mine: list[dict], match: list[str], full: bool) ->
         st.markdown(cards.match_row(picks, mine, note), unsafe_allow_html=True, width="stretch")
         if len(names) > 1:
             st.menu_button("Added" if mine else "Add", list(names), format_func=names.get, on_click=_from_menu,
-                           args=(name, match, had), **look)
+                           args=(name, {x["key"]: x for x in picks}, match, had), **look)
         elif mine:
             st.button("Added", on_click=_drop, args=(had[0],), **look)
         else:
-            st.button("Add", on_click=_put, args=(r["key"], match), **look)
+            st.button("Add", on_click=_put, args=(r, match), **look)
 
 
-def _browse(listed: pd.DataFrame, rows: pd.DataFrame, chosen: list[str]) -> list[str]:
-    """The whole pool, match by match and a page at a time. Returns the picks that were found in the matches of this page."""
+def _browse(listed: pd.DataFrame, same: dict[str, list[str]], mine: list[dict], full: bool) -> list[dict]:
+    """The whole pool, match by match and a page at a time, where the picks ``mine`` are marked. Returns those that were found in the
+    matches of this page."""
     sports, fresh = sorted(listed["sport"].unique(), key=B.sport_name), st.session_state.get(FRESH, 0)
     with glass.panel("bc_browser"):
         words = st.text_input("Find a match or pick", key=_name(FIND, fresh), type="search", icon=":material/search:",
@@ -265,73 +299,128 @@ def _browse(listed: pd.DataFrame, rows: pd.DataFrame, chosen: list[str]) -> list
             st.info("No match fits these filters.", icon=":material/search_off:")
             st.button("Show all matches", key="bc_all", icon=":material/filter_alt_off:", on_click=_no_filters)
             return []
-        same = rows[rows["match_key"].isin(here)].groupby("match_key")["key"].agg(list)
-        mine = {r["key"]: r for r in N.rows(rows.loc[chosen]).to_dict("records")} if chosen else {}
         with st.container(height=480 if len(here) > 5 else "content", border=False, key=f"bc_list_{this}_{number}"):
             for match, picks in here.items():
-                _match(picks, [mine[k] for k in chosen if k in same[match]], same[match], len(chosen) >= W.MAX_LEGS)
+                _match(picks, [r for r in mine if r["match_key"] in same[match]], same[match], full)
         if pages > 1:
             st.pagination(pages, key=switch)
         st.caption("Kick-offs are in Ghana time. These are the app's own predictions: whether the bookmaker has a match is only "
                    "looked up when you check your picks below.")
-    return [r["key"] for picks in here.values() for r in picks]
+    return [r for picks in here.values() for r in picks]
 
 
-def _choose(pool: pd.DataFrame) -> list[str]:
-    """Picks of the pool, starting with those of the Accumulator Builder, which this page never changes."""
+def _marks(mine: dict[str, dict], now: dict[str, dict], seen: dict[str, dict], same: dict[str, list[str]]) -> dict[str, tuple[str, str]]:
+    """Those of the chosen picks (``mine``) that the owner has to decide about before anything is checked: {key: (mark, what is the
+    matter)}. ``now`` is what the pool has under their keys, ``seen`` what the owner chose. A match can start, move or go off the list,
+    and a pick can get another line, side or team under the same key: nothing of that takes a pick away or passes unseen."""
+    usable = {k: r for k, r in now.items() if r["t"] > NOW}
+    matches, marks = Counter(same[r["match_key"]][0] for r in usable.values()), {}
+    for k, r in mine.items():
+        if k not in usable:
+            marks[k] = GONE, "The match has started." if r["t"] <= NOW else "The app's list doesn't have this pick right now."
+        elif (_parts(r), r["side"]) != (was := _parts(seen[k]), seen[k]["side"]):
+            marks[k] = CHANGED, "It was " + " · ".join([x for x, y in zip(was, _parts(r), strict=True) if x != y] or was)
+        elif matches[same[r["match_key"]][0]] > 1:
+            marks[k] = DOUBLE, W.REASONS["duplicate_match"]
+    return marks
+
+
+def _notice(marks: dict[str, tuple[str, str]]) -> None:
+    """The marks in a sentence or two, for the top of the page."""
+    n, said = Counter(mark for mark, _ in marks.values()), []
+    if n[GONE]:
+        said.append(f"{n[GONE]} of your picks can't be used now: the match has started or is off the list.")
+    if n[CHANGED]:
+        said.append(f"{n[CHANGED]} of your picks changed after you chose {'it' if n[CHANGED] == 1 else 'them'}.")
+    if n[DOUBLE]:
+        said.append(f"{n[DOUBLE]} of your picks share a match.")
+    st.warning(f"{' '.join(said)} {'It is' if len(marks) == 1 else 'They are'} marked below.", icon=":material/rule:")
+
+
+def _mine(r: dict, mark: str = "", matter: str = "") -> str:
+    """A chosen pick with its mark. One that can't be used has no chance and no price: they would be old ones."""
+    if mark == GONE:
+        pick, match, start = map(_e, _parts(r))
+        row = (f'<div class="edge-leg"><div class="edge-leg-pick">{pick}</div><div class="edge-leg-game">{match}</div>'
+               f'<div class="edge-meta">{start}</div></div>')
+    else:
+        row = cards.leg_row(r, unpriced="no stored price")
+    chip = f'<span class="edge-chip {"red" if mark == GONE else "orange"}">{mark}</span>'
+    return row + (f'<div class="edge-meta">{chip} {_e(matter)}</div>' if mark else "")
+
+
+def _choose(pool: pd.DataFrame) -> tuple[dict[str, str], int]:
+    """Picks of the pool, starting with those of the Accumulator Builder, which this page never changes. Returns the chosen ones as
+    {key: name}, and how many of them the owner has to decide about first."""
     st.subheader("1. Your picks")
-    rows = pool.drop_duplicates("key").set_index("key", drop=False)
-    kept, builder = _kept(), slip.legs()
+    kept, builder, (listed, same) = _kept(), slip.legs(), _listed(pool)
     if SIZE not in st.session_state and kept["builder"] != builder:      # just opened, and the Builder's picks have changed since
-        kept.update(builder=builder, picks=builder[:W.MAX_LEGS])
-    chosen = [k for k in kept["picks"] if k in rows.index]
-    if chosen != kept["picks"]:                               # a match has started or is off the list
-        kept["picks"] = chosen
+        kept.update(builder=builder, picks=builder[:W.MAX_LEGS], seen={k: r for k, r in kept["seen"].items() if k in kept["picks"]})
+    chosen, seen = kept["picks"], kept["seen"]
+    now = {r["key"]: r for r in B.shown(pool[pool["key"].isin(chosen)].drop_duplicates("key")).to_dict("records")}
+    for k, r in now.items():                                  # those that are new from the Builder: as they are when they come here
+        seen.setdefault(k, r)
+    mine = {k: now.get(k) or seen.get(k) or _unseen(k) for k in chosen}
+    marks = _marks(mine, now, seen, same)
+    gone, full = [k for k, (mark, _) in marks.items() if mark == GONE], len(chosen) >= W.MAX_LEGS
     with st.container():                                      # always one block and one line above the matches: if something came
-        if gone := [k for k in builder if k not in rows.index]:          # or went there, the browser would show them from the top again
-            st.warning(f"{len(gone)} of your Builder picks {'is' if len(gone) == 1 else 'are'} not here: the match has started or "
-                       "is off the list.", icon=":material/event_busy:")
+        if marks:                                             # or went there, the browser would show them from the top again
+            _notice(marks)
     if chosen:
         st.caption(f"**{len(chosen)} pick{'s' if len(chosen) > 1 else ''} chosen**"
-                   + (", the most a code can have" if len(chosen) >= W.MAX_LEGS else "") + " · [See them](#picks-for-the-code)")
+                   + (", the most a code can have" if full else "") + " · [See them](#picks-for-the-code)")
     else:
         st.caption("No picks chosen yet. Tap Add beside a match.")
-    options = list(dict.fromkeys([*chosen, *_browse(_listed(pool), rows, chosen)]))
-    shown = {r["key"]: r for r in N.rows(rows.loc[options]).to_dict("records")} if options else {}
+    found = _browse(listed, same, [now[k] for k in chosen if k not in gone], full)
+    offered = mine | {r["key"]: r for r in found if r["key"] not in mine}
+    names = _apart({k: " · ".join(filter(None, _parts(r))) for k, r in offered.items()}, chosen)
     st.markdown("###### Picks for the code")
-    if st.session_state.get(_name(PICKED, kept.get("box", 0)), chosen) != chosen:      # changed by a button, or a match has started
-        kept["box"] = kept.get("box", 0) + 1
-    box = _name(PICKED, kept.get("box", 0))
-    st.multiselect("Picks for the code", options, default=chosen, key=box, on_change=_from_box, args=(box, chosen),
-                   format_func=lambda k: _label(shown[k]) if k in shown else k, max_selections=W.MAX_LEGS, placeholder="Choose picks",
+    called = {k: names[k] for k in chosen}
+    # A new box if a button has changed the picks, and if one of them is called something else now: to the browser a pick is its name.
+    if st.session_state.get(_name(PICKED, kept["box"]), chosen) != chosen or any(kept["names"].get(k, x) != x for k, x in called.items()):
+        kept["box"] += 1
+    kept["names"], box = called, _name(PICKED, kept["box"])
+    st.multiselect("Picks for the code", list(names), default=chosen, key=box, on_change=_from_box,
+                   args=(box, chosen, offered, same), format_func=names.get, max_selections=W.MAX_LEGS, placeholder="Choose picks",
                    select_all=False, label_visibility="collapsed")
-    for k in chosen:                                          # every one, whatever the filters above say
+    if len(gone) > 1:
+        st.button(f"Remove the {len(gone)} that can't be used", key="bc_tidy", icon=":material/delete_sweep:", on_click=_drop,
+                  args=tuple(gone))
+    for k, r in mine.items():                                 # every one, whatever the filters above say
+        mark, matter = marks.get(k, ("", ""))
         with st.container(horizontal=True, wrap=False, vertical_alignment="center", key=f"bc_mine_{k}"):
-            st.markdown(cards.leg_row(shown[k], unpriced="no stored price"), unsafe_allow_html=True, width="stretch")
-            st.button("Remove", key=f"bc_drop_{k}", icon=":material/close:", on_click=_drop, args=(k,))
-    st.caption("One pick per match. The box also offers the picks of the matches listed above. Prices here are the app's stored "
-               "reference prices.")
+            st.markdown(_mine(r, mark, matter), unsafe_allow_html=True, width="stretch")
+            with st.container(width="content", gap="xsmall"):
+                if mark == CHANGED:                           # another change makes another button: a tap is only for what was shown
+                    st.button("Keep", key=f"bc_keep_{k}_{hash(names[k]):x}", icon=":material/check:", type="primary", width="stretch",
+                              on_click=_accept, args=(r,))
+                st.button("Remove", key=f"bc_drop_{k}", icon=":material/close:", width="stretch", on_click=_drop, args=(k,))
+    st.caption("One pick per match: another one takes its place. The box also offers the picks of the matches listed above. Prices "
+               "here are the app's stored reference prices.")
     slip.link(slip.BUILDER, "Open the Accumulator Builder", ":material/playlist_add_check:")
-    return chosen
+    return called, len(marks)
 
 
 # ---------------------------------------------------------------- 2. the bookmaker and the check
-def _check(picks: list[str], pool: pd.DataFrame, now_print: str, bookmaker: str) -> None:
+def _check(picks: dict[str, str], marked: int, pool: pd.DataFrame, now_print: str, bookmaker: str) -> None:
     units = 2 * len(picks)
     last = L.latest(RECORDS, now_print)
     blocked = last is not None and last.status in L.BLOCKING
     if blocked:
         st.error("These picks are blocked: an earlier paid request for them has no known outcome. Look it up under \"Your "
                  "codes\" below. No new request is sent until that is settled.", icon=":material/block:")
-    if st.button("Check selections", key="bc_check", type="primary", icon=":material/fact_check:", disabled=not picks or blocked):
+    if st.button("Check selections", key="bc_check", type="primary", icon=":material/fact_check:",
+                 disabled=not picks or bool(marked) or blocked):
         try:
             with st.spinner("Finding every pick at the bookmaker..."):
                 done = DESK.prepare(picks, pool, bookmaker)
-            st.session_state[PREPARED] = {"print": now_print, "done": done, "error": ""}
+            st.session_state[PREPARED] = {"print": now_print, "picks": picks, "done": done, "error": ""}
         except C.ApiError as exc:
-            st.session_state[PREPARED] = {"print": now_print, "done": None, "error": str(exc)}
-    st.caption(f"Checking makes no code. It uses about {units} of the provider's data lookups: free while your trial lasts, "
-               "and 1 credit per 50 on a paid plan." if picks else "Choose at least one pick first.")
+            st.session_state[PREPARED] = {"print": now_print, "picks": picks, "done": None, "error": str(exc)}
+    st.caption("Choose at least one pick first." if not picks else
+               f"First decide about the {f'{marked} marked picks' if marked > 1 else 'marked pick'} above." if marked else
+               f"Checking makes no code. It uses about {units} of the provider's data lookups: free while your trial lasts, "
+               "and 1 credit per 50 on a paid plan.")
 
 
 def _problems(problems) -> None:
@@ -492,17 +581,19 @@ def page() -> None:
         pool = pd.DataFrame(columns=A.COLS)
     if pool.empty:
         st.info("The accumulator pool has no upcoming picks right now.", icon=":material/event_busy:")
+        if n := len(_kept()["picks"]):
+            st.caption(f"The {n} picks you chose are kept." if n > 1 else "The pick you chose is kept.")
     else:
-        picks = _choose(pool)
+        picks, marked = _choose(pool)
         st.subheader("2. Bookmaker")
         bookmaker = st.selectbox("Bookmaker", list(W.BOOKMAKERS), key="bc_bookmaker", format_func=W.BOOKMAKERS.get)
         st.caption(f"The provider lists {W.BOOKMAKERS[bookmaker]}, but nobody has confirmed here that its codes load in the Ghana "
                    "app. Test the first code there before you rely on it.")
         side = dict(zip(pool["key"], pool["side"], strict=True))
-        now_print = W.fingerprint(bookmaker, ((k, side[k]) for k in picks))
-        _check(picks, pool, now_print, bookmaker)
+        now_print = W.fingerprint(bookmaker, ((k, side.get(k, "")) for k in picks))
+        _check(picks, marked, pool, now_print, bookmaker)
         kept = st.session_state.get(PREPARED)
-        if kept and kept["print"] != now_print:
+        if kept and (marked or kept["print"] != now_print or kept.get("picks") != picks):      # also if only a kick-off has changed
             st.info("Your picks have changed since the last check. Check the selections again.", icon=":material/sync:")
         elif kept and kept["error"]:
             st.error(kept["error"], icon=":material/error:")

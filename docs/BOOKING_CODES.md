@@ -104,15 +104,26 @@ The list holds every match of the Accumulator Builder's pool that has not starte
 match first. Nothing in it is new: they are the predictions the app has already made.
 
 * **Search** for a team, a match, a competition, a sport or a pick: "Arsenal", "Celtics vs Knicks", "Serie A", "over 2.5". Capitals
-  and accents don't matter, and both the names the app shows and the ones it stores are found.
+  and accents don't matter, and both the names the app shows and the ones it stores are found. A side and its line are looked for in
+  the picks only: "under 2.5" does not list an Over 2.5 of Sunderland. You can add a team: "sunderland under 3.5".
 * **Days:** Today, Next 3 days, Next 7 days or All available. Today is the first of these days. Days and kick-offs are in Ghana time.
 * **Sport and competitions:** only what the pool holds right now is offered. You can choose several competitions.
 * **Pages:** 40, 80 or 120 matches on a page, with a page switch under the list. A new search or filter starts at page 1.
 * **Add** opens a menu if a match has several picks. A code can hold one pick per match, so another pick of the same match takes the
-  place of the first, and 20 picks at most.
+  place of the first, and 20 picks at most. If the app's data have a match twice, it still counts as one match: the same two teams
+  of a sport within 12 hours.
 
-What you have chosen stays chosen, whatever you search or filter. It is listed under **Picks for the code**, each pick with its own
-**Remove** button. Your picks in the Accumulator Builder never change.
+What you have chosen stays chosen, whatever you search or filter, until you remove it or choose another pick of the same match. It
+is listed under **Picks for the code**, each pick with its own **Remove** button. Your picks in the Accumulator Builder never change.
+
+The app reads its predictions again about every ten minutes. If one of your picks is different then, or gone, it stays where it is
+and gets a mark, and **Check selections** waits until you have decided:
+
+* **Changed:** the pick has another kick-off, line, side or team now. The row shows it as it is now, and what it was when you chose
+  it. **Keep** takes the pick as it is now.
+* **Not available:** the match has started, or the app's list doesn't have the pick right now. The mark goes away by itself if the
+  pick comes back; otherwise remove it.
+* **Same match:** two of the picks you brought from the Builder are from one match. Remove one of them.
 
 A match in this list is not a match the bookmaker has. The app looks that up only when you press **Check selections**. There are no
 booking codes for the NFL, the NHL and tennis yet; their matches say so.

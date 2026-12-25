@@ -6,8 +6,10 @@ uses the network. What the page did before is tested in test_booking_page.py."""
 from __future__ import annotations
 
 import ast
+import random
 import re
 from datetime import UTC, datetime
+from html import unescape
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -18,10 +20,12 @@ from streamlit.testing.v1.element_tree import ElementTree
 
 from nba_edge import accumulator as A
 from nba_edge.booking import browse as B
+from nba_edge.booking import client as C
 from nba_edge.booking import owner as O
 from nba_edge.booking import workflow as W
+from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import cards, slip
-from tests.test_booking_codes import _row, provider  # noqa: F401
+from tests.test_booking_codes import BOOK, _row, new_desk, provider  # noqa: F401
 from tests.test_booking_owner import HASH
 from tests.test_booking_page import (  # noqa: F401
     ROOT,
@@ -41,18 +45,30 @@ NOW = datetime(2026, 12, 25, 21, 30, tzinfo=UTC)              # in Ghana Friday,
 
 
 @pytest.fixture(autouse=True)
-def _only_what_a_browser_sends(monkeypatch):
-    """A browser sends a button only when it was tapped. The test tool sends all others as well, as not tapped, and Streamlit then
-    calls what belongs to those that have gone from the page."""
-    everything = ElementTree.get_widget_states
+def browser(monkeypatch) -> dict[str, list[str]]:
+    """Only what a browser sends. That is a button only when it was tapped: the test tool sends all others as well, as not tapped, and
+    Streamlit then calls what belongs to those that have gone from the page. And a browser knows what is chosen in a box by its words
+    alone: it goes on sending the words it was first given, also if the app has other ones for the same choice by now. The fixture is
+    {box: these words}."""
+    everything, words = ElementTree.get_widget_states, {}
 
     def sent(self):
-        states = everything(self)
+        states, boxes = everything(self), {b.id: b for b in self.multiselect}
+        for gone in set(words) - set(boxes):
+            del words[gone]
+        for i, b in boxes.items():
+            if b._value is not None or b.proto.set_value:
+                words[i] = list(b.values if b._value is not None else b.proto.raw_values)
+            words.setdefault(i, [b.options[n] for n in b.proto.default])
+        for w in states.widgets:
+            if w.id in words:
+                w.string_array_value.data[:] = words[w.id]
         tapped = [w for w in states.widgets if w.WhichOneof("value") and (w.trigger_value or w.WhichOneof("value") != "trigger_value")]
         del states.widgets[:]
         states.widgets.extend(tapped)
         return states
     monkeypatch.setattr(ElementTree, "get_widget_states", sent)
+    return words
 
 
 def _pool(*rows) -> pd.DataFrame:
@@ -111,6 +127,35 @@ def test_a_match_is_listed_once():
     assert list(here) == IN_ORDER and [r["key"] for r in here["epl:1"]] == ["epl:1:u45", "epl:1:o25"]
 
 
+TWIN = {**ARSENAL, "key": "other:9:o25", "match_key": "other:9"}                               # Arsenal vs Everton under a second key
+
+
+@pytest.mark.parametrize(("other", "one"), [
+    ({}, True), ({"t": ARSENAL["t"] + pd.Timedelta(hours=11, minutes=59)}, True), ({"t": ARSENAL["t"] - pd.Timedelta(minutes=30)}, True),
+    ({"match": "Everton vs Arsenal"}, True), ({"market": "Under 4.5", "side": "u45", "prob": .1}, True),
+    ({"t": ARSENAL["t"] + pd.Timedelta(hours=12)}, False), ({"t": ARSENAL["t"] - pd.Timedelta(hours=12)}, False),              # they meet again
+    ({"match": "Arsenal vs Fulham"}, False), ({"sport": "NHL"}, False), ({"match": None}, False)])
+def test_a_match_that_the_pool_has_under_two_keys_is_one_match(other, one):
+    of = B.same(_pool(*POOL.to_dict("records"), {**TWIN, **other}))
+    assert sorted(of["epl:1"]) == (["epl:1", "other:9"] if one else ["epl:1"]) and of["other:9"] == (of["epl:1"] if one else ["other:9"])
+    assert {k: v for k, v in of.items() if k not in ("epl:1", "other:9")} == {k: [k] for k in IN_ORDER if k != "epl:1"}
+
+
+def test_a_match_is_known_by_the_names_the_app_shows_and_not_without_any():
+    paris = POOL.iloc[2].to_dict()                                                             # "Paris Saint-Germain vs Lyon" in the pool
+    assert sorted(B.same(_pool(paris, {**paris, "key": "other:9:o15", "match_key": "other:9", "match": "PSG vs Lyon"}))["other:9"]) == ["ligue1:2", "other:9"]
+    for name in (None, "", "To be decided vs To be decided"):
+        assert B.same(_pool({**ARSENAL, "match": name}, {**TWIN, "match": name})) == {"epl:1": ["epl:1"], "other:9": ["other:9"]}
+    assert B.same(_pool()) == {}
+
+
+def test_a_match_with_two_kick_offs_is_listed_with_both():
+    """Nobody knows which one is right, so neither is hidden. The page still takes only one pick of it."""
+    late = {**TWIN, "t": ARSENAL["t"] + pd.Timedelta(hours=2)}
+    assert _keys(B.listed(_pool(ARSENAL, late), slip.LOWEST)) == ["epl:1", "other:9"]
+    assert _keys(B.listed(_pool(ARSENAL, {**TWIN, "match": "Everton vs Arsenal"}), slip.LOWEST)) == ["epl:1"]
+
+
 def test_missing_names_and_an_empty_pool_do_no_harm():
     rows = B.listed(_pool({**ARSENAL, "competition": None}, {**POOL.iloc[4], "match": float("nan")}), slip.LOWEST)
     assert _keys(B.find(rows, NOW)) == ["nba:4", "epl:1"] and _keys(B.find(rows, NOW, "everton")) == ["epl:1"]
@@ -141,6 +186,62 @@ def test_a_competition_is_found_by_the_name_shown_and_by_the_one_stored():
     rows = B.listed(_pool({**ARSENAL, "key": "scot_prem:8:o25", "match_key": "scot_prem:8", "competition": "Scottish Premiership"}), slip.LOWEST)
     assert rows["competition"].tolist() == ["Scotland - Premiership"]
     assert all(len(B.find(rows, NOW, words)) == 1 for words in ("scottish premiership", "Scotland - Premiership"))
+
+
+SIDES = _pool(*(
+    _row(key, sport, match, market, "x", .6, t=pd.Timestamp("2026-12-26 15:00Z") + pd.Timedelta(hours=i), competition=competition)
+    for i, (key, sport, competition, match, market) in enumerate((
+        ("epl:1:x", "Soccer", "Premier League", "Sunderland vs Fulham", "Over 2.5"),
+        ("championship:2:x", "Soccer", "Championship", "Blackburn Rovers vs Millwall", "Under 3.5"),
+        ("ligue2:3:x", "Soccer", "Ligue 2", "Guingamp vs Troyes", "Over 1.5"), ("ligue1:4:x", "Soccer", "Ligue 1", "Lyon vs Nantes", "Under 4.5"),
+        ("bundesliga2:5:x", "Soccer", "2. Bundesliga", "Hannover 96 vs 1. FC Nuremberg", "First-half Over 0.5"),
+        ("nba:6:x", "NBA", "NBA", "Miami Heat @ Boston Celtics", "Boston Celtics to win"),
+        ("nba:7:x", "NBA", "NBA", "Boston Celtics @ Miami Heat", "Miami Heat to win"),
+        ("ncaab:8:x", "NCAAB", "College basketball", "Duke Blue Devils @ Kansas Jayhawks", "Over 141.5"),
+        ("laliga:9:x", "Soccer", "La Liga", "Getafe vs Osasuna", "Getafe or draw (1X)"),
+        ("epl:10:x", "Soccer", "Premier League", "Sunderland vs Brentford", "Sunderland or draw (1X)"),
+        ("championship:11:x", "Soccer", "Championship", "Bristol Rovers vs Coventry", "Bristol Rovers to win")))))
+
+
+@pytest.mark.parametrize(("words", "found"), [
+    ("under 2.5", []), ("over 3.5", []), ("sunderland under", []), ("sunderland under 2.5", []), ("rovers over 3.5", []), ("hannover under 0.5", []),
+    ("over 2.5", [1]), ("Under 3.5", [2]), ("sunderland over 2.5", [1]), ("under 3,5 ROVERS", [2]), ("3.5", [2]), ("3.5 under", [2]),
+    ("over", [1, 3, 5, 8]), ("UNDER", [2, 4]), ("over/2.5", [1]), ("hannover over 0.5", [5]), ("first half over", [5]),
+    ("over 14", [8]), ("over 141.5", [8]), ("under 14", []), ("under 141.5", []), ("over 1.5", [3]), ("over 1", [3, 8]), ("141", [8]), ("41", []),
+    ("over 9", []), ("over 96", []),                                                           # which is a part of Hannover's name
+    ("sunderland", [1, 10]), ("sunder", [1, 10]), ("rovers", [2, 11]), ("rover", [2, 11]), ("hannover", [5]), ("ove", [1, 2, 3, 5, 8, 11]),
+    ("ligue 1", [4]), ("ligue 2", [3]), ("ligue 2 over 1.5", [3]), ("bundesliga 2", [5]), ("2. bundesliga", [5]),                  # not Over 1.5 and Over 2.5
+    ("hannover 96", [5]), ("1. fc", [5]), ("1.FC Nuremberg", [5]),
+    ("celtics to win", [6]), ("heat to win", [7]), ("celtics win", [6]), ("nba to win", [6, 7]), ("celtics", [6, 7]), ("to win", [6, 7, 11]),
+    ("rovers to win", [11]), ("coventry to win", []), ("getafe or draw", [9]), ("osasuna or draw", []), ("la liga or draw", [9]),
+    ("sunderland or draw", [10])])
+def test_a_side_and_a_line_are_looked_for_in_the_pick_and_not_in_a_name(words, found):
+    """"Under 2.5" finds no Over 2.5 of Sunderland, which is the opposite, and "Ligue 1" no Over 1.5 of Ligue 2."""
+    assert [int(k.split(":")[1]) for k in _keys(B.find(B.listed(SIDES, slip.LOWEST), NOW, words))] == found
+
+
+def test_both_sides_of_a_line_are_told_apart_for_teams_with_over_and_under_in_their_names():
+    clubs = [("epl:1", "Sunderland vs Hannover 96"), ("epl:2", "Blackburn Rovers vs Seattle Sounders"), ("epl:3", "Arsenal vs Everton")]
+    rows = B.listed(_pool(*(_row(f"{key}:{side[0]}{line}", "Soccer", match, f"{side} {line}.5", "x", .6, t=SOON) for key, match in clubs
+                            for side in ("Over", "Under") for line in (1, 2, 3))), slip.LOWEST)
+    for side in ("Over", "Under"):
+        for line in (1, 2, 3):
+            for words in (f"{side} {line}.5", f"{side.lower()} {line},5", f"{line}.5 {side.upper()}"):
+                found = B.find(rows, NOW, words)
+                assert set(found["market"]) == {f"{side} {line}.5"} and sorted(_keys(found)) == [key for key, _ in clubs], words
+                for club, key in (("sunderland", "epl:1"), ("hannover 96", "epl:1"), ("rovers", "epl:2"), ("sounders", "epl:2")):
+                    for both in (f"{club} {words}", f"{words} {club}"):
+                        assert B.find(rows, NOW, both)["key"].tolist() == [f"{key}:{side[0]}{line}"], both
+        assert set(B.find(rows, NOW, side)["market"]) == {f"{side} {line}.5" for line in (1, 2, 3)}
+    both = B.listed(_pool({**ARSENAL, "market": "Over 1.5 and under 4.5", "side": "x"}), slip.LOWEST)                          # a side goes with its own line
+    assert [len(B.find(both, NOW, x)) for x in ("over 1.5", "under 4.5", "under 4", "over 4.5", "under 1.5", "over 4")] == [1, 1, 1, 0, 0, 0]
+    town = B.listed(_pool({**ARSENAL, "match": "Over Town vs Everton", "market": "Under 4.5", "side": "u45"}), slip.LOWEST)    # and not with a team
+    assert [len(B.find(town, NOW, x)) for x in ("over town", "over 4.5", "over", "town under 4.5")] == [0, 0, 0, 1]
+
+
+@pytest.mark.parametrize("words", ["(", "[a", "\\", ".*", "over (", "over .", "over ?", "+1", "~", "#", "$^", "²", "🏀", "(1X)", "x|y"])
+def test_no_search_is_an_error(words):
+    assert len(B.find(B.listed(POOL, slip.LOWEST), NOW, words)) in range(len(POOL) + 1)
 
 
 def test_a_search_for_a_pick_leaves_out_the_other_picks_of_the_match():
@@ -235,6 +336,34 @@ def _chosen(at) -> list[str]:
     assert rows == box.value == _session(at)["bc_kept_picks"]["picks"] and list(box.proto.default) == list(range(len(rows)))
     assert not box.proto.set_value                            # what is being chosen in the box is not overwritten by an older answer
     return rows
+
+
+def _marked(at) -> dict[str, str]:
+    """What the page says at the chosen picks that need a decision: {key: "Changed: It was Over 141.5"}."""
+    out, html = {}, ""
+    for e in at.main:
+        html = e.value if getattr(e, "type", "") == "markdown" else html                       # the pick stands before its buttons
+        if (getattr(e, "key", None) or "").startswith("bc_drop_") and (m := re.search(r'edge-chip \w+">([^<]+)</span> ([^<]+)<', html)):
+            out[e.key.removeprefix("bc_drop_")] = f"{m[1]}: {unescape(m[2])}"
+    return out
+
+
+def _waits(at, n: int) -> bool:
+    """The page says at its top that ``n`` picks are marked, and checks nothing before the owner has decided about them."""
+    text = _text(at)
+    assert ("marked below" in text) == (f"marked pick{'s' if n > 1 else ''} above" in text) == bool(n)
+    assert at.button(key="bc_check").disabled == bool(n) and (_button(at, "bc_generate_") is None or not n)
+    return bool(n)
+
+
+def _data(monkeypatch, *rows) -> None:
+    """The app's data have changed: with the next tap the page has this pool."""
+    monkeypatch.setattr(A, "pool", lambda *a, **k: _pool(*rows))
+    st.cache_data.clear()
+
+
+def _with(key, **new) -> list[dict]:
+    return [{**r, **new} if r["key"] == key else r for r in MIXED]
 
 
 def _pick(at, match):
@@ -380,6 +509,59 @@ def test_a_match_has_one_pick_and_another_takes_its_place(monkeypatch, fixtures)
     assert _chosen(at) == [] and _pick(at, "epl:1").label == "Add"
 
 
+TWINS = [{**r, "key": f"other:9:{r['side']}", "match_key": "other:9"} for r in MIXED[:2]]                                      # the match epl:1 again
+
+
+def test_a_match_under_two_keys_has_one_pick_too(monkeypatch, fixtures):
+    """It is listed under the first. The Builder can have a pick of it under the second."""
+    at = _open(monkeypatch, rows=[*MIXED, *TWINS], legs=["other:9:o25", "nba:4:pick"])
+    assert sorted(_shown(at)) == sorted(IN_ORDER) and _chosen(at) == ["other:9:o25", "nba:4:pick"] and not _waits(at, 0)
+    menu = _pick(at, "epl:1")
+    assert menu.label == "Added" and menu.options == ["Remove Over 2.5", "Under 4.5 · 86%"]    # and not Over 2.5 once more
+    menu.click("epl:1:u45").run()
+    assert _chosen(at) == ["nba:4:pick", "epl:1:u45"] and _pick(at, "epl:1").options == ["Remove Under 4.5", "Over 2.5 · 58%"]
+    _pick(at, "epl:1").click("epl:1:u45").run()
+    assert _chosen(at) == ["nba:4:pick"] and _pick(at, "epl:1").label == "Add"
+
+
+def test_a_match_with_two_kick_offs_has_one_pick_too(monkeypatch, fixtures):
+    at = _open(monkeypatch, rows=[*MIXED, *({**r, "t": SOON + pd.Timedelta(hours=2)} for r in TWINS)], legs=())
+    _pick(at, "epl:1").click("epl:1:o25").run()
+    assert _pick(at, "epl:1").label == _pick(at, "other:9").label == "Added" and _chosen(at) == ["epl:1:o25"]
+    _pick(at, "other:9").click("other:9:u45").run()
+    assert _chosen(at) == ["other:9:u45"] and _pick(at, "epl:1").options == ["Remove Under 4.5", "Over 2.5 · 58%"]
+    _pick(at, "epl:1").click("other:9:u45").run()
+    assert _chosen(at) == [] and _pick(at, "epl:1").label == _pick(at, "other:9").label == "Add"
+
+
+ONE = "Same match: Another pick is from the same match. Keep only one."
+
+
+@pytest.mark.parametrize("both", [["epl:1:o25", "epl:1:u45"], ["epl:1:o25", "other:9:u45"], ["epl:1:o25", "other:9:o25"], ["other:9:o25", "epl:1:o25"]])
+def test_two_picks_of_one_match_from_the_builder_wait_until_one_is_removed(monkeypatch, fixtures, both):
+    """The Builder allows two football legs of one match, and doesn't see that a match has two keys. The last two cases have one name."""
+    at = _open(monkeypatch, rows=[*MIXED, *TWINS], legs=[both[0], "nba:4:pick", both[1]])
+    for tap in (at.run, lambda: at.text_input(key="bc_find").set_value("rangers").run()):
+        tap()
+        assert _chosen(at) == [both[0], "nba:4:pick", both[1]] and _marked(at) == dict.fromkeys(both, ONE) and _waits(at, 2)
+        assert "2 of your picks share a match. They are marked below." in _text(at)
+        assert len(set(at.multiselect[-1].options)) == len(at.multiselect[-1].options)         # the browser sends names only, so each has its own
+    at.button(key=f"bc_drop_{both[0]}").click().run()
+    assert _chosen(at) == ["nba:4:pick", both[1]] and _marked(at) == {} and not _waits(at, 0)
+
+
+def test_the_box_takes_one_pick_per_match_too(monkeypatch, fixtures):
+    """Also if the match is chosen under one key and offered under another, and if taps are faster than the answers."""
+    at = _open(monkeypatch, rows=[*MIXED, *TWINS], legs=["other:9:o25", "nba:4:pick"])
+    assert [x.split(" · ")[0] for x in at.multiselect[-1].options if "Arsenal" in x] == ["Over 2.5", "Under 4.5"]              # each pick once
+    old = at.multiselect[-1].select("epl:1:u45").run() and at.multiselect[-1]
+    assert _chosen(at) == ["nba:4:pick", "epl:1:u45"] and _pick(at, "epl:1").options == ["Remove Under 4.5", "Over 2.5 · 58%"]
+    old.select("epl:1:o25").select("nhl:6:pick").run()                                         # one of the match again, and one more with it
+    assert _chosen(at) == ["nba:4:pick", "epl:1:o25", "nhl:6:pick"] and _marked(at) == {} and not _waits(at, 0)
+    at.multiselect[-1].select("epl:1:u45").unselect("nba:4:pick").run()
+    assert _chosen(at) == ["nhl:6:pick", "epl:1:u45"] and "One pick per match: another one takes its place." in _text(at)
+
+
 def test_the_only_pick_of_a_match_needs_no_menu(monkeypatch, fixtures):
     at = _open(monkeypatch, rows=MIXED, legs=())
     button = _pick(at, "nba:4")
@@ -412,6 +594,248 @@ def test_a_code_has_twenty_picks_at_most(monkeypatch, fixtures):
     assert not at.run().exception and len(_chosen(at)) == 20 and _chosen(at)[-1] == "epl:21:o25"
 
 
+# ---------------------------------------------------------------- a chosen pick that has changed or is gone
+THEN = kickoff_gh(SOON)
+CHANGES = [pytest.param("ncaab:5:o", {"t": SOON + pd.Timedelta(minutes=45)}, f"It was {THEN}", id="kick-off"),
+           pytest.param("ncaab:5:o", {"market": "Over 142.5", "side": "over142.5"}, "It was Over 141.5", id="line"),
+           pytest.param("ncaab:5:o", {"market": "Under 141.5", "side": "under141.5"}, "It was Over 141.5", id="side"),
+           pytest.param("nba:4:pick", {"market": "New York Knicks to win", "side": "away"}, "It was Boston Celtics to win", id="team"),
+           pytest.param("ncaab:5:o", {"match": "Duke Blue Devils @ Kansas State Wildcats"}, "It was Kansas Jayhawks vs Duke Blue Devils", id="match"),
+           pytest.param("ncaab:5:o", {"t": SOON + pd.Timedelta(hours=2), "market": "Over 142.5", "side": "over142.5"},
+                        f"It was Over 141.5 · {THEN}", id="line and kick-off")]
+
+
+@pytest.mark.parametrize(("key", "new", "was"), CHANGES)
+def test_a_pick_that_has_changed_stays_chosen_and_waits_for_the_owner(monkeypatch, fixtures, key, new, was):
+    """The pool is read again every ten minutes, and has another kick-off, line, side or team under the same key."""
+    mine = [key, "epl:1:o25"]
+    at = _open(monkeypatch, rows=MIXED, legs=mine)
+    old, said, names, boxes = at.multiselect[-1].options[0], [], set(), [at.multiselect[-1].key]
+    assert _marked(at) == {} and not _waits(at, 0)
+    _data(monkeypatch, *_with(key, **new))
+    for tap in (at.run, lambda: at.text_input(key="bc_find").set_value("rangers").run(), lambda: _pills(at, "bc_sport", "NHL"),
+                lambda: _pick(at, "nhl:6").click().run(), lambda: at.button(key="bc_drop_nhl:6:pick").click().run()):
+        tap()
+        assert [k for k in _chosen(at) if k != "nhl:6:pick"] == mine                           # it used to be gone with the second tap
+        said.append((_marked(at), "1 of your picks changed after you chose it. It is marked below." in _text(at), at.button(key="bc_check").disabled))
+        names.add(at.multiselect[-1].options[0])
+        boxes.append(at.multiselect[-1].key)
+    assert said == [({key: f"Changed: {was}"}, True, True)] * 5 and _waits(at, 1)
+    assert boxes[0] != boxes[1] == boxes[2] == boxes[3]                                        # a new one at once: only then a browser shows new names
+    [now] = names                                                                              # the box says what it is now
+    assert now != old and now.endswith(kickoff_gh(new.get("t", SOON))) and now.startswith(new.get("market", ""))
+    _button(at, f"bc_keep_{key}").click().run()
+    assert _chosen(at) == mine and _marked(at) == {} and not _waits(at, 0) and _button(at, "bc_keep_") is None
+    at.button(key="bc_check").click().run()
+    assert list(_session(at)["bc_prepared"]["picks"]) == mine and _chosen(at) == mine and "/book" not in fixtures.paths()
+
+
+def test_a_pick_that_has_changed_can_be_removed_or_change_back(monkeypatch, fixtures):
+    at = _open(monkeypatch, rows=MIXED, legs=["ncaab:5:o", "epl:1:o25"])
+    new = _with("ncaab:5:o", market="Over 142.5", side="over142.5")
+    _data(monkeypatch, *new)
+    assert _waits(at.run(), 1)
+    _data(monkeypatch, *MIXED)
+    assert not _waits(at.run(), 0) and _marked(at) == {} and _chosen(at) == ["ncaab:5:o", "epl:1:o25"]                         # what was chosen is there again
+    _data(monkeypatch, *new)
+    at.run().button(key="bc_drop_ncaab:5:o").click().run()
+    assert _chosen(at) == ["epl:1:o25"] and _marked(at) == {} and not _waits(at, 0)
+    _pick(at, "ncaab:5").click().run()
+    assert _chosen(at) == ["epl:1:o25", "ncaab:5:o"] and _marked(at) == {}                                                     # chosen anew, as it is now
+
+
+@pytest.mark.parametrize("how", ["button", "menu", "box"])
+def test_a_change_that_comes_with_the_tap_that_chooses_the_pick_is_marked(monkeypatch, fixtures, how):
+    """The page showed Over 141.5. The tap itself makes the app read the pool again, which has Over 142.5 by now."""
+    rows = [*MIXED, *([{**r, "key": "ncaab:5:pick", "market": "Kansas Jayhawks to win", "side": "home"} for r in MIXED if r["key"] == "ncaab:5:o"]
+                      if how == "menu" else [])]
+    at = _open(monkeypatch, rows=rows, legs=["epl:1:o25"])
+    _data(monkeypatch, *({**r, "market": "Over 142.5", "side": "over142.5"} if r["key"] == "ncaab:5:o" else r for r in rows))
+    if how == "box":
+        at.multiselect[-1].select("ncaab:5:o").run()
+    else:
+        _pick(at, "ncaab:5").click(*(["ncaab:5:o"] if how == "menu" else [])).run()
+    assert _chosen(at) == ["epl:1:o25", "ncaab:5:o"] and _marked(at) == {"ncaab:5:o": "Changed: It was Over 141.5"} and _waits(at, 1)
+
+
+def test_keep_is_only_for_the_change_that_was_shown(monkeypatch, fixtures):
+    at = _open(monkeypatch, rows=MIXED, legs=["ncaab:5:o"])
+    _data(monkeypatch, *_with("ncaab:5:o", market="Over 142.5", side="over142.5"))
+    keep = _button(at.run(), "bc_keep_")
+    _data(monkeypatch, *_with("ncaab:5:o", market="Under 143.5", side="under143.5"))                                           # and again, with this very tap
+    keep.click().run()
+    assert _marked(at) == {"ncaab:5:o": "Changed: It was Over 142.5"} and _waits(at, 1) and _button(at, "bc_keep_").key != keep.key
+    _button(at, "bc_keep_").click().run()
+    assert _marked(at) == {} and _chosen(at) == ["ncaab:5:o"] and "Under 143.5" in at.multiselect[-1].options[0]
+
+
+def test_another_side_is_a_change_even_if_the_words_are_the_same(monkeypatch, fixtures):
+    """The bookmaker is asked for the side, not for the words."""
+    at = _open(monkeypatch, rows=MIXED, legs=["nba:4:pick"])
+    _data(monkeypatch, *_with("nba:4:pick", side="away"))
+    assert list(_marked(at.run())) == ["nba:4:pick"] and _waits(at, 1) and "Changed" in _marked(at)["nba:4:pick"]
+    _button(at, "bc_keep_").click().run()
+    assert _marked(at) == {} and not _waits(at, 0)
+
+
+def test_another_chance_or_price_is_no_change(monkeypatch, fixtures):
+    at = _open(monkeypatch, rows=MIXED, legs=["epl:1:o25"])
+    box = at.multiselect[-1].key
+    _data(monkeypatch, *_with("epl:1:o25", prob=.31, price=2.9, t=SOON + pd.Timedelta(seconds=20)))                            # nor is less than a minute
+    assert _marked(at.run()) == {} and _chosen(at) == ["epl:1:o25"] and not _waits(at, 0) and at.multiselect[-1].key == box
+    assert "31%" in _text(at) and "@ 2.90" in _text(at)
+
+
+def test_a_change_closes_the_review_also_when_the_pick_is_kept(monkeypatch, fixtures):
+    """The bookmaker's match was compared with the old kick-off."""
+    at = _open(monkeypatch, rows=MIXED, legs=["epl:1:o25", "nba:4:pick"])
+    at.button(key="bc_check").click().run()
+    _tick(at, "bc_yes_").check().run()
+    assert not _button(at, "bc_generate_").disabled
+    _data(monkeypatch, *_with("nba:4:pick", t=SOON + pd.Timedelta(minutes=20)))
+    _button(at, "bc_generate_").click().run()                                                  # the tap that would have paid
+    assert "Your picks have changed" in _text(at) and _waits(at, 1) and "/book" not in fixtures.paths()
+    _button(at, "bc_keep_").click().run()
+    assert "Your picks have changed" in _text(at) and _button(at, "bc_generate_") is None and not _waits(at, 0)
+    at.button(key="bc_check").click().run()
+    assert _button(at, "bc_generate_").disabled and "Your picks have changed" not in _text(at)           # a new comparison, and a new tick
+
+
+def test_the_review_closes_when_a_match_starts(monkeypatch, fixtures):
+    """Nothing in the data changes then, only the time."""
+    first = pd.Timedelta(hours=10)
+    at = _open(monkeypatch, rows=_with("epl:1:o25", t=SOON - first), legs=["epl:1:o25", "nba:4:pick"])
+    fixtures.event = lambda q, normal=fixtures.event, **k: normal(q, **{"kickoff": (SOON - (first if "Arsenal" in q["q"] else 0 * first)).isoformat(), **k})
+    at.button(key="bc_check").click().run()
+    _tick(at, "bc_yes_").check().run()
+    generate = _button(at, "bc_generate_")
+    assert not generate.disabled
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + pd.Timedelta(hours=25).to_pytimedelta()
+    with monkeypatch.context() as clock:
+        clock.setattr("datetime.datetime", Later)
+        generate.click().run()                                                                 # the tap that would have paid
+    assert not at.exception and _marked(at) == {"epl:1:o25": "Not available: The match has started."} and _waits(at, 1)
+    assert _button(at, "bc_generate_") is None and "Your picks have changed" in _text(at) and "/book" not in fixtures.paths()
+
+
+def test_a_pick_that_is_gone_stays_until_the_owner_removes_it(monkeypatch, fixtures):
+    at = _open(monkeypatch, rows=MIXED, legs=["epl:1:o25", "nba:4:pick"])
+    at.button(key="bc_check").click().run()
+    assert _button(at, "bc_generate_") is not None
+    _data(monkeypatch, *MIXED[2:])
+    for tap in (at.run, lambda: at.text_input(key="bc_find").set_value("celtics").run(), lambda: at.text_input(key="bc_find").set_value("").run()):
+        tap()
+        assert _chosen(at) == ["epl:1:o25", "nba:4:pick"] and _waits(at, 1) and "Your picks have changed" in _text(at)
+        assert _marked(at) == {"epl:1:o25": "Not available: The app's list doesn't have this pick right now."}
+        assert "1 of your picks can't be used now: the match has started or is off the list. It is marked below." in _text(at)
+    [row] = [m.value for m in at.markdown if "Not available" in m.value]
+    assert "Over 2.5" in row and "Arsenal vs Everton" in row and THEN in row and "58%" not in row and "1.80" not in row        # what it was, no old numbers
+    assert _button(at, "bc_keep_") is None and "epl:1" not in _shown(at) and _pick(at, "nba:4").label == "Added"
+    assert _button(at, "bc_tidy") is None                                                      # that is for more than one
+    _data(monkeypatch, *MIXED)
+    assert _marked(at.run()) == {} and not _waits(at, 0) and _button(at, "bc_generate_") is not None                           # back again by itself
+    _data(monkeypatch, *MIXED[2:])
+    at.run().button(key="bc_drop_epl:1:o25").click().run()
+    assert _chosen(at) == ["nba:4:pick"] and _marked(at) == {} and not _waits(at, 0) and _session(at)["acc_legs"] == ["epl:1:o25", "nba:4:pick"]
+
+
+def test_a_match_that_has_started_is_said_to_have(monkeypatch, fixtures):
+    """Also in the ten minutes in which the pool still has it."""
+    at = _open(monkeypatch, rows=MIXED, legs=["epl:1:o25", "nba:4:pick"])
+    _data(monkeypatch, *_with("epl:1:o25", t=pd.Timestamp.now(tz="UTC") - pd.Timedelta(minutes=3)))
+    for _ in range(2):
+        assert _marked(at.run()) == {"epl:1:o25": "Not available: The match has started."} and _waits(at, 1)
+        assert _chosen(at) == ["epl:1:o25", "nba:4:pick"]
+        _session(at)["bc_kept_picks"]["seen"]["epl:1:o25"]["t"] = pd.Timestamp.now(tz="UTC") - pd.Timedelta(minutes=1)         # and when the pool has it no more
+        _data(monkeypatch, *MIXED[2:])
+
+
+def test_picks_of_the_builder_that_are_gone_already_are_there_too(monkeypatch, fixtures):
+    """The page has never seen them, so it can't say which they are, but it says that they are missing, and what it knows."""
+    legs = ["epl:1:o25", "nba:4:pick", "epl:7:u45", "epl:8:o15", "epl:9:o15"]
+    at, past = _open(monkeypatch, rows=MIXED[2:], legs=legs, password=None), SOON - pd.Timedelta(hours=40)
+    at.session_state[slip.STARTS] = {"epl:1:o25": int(past.timestamp()) // 60, "epl:7:u45": int(SOON.timestamp()) // 60}
+    _enter(at)
+    off, one = "Not available: The app's list doesn't have this pick right now.", "A pick from your Accumulator Builder · "
+    assert _marked(at) == {"epl:1:o25": "Not available: The match has started.", "epl:7:u45": off, "epl:8:o15": off, "epl:9:o15": off}
+    assert _chosen(at) == legs and _waits(at, 4) and "4 of your picks can't be used now" in _text(at) and "They are marked below." in _text(at)
+    assert [x for x in at.multiselect[-1].options if x.startswith(one)] == [
+        one + kickoff_gh(past), one + THEN, one + "Kick-off time unknown", one + "Kick-off time unknown (2)"]
+    _data(monkeypatch, *_with("nba:4:pick", t=SOON + pd.Timedelta(hours=1))[2:])
+    assert _waits(at.run(), 5)
+    at.button(key="bc_tidy").click().run()                                                     # not a pick that has only changed
+    assert _chosen(at) == ["nba:4:pick"] and _marked(at) == {"nba:4:pick": f"Changed: It was {THEN}"} and _button(at, "bc_tidy") is None
+    assert _session(at)["acc_legs"] == legs                                                    # the Builder keeps its own
+    at.session_state["bc_kept_picks"]["picks"] = ["epl:1:o25"]
+    _data(monkeypatch, *MIXED)
+    assert _marked(at.run()) == {} and "Arsenal vs Everton" in at.multiselect[-1].options[0]                                   # back on the list: no change
+
+
+def test_the_top_of_the_page_says_how_many_picks_have_which_mark(monkeypatch, fixtures):
+    at = _open(monkeypatch, rows=MIXED, legs=["laliga:3:o15", "ncaab:5:o", "epl:1:o25", "nba:4:pick", "epl:1:u45"])
+    assert "2 of your picks share a match. They are marked below." in _text(at) and _waits(at, 2)
+    _data(monkeypatch, *(r for r in _with("ncaab:5:o", market="Over 142.5", side="over142.5") if r["match_key"] != "laliga:3"))
+    assert ("1 of your picks can't be used now: the match has started or is off the list. 1 of your picks changed after you chose it. "
+            "2 of your picks share a match. They are marked below.") in _text(at.run()) and _waits(at, 4)
+    assert list(_marked(at)) == ["laliga:3:o15", "ncaab:5:o", "epl:1:o25", "epl:1:u45"]
+
+
+def test_another_pick_takes_the_place_of_one_that_is_gone_or_has_changed(monkeypatch, fixtures):
+    at = _open(monkeypatch, rows=MIXED, legs=["epl:1:o25", "nba:4:pick"])
+    _data(monkeypatch, *MIXED[1:])                                                             # the match is there, but not this pick of it
+    menu = _pick(at.run(), "epl:1")
+    assert menu.label == "Add" and _waits(at, 1)
+    menu.click().run()
+    assert _chosen(at) == ["nba:4:pick", "epl:1:u45"] and _marked(at) == {}
+    _data(monkeypatch, *MIXED[:1], {**MIXED[1], "t": SOON + pd.Timedelta(hours=1)}, *MIXED[2:])
+    assert _marked(at.run()) == {"epl:1:u45": f"Changed: It was {THEN}"}
+    _pick(at, "epl:1").click("epl:1:o25").run()
+    assert _chosen(at) == ["nba:4:pick", "epl:1:o25"] and _marked(at) == {}
+
+
+def test_a_name_that_the_box_does_not_know_any_more_changes_nothing(monkeypatch, fixtures, browser):
+    """The line of a pick that is not chosen has changed, so the box is the same one. The phone still offers the old line."""
+    at = _open(monkeypatch, rows=MIXED, legs=["epl:1:o25", "nba:4:pick"])
+    old = next(x for x in at.multiselect[-1].options if x.startswith("Over 141.5"))
+    _data(monkeypatch, *_with("ncaab:5:o", market="Over 142.5", side="over142.5"))
+    box = at.run().multiselect[-1]
+    for sent in ([*browser[box.id], old], [browser[box.id][0], old], [old]):
+        browser[box.id] = sent
+        assert not at.run().exception and _chosen(at) == ["epl:1:o25", "nba:4:pick"] and _marked(at) == {}
+        box = at.multiselect[-1]
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_no_pick_ever_leaves_without_the_owner(monkeypatch, fixtures, seed):
+    """Whatever the pool does, and whatever is tapped that is not about the picks."""
+    r, mine = random.Random(seed), ["epl:1:o25", "nba:4:pick", "ncaab:5:o", "laliga:3:o15"]
+    at, rows = _open(monkeypatch, rows=MIXED, legs=mine), {x["key"]: x for x in MIXED}
+    chosen = {k: rows[k] for k in mine}
+    taps = [at.run, lambda: at.text_input(key="bc_find").set_value(r.choice(["", "madrid", "over", "zzz"])).run(),
+            lambda: _pills(at, "bc_sport", "All sports"), lambda: _pills(at, "bc_when", r.choice(list(B.DAYS))),
+            lambda: at.selectbox(key="bc_size").set_value(r.choice(B.SIZES)).run()]
+    for _ in range(12):
+        pool = [{**x, **r.choice([{}, {}, {"t": SOON + pd.Timedelta(hours=r.randint(1, 3))}, {"market": f"Over {r.randint(1, 3)}.5"}, {"prob": .4}])}
+                for x in MIXED if r.random() > .2]
+        _data(monkeypatch, *pool)
+        r.choice(taps)()
+        now = {x["key"]: x for x in pool}
+        gone = {k for k in mine if k not in now}
+        changed = {k for k in mine if k in now and any(now[k][c] != chosen[k][c] for c in ("t", "market"))}
+        assert not at.exception and _chosen(at) == mine and _waits(at, len(gone | changed)) == bool(gone | changed)
+        assert {k: m.split(":")[0] for k, m in _marked(at).items()} == {**dict.fromkeys(gone, "Not available"), **dict.fromkeys(changed, "Changed")}
+        if changed and r.random() < .5:                                                        # one of them is kept as it is now
+            k = r.choice(sorted(changed))
+            _button(at, f"bc_keep_{k}").click().run()
+            chosen[k] = now[k]
+            assert k not in _marked(at) and _chosen(at) == mine
+
+
+# ---------------------------------------------------------------- quick taps
 def _late(at):
     """The answers of the app are late: until one comes, the phone sends the box with every tap as it still shows it."""
     at.multiselect[-1].set_value(_chosen(at))
@@ -491,7 +915,9 @@ def test_the_list_keeps_its_place_when_a_match_of_the_builder_starts(monkeypatch
     monkeypatch.setattr(A, "pool", lambda *a, **k: _pool(*MIXED[2:]))
     st.cache_data.clear()
     at.run()
-    assert "1 of your Builder picks is not here" in _text(at) and _chosen(at) == ["nba:4:pick"] and _place(at) == place
+    assert "1 of your picks can't be used now" in _text(at) and _chosen(at) == ["epl:1:o25", "nba:4:pick"] and _place(at) == place
+    at.button(key="bc_drop_epl:1:o25").click().run()
+    assert "marked below" not in _text(at) and _chosen(at) == ["nba:4:pick"] and _place(at) == place
 
 
 def test_the_picks_are_still_there_after_a_visit_to_another_page(monkeypatch, db_path, fixtures):
@@ -504,8 +930,17 @@ def test_the_picks_are_still_there_after_a_visit_to_another_page(monkeypatch, db
     _pick(at, "nba:4").click().run()
     at.text_input(key="bc_find").set_value("arsenal").run()
     at.switch_page("app_pages/mixed_slip.py").run().switch_page("app_pages/booking_codes.py").run()
-    assert not at.exception and _chosen(at) == ["epl:1:o25", "nba:4:pick"] and len(_shown(at)) == 6
-    at.session_state["acc_legs"] = ["nhl:6:pick"]                                              # changed in the Builder meanwhile
+    assert not at.exception and _chosen(at) == ["epl:1:o25", "nba:4:pick"] and len(_shown(at)) == 6 and _marked(at) == {}
+    at.switch_page("app_pages/mixed_slip.py").run()
+    _data(monkeypatch, *(r for r in _with("nba:4:pick", market="New York Knicks to win", side="away") if r["match_key"] != "epl:1"))
+    at.switch_page("app_pages/booking_codes.py").run()                                         # the pool has changed meanwhile
+    assert _chosen(at) == ["epl:1:o25", "nba:4:pick"] and _waits(at, 2) and [m.split(":")[0] for m in _marked(at).values()] == ["Not available", "Changed"]
+    at.button(key="bc_drop_epl:1:o25").click().run().switch_page("app_pages/mixed_slip.py").run()
+    at.session_state["acc_legs"] = ["nba:4:pick", "epl:1:o25", "ncaab:5:o"]                    # and so have the picks of the Builder
+    _data(monkeypatch, *({**r, "t": SOON + pd.Timedelta(hours=1)} for r in _with("nba:4:pick", market="New York Knicks to win", side="away")))
+    at.switch_page("app_pages/booking_codes.py").run()                                         # only what was here all the time can have changed
+    assert _chosen(at) == ["nba:4:pick", "epl:1:o25", "ncaab:5:o"] and _marked(at) == {"nba:4:pick": f"Changed: It was Boston Celtics to win · {THEN}"}
+    at.session_state["acc_legs"] = ["nhl:6:pick"]
     at.switch_page("app_pages/mixed_slip.py").run().switch_page("app_pages/booking_codes.py").run()
     assert _chosen(at) == ["nhl:6:pick"] and fixtures.calls == []
 
@@ -520,6 +955,7 @@ def test_the_picks_outlast_a_moment_without_a_pool(monkeypatch, fixtures):
         monkeypatch.setattr(A, "pool", pool)
         st.cache_data.clear()
         assert said in _text(at.run()) and not at.exception and len(_shown(at)) == (6 if "chosen" in said else 0)
+        assert ("The pick you chose is kept." in _text(at)) == ("chosen" not in said)
     assert _chosen(at) == ["nba:4:pick"]
 
 
@@ -574,16 +1010,28 @@ def test_a_pick_added_after_the_check_closes_the_review(monkeypatch, fixtures):
     assert "/book" not in fixtures.paths()
 
 
-def test_two_picks_of_one_match_from_the_box_are_refused_as_before(monkeypatch, fixtures):
-    at = _open(monkeypatch, rows=MIXED, legs=["epl:1:o25", "nba:4:pick"])
-    at.multiselect[-1].select("epl:1:u45").run()
-    assert _chosen(at) == ["epl:1:o25", "nba:4:pick", "epl:1:u45"] and _pick(at, "epl:1").options == ["Remove Over 2.5", "Remove Under 4.5"]
-    at.button(key="bc_check").click().run()
-    assert "Another pick is from the same match. Keep only one." in _text(at)
-    assert _button(at, "bc_generate_") is None and "/book" not in fixtures.paths()
+def test_two_picks_of_one_match_never_reach_the_bookmaker(monkeypatch, fixtures):
+    """The Builder allows them. The page checks nothing until one is removed, and the booking steps would refuse them as before."""
+    at = _open(monkeypatch, rows=MIXED, legs=["epl:1:o25", "nba:4:pick", "epl:1:u45"])
+    assert _pick(at, "epl:1").options == ["Remove Over 2.5", "Remove Under 4.5"] and at.button(key="bc_check").disabled
+    assert "Another pick is from the same match. Keep only one." in _text(at) and fixtures.calls == []
+    legs, problems = W.legs_from_pool(_chosen(at), _pool(*MIXED))
+    assert [x.key for x in legs] == ["nba:4:pick"] and [(p.key, p.message) for p in problems] == [
+        (k, "Another pick is from the same match. Keep only one.") for k in ("epl:1:o25", "epl:1:u45")]
     _pick(at, "epl:1").click("epl:1:u45").run()
     at.button(key="bc_check").click().run()
     assert _chosen(at) == ["epl:1:o25", "nba:4:pick"] and _button(at, "bc_generate_").disabled                              # until it is ticked
+    assert "/book" not in fixtures.paths()
+
+
+def test_a_match_under_two_keys_makes_no_code_in_the_booking_steps_either(provider):
+    """The page never sends that. If it did: the bookmaker has the match once, and two picks in one of its matches are the end of it."""
+    kick_off = pd.Timestamp("2030-01-05 20:00Z")                                               # when the stand-in bookmaker has every match
+    twins = [{**ARSENAL, "t": kick_off}, {**TWIN, "key": "other:9:u45", "market": "Under 4.5", "side": "u45", "t": kick_off}]
+    assert new_desk().prepare(["epl:1:o25"], _pool(*twins), BOOK).review
+    with pytest.raises(C.ApiError, match="No code was requested"):
+        new_desk().prepare(["epl:1:o25", "other:9:u45"], _pool(*twins), BOOK)
+    assert "/events/search" in provider.paths() and "/book" not in provider.paths()
 
 
 def test_signing_out_forgets_the_search_and_the_picks(monkeypatch, fixtures):
