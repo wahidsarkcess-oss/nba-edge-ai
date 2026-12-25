@@ -364,6 +364,26 @@ def test_an_error_at_the_last_look_is_on_the_page_with_its_details(monkeypatch, 
     assert not at.error and "Details for support" not in _text(at)         # said once
 
 
+def test_a_kick_off_in_the_year_1_is_a_refused_pick_on_the_page_and_no_program_error(monkeypatch, fixtures):  # noqa: F811
+    """So some systems write a time they don't know: here in the search, and at the last look before a paid request."""
+    def year_1(answer, events):
+        def changed(body):
+            for event in events(data := answer(body)):
+                event["kickoff"] = "0001-01-01T00:00:00Z"
+            return Answer(200, data)
+        return changed
+    at = _checked(monkeypatch, fixtures, "/events/search", year_1(fixtures.search, lambda d: [r["events"][0] for r in d["results"]]))
+    text = _secret_free(at)
+    assert "2 picks did not pass" in text and "without a kick-off the app can read, so it may be at another time. Refused." in text
+    fixtures.answers.clear()                                               # the picks were kept: the next check passes
+    at.button(key="bc_check").click().run()
+    next(c for c in at.checkbox if c.key.startswith("bc_yes_")).check().run()
+    fixtures.answers["/resolve"] = year_1(fixtures.resolve, lambda d: [x["event"] for x in d["picks"]])
+    _button(at, "bc_generate_").click().run()
+    assert not at.exception and "No code was requested." in at.error[0].value and "at another time now. Refused." in at.error[0].value
+    assert "/book" not in fixtures.paths() and new_ledger().records() == [] and _secret_free(at)
+
+
 def test_a_failed_look_up_is_on_the_page_with_its_details(monkeypatch, fixtures):  # noqa: F811
     _lost(monkeypatch, fixtures)
     _long_ago(monkeypatch, fixtures)

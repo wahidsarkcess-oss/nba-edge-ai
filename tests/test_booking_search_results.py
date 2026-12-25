@@ -332,6 +332,38 @@ def test_another_kick_off_is_another_match(desk, provider, kickoff, says):  # no
     assert done.review if says is None else says in _refused(done)[EPL["key"]] and "another time" in done.problems[0].message
 
 
+# Times that can be read and that no match has. Some systems write the start of the year 1 for a time they don't know. In Ghana time, which
+# was behind UTC then, that falls before the first year that can be written: the sentence with it ended the check with a program error.
+NEVER = ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00+00:00", "0001-01-01T00:00:51Z", "0001-01-01T00:00:52Z", "0001-01-01T00:00:00-05:00",
+         "0001-01-01T00:00:00+02:00", "0000-01-01T00:00:00Z", "1700-01-01T00:00:00.123456789Z", "1970-01-01T00:00:00Z",
+         "1999-12-31T23:59:59Z", "2100-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "9999-12-31T23:59:59-12:00")
+INVALID = (None, "", " ", "0", "soon", "0000-00-00T00:00:00Z", "2030-02-30T20:00:00Z", "2030-01-05", 0, -1, True, [], {})
+
+
+@pytest.mark.parametrize("sent", [{}, *({"kickoff": x} for x in (*INVALID, *NEVER))], ids=str)
+def test_a_kick_off_that_is_missing_invalid_or_of_no_match_is_refused_in_words(desk, provider, sent):  # noqa: F811
+    def change(results):
+        for r in results:
+            del r["events"][0]["kickoff"]
+            r["events"][0].update(sent)
+    _results(provider, change)
+    says = "The provider has this match without a kick-off the app can read, so it may be at another time. Refused."
+    assert _refused(_check(desk, EPL, NBA)) == {EPL["key"]: says, NBA["key"]: says}
+    assert "/resolve" not in provider.paths() and "/book" not in provider.paths()
+
+
+def test_a_match_without_a_usable_time_changes_nothing_for_the_one_beside_it(desk, provider):  # noqa: F811
+    for never in NEVER:
+        def beside(never=never, **right) -> W.Preparation:
+            def change(results):
+                [event] = results[0]["events"]
+                results[0]["events"] = [{**event, "event_id": "x", "kickoff": never}, {**event, **right}]
+            _results(provider, change)
+            return _check(desk, EPL)
+        assert beside().review.lines[0].event_id == "ev-Arsenal"
+        assert "at another time (Sun Jan 6 20:00, Ghana time)" in _refused(beside(kickoff="2030-01-06T20:00:00Z"))[EPL["key"]]
+
+
 # ---------------------------------------------------------------- the provider's plan
 OTHER_MATCH, OTHER_MARKET = "to another fixture, or not exactly. Refused.", "to another market, line or selection. Refused."
 
@@ -372,6 +404,18 @@ def test_a_plan_with_another_competition_or_kick_off_is_refused(desk, provider):
     for kickoff, shown in (("2030-01-05T20:31:00Z", "Sat Jan 5 20:31"), ("2030-01-06T20:00:00Z", "Sun Jan 6 20:00")):
         assert _refused(changed(kickoff=kickoff)) == {
             EPL["key"]: f"The provider has this match at another time now ({shown}, Ghana time). Refused."}
+
+
+@pytest.mark.parametrize("kickoff", NEVER)
+def test_a_plan_at_a_time_of_no_match_is_refused_in_words_and_nothing_is_paid(desk, provider, kickoff):  # noqa: F811
+    review = _check(desk, EPL, NBA).review
+    _plan(provider, lambda data: data["picks"][0]["event"].update(kickoff=kickoff))
+    says = "The provider has this match at another time now. Refused."
+    assert _refused(_check(desk, EPL, NBA)) == {EPL["key"]: says}
+    with pytest.raises(W.ReviewOutdated) as e:                            # the owner has said yes, and the plan is looked at once more
+        desk.generate(review, _yes(review), review.fingerprint)
+    assert str(e.value) == f"No code was requested. Arsenal vs Everton: {says}"
+    assert "/book" not in provider.paths() and desk.ledger.records() == []
 
 
 def test_a_pick_without_an_answer_in_the_plan_is_named(desk, provider):  # noqa: F811
@@ -486,7 +530,7 @@ def test_a_search_that_finds_everything_still_needs_the_plan_and_the_owners_yes(
 
 
 JUNK = (None, 0, 7, -1.5, True, False, "", "x", "exact", "resolved", "home", "2X", "Arsenal", "2030-01-05T20:00:00Z", [], {}, [1], {"a": 1},
-        "<script>raw https://evil.example/", "é" * 300, 10 ** 30)
+        "<script>raw https://evil.example/", "é" * 300, 10 ** 30, NEVER[0])
 
 
 def _spots(x) -> list:

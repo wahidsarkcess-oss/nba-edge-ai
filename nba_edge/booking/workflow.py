@@ -275,12 +275,13 @@ def legs_from_pool(keys: Iterable[str], pool: pd.DataFrame, now: datetime | None
 
 # ---------------------------------------------------------------- the bookmaker's fixtures
 def _utc(value) -> pd.Timestamp | None:
-    """A time from the provider. One without a time zone is not trusted."""
+    """A time from the provider, to the microsecond as the app's own: a finer one of long ago can't be compared with those. One without a
+    time zone is not trusted."""
     try:
         t = pd.Timestamp(value) if isinstance(value, str) and value else None
     except (ValueError, OverflowError):
         return None
-    return t.tz_convert("UTC") if t is not None and not pd.isna(t) and t.tzinfo is not None else None
+    return t.tz_convert("UTC").as_unit("us") if t is not None and not pd.isna(t) and t.tzinfo is not None else None
 
 
 def _words(name) -> set[str]:
@@ -318,8 +319,10 @@ def _at_its_time(leg: Leg, event: dict) -> bool:
     return t is not None and abs(t - leg.t) <= KICKOFF_TOLERANCE
 
 
-def _when(t: datetime) -> str:
-    return f"{M.kickoff_gh(t)}, Ghana time"
+def _when(t: pd.Timestamp | None) -> str:
+    """A kick-off of the provider in Ghana time, for a message; empty without one. A year that no match can have is none: some systems write
+    the start of the year 1 for a time they don't know, and in Ghana time that falls before the first year that can be written."""
+    return f"{M.kickoff_gh(t)}, Ghana time" if t is not None and 2000 <= t.year < 2100 else ""
 
 
 NO_MATCH = "The provider can't find this match at the bookmaker."
@@ -397,7 +400,7 @@ def match_fixture(leg: Leg, results: list[Result]) -> Found | Miss:
     if not (waiting := [e for e in exact if e.get("live") is not True]):
         return Miss("Ambiguous: the bookmaker has this match as already started. Refused.")
     if not (now := [e for e in waiting if _at_its_time(leg, e)]):
-        times = {t for e in waiting if (t := _utc(e.get("kickoff"))) is not None}
+        times = {t for e in waiting if _when(t := _utc(e.get("kickoff")))}
         if not times:
             return Miss("The provider has this match without a kick-off the app can read, so it may be at another time. Refused.")
         return Miss(f"The bookmaker has these teams at another time{f' ({_when(times.pop())})' if len(times) == 1 else ''}, so it may be "
@@ -470,7 +473,7 @@ def check_pick(f: Found, item: dict) -> Line | Miss:
     if wrong:
         return Miss("Ambiguous: the provider matched this pick to another fixture, or not exactly. Refused.", wrong)
     if kickoff is None or abs(kickoff - leg.t) > KICKOFF_TOLERANCE:
-        return Miss(f"The provider has this match at another time now{f' ({_when(kickoff)})' if kickoff else ''}. Refused.")
+        return Miss(f"The provider has this match at another time now{f' ({_when(kickoff)})' if _when(kickoff) else ''}. Refused.")
     if wrong := _wrong((("market.key", market.get("key"), leg.market_key, market.get("key") == leg.market_key),
                         ("market.line", market.get("line"), leg.line, line == wanted),
                         ("outcome.canonical", outcome.get("canonical"), leg.outcome, outcome.get("canonical") == leg.outcome))):
