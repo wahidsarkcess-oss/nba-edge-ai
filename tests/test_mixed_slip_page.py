@@ -348,11 +348,8 @@ def test_day_window_is_kept_and_other_accumulator_settings_reset_as_before(db_pa
 
 @pytest.fixture
 def gated(db_path, monkeypatch, tmp_path):
-    from types import SimpleNamespace
-
     from nba_edge import access
     from nba_edge.ui import password_gate
-    monkeypatch.setattr(password_gate, "time", SimpleNamespace(sleep=lambda s: None))
     monkeypatch.setenv(password_gate.SECRET, "owner-pass-1")
     monkeypatch.setenv(access.PRO_SECRET, "pro-pass-2")
     monkeypatch.setenv("NBA_EDGE_NOTES_PATH", str(tmp_path / "notes.json"))

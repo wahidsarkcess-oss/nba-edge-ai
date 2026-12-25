@@ -1,22 +1,29 @@
-"""The Booking Codes page (app_pages/booking_codes.py): closed to everyone but the owner, and nothing is spent without the
-tick and the tap. The provider is the mock of test_booking_codes; no test uses the network."""
+"""The Booking Codes page (app_pages/booking_codes.py): closed until the owner's password is entered, and nothing is spent
+without the tick and the tap. The provider is the mock of test_booking_codes; no test uses the network."""
 
 from __future__ import annotations
 
+import ast
+import pickle
+import threading
+from collections import UserDict
 from pathlib import Path
 
 import pandas as pd
 import pytest
 import requests
 import streamlit as st
+from streamlit.runtime.scriptrunner import StopException, get_script_run_ctx
+from streamlit.runtime.state import SessionState
 from streamlit.testing.v1 import AppTest
 
 from nba_edge import accumulator as A
 from nba_edge.booking import client as C
 from nba_edge.booking import ledger as L
 from nba_edge.booking import owner as O
-from tests.test_booking_codes import (AUTH, BOOK, IDENTITY, KEY, OWNER, REPO, TOKEN, Answer, _refusal, _row, new_ledger,
+from tests.test_booking_codes import (BOOK, KEY, OWNER, REPO, TOKEN, Answer, _refusal, _row, new_ledger,
                                       provider)  # noqa: F401
+from tests.test_booking_owner import HASH, PASSWORD, TAIL
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = str(ROOT / "app_pages" / "booking_codes.py")
@@ -26,11 +33,13 @@ EPL = _row("epl:2:o25", "Soccer", "Arsenal vs Everton", "Over 2.5", "o25", price
 NBA = _row("nba:1:pick", "NBA", "New York Knicks @ Boston Celtics", "Boston Celtics to win", "home", price=1.45, t=SOON,
            competition="NBA")
 NHL = _row("nhl:4:pick", "NHL", "Rangers @ Bruins", "Bruins to win", "home", t=SOON, competition="NHL")
-SECRETS = {O.OWNER_SECRET: OWNER, "MBC_API_KEY": KEY, L.REPO_SECRET: REPO, L.TOKEN_SECRET: TOKEN, "auth": AUTH}
+SECRETS = {O.HASH_SECRET: HASH, "MBC_API_KEY": KEY, L.REPO_SECRET: REPO, L.TOKEN_SECRET: TOKEN}
 
 
 @pytest.fixture(autouse=True)
-def _clear_cache():
+def _started_anew(monkeypatch):
+    """Nothing kept, and nobody has tried a password yet."""
+    monkeypatch.setattr(O, "_DOOR", O._Door())
     st.cache_data.clear()
     st.cache_resource.clear()
     yield
@@ -47,8 +56,17 @@ def fixtures(provider):  # noqa: F811 - the imported fixture
     return provider
 
 
-def _open(monkeypatch, who=IDENTITY, secrets=SECRETS, rows=(EPL, NBA, NHL), legs=(EPL["key"], NBA["key"])) -> AppTest:
-    monkeypatch.setattr(O, "_claims", lambda: dict(who))
+def _enter(at, text=PASSWORD) -> AppTest:
+    """Type into the one field of the closed page and send it."""
+    [field], [button] = at.text_input, at.button
+    field.set_value(text)
+    button.click().run()
+    assert not at.exception, at.exception
+    return at
+
+
+def _open(monkeypatch, password=PASSWORD, secrets=SECRETS, rows=(EPL, NBA, NHL), legs=(EPL["key"], NBA["key"])) -> AppTest:
+    """The page in a new session, after the password was entered. ``password=None``: as it opens."""
     pools = []
     monkeypatch.setattr(A, "pool", lambda *a, **k: pools.append(1) or pd.DataFrame(list(rows), columns=A.COLS))
     at = AppTest.from_file(PAGE, default_timeout=60)
@@ -58,11 +76,16 @@ def _open(monkeypatch, who=IDENTITY, secrets=SECRETS, rows=(EPL, NBA, NHL), legs
     at.run()
     assert not at.exception, at.exception
     at.pools = pools
-    return at
+    return at if password is None else _enter(at, password)
 
 
 def _text(at) -> str:
-    return "\n".join(str(getattr(e, "proto", "")) for e in at.main)
+    return "\n".join(str(getattr(e, "proto", "")) for e in at.main).replace("\\'", "'")
+
+
+def _session(at) -> dict:
+    """Everything a page can read in ``st.session_state``."""
+    return dict(at.session_state._state.filtered_state)
 
 
 def _button(at, start):
@@ -73,23 +96,288 @@ def _tick(at, start):
     return next(c for c in at.checkbox if c.key.startswith(start))
 
 
-@pytest.mark.parametrize(("who", "words", "button"), [
-    ({}, "Sign in with the owner", "Sign in with Google"), ({**IDENTITY, "email": "x@example.com"}, "not the owner", "Use another account"),
-    ({**IDENTITY, "email_verified": False}, "not verified", "Use another account")])
-def test_others_see_a_closed_door_and_nothing_else(monkeypatch, fixtures, who, words, button):
-    at = _open(monkeypatch, who=who)
+# ---------------------------------------------------------------- the closed door
+def _closed(at, fixtures) -> str:
+    """Only the panel is there, and nobody was asked for anything; returns the text of the page."""
     text = _text(at)
-    assert words in text and [b.label for b in at.button] == [button]
-    assert not at.multiselect and not at.selectbox and not at.checkbox and not at.subheader
-    assert OWNER not in text and KEY not in text and "Arsenal" not in text
+    assert "Owner only" in text and not (at.multiselect or at.selectbox or at.checkbox or at.subheader or at.code or at.expander)
+    for hidden in (KEY, TOKEN, REPO, HASH, TAIL, PASSWORD, "Arsenal", "onexbet", "1xBet", "credit"):
+        assert hidden not in text, hidden
     assert at.pools == [] and fixtures.calls == [] and fixtures.github.calls == []
+    return text
 
 
-@pytest.mark.parametrize("gone", [O.OWNER_SECRET, "auth"])
-def test_missing_settings_close_the_page_even_for_the_owner(monkeypatch, fixtures, gone):
-    at = _open(monkeypatch, secrets={k: v for k, v in SECRETS.items() if k != gone})
-    assert "Booking codes are switched off" in _text(at) and not at.button and not at.multiselect
-    assert at.pools == [] and fixtures.calls == []
+def test_without_the_password_there_is_a_door_and_nothing_else(monkeypatch, fixtures):
+    at = _open(monkeypatch, password=None)
+    assert "Only the owner can create booking codes" in _closed(at, fixtures)
+    assert [b.label for b in at.button] == ["Sign in"] and [t.label for t in at.text_input] == ["Owner's password"]
+    field = at.text_input[0].proto
+    assert field.type == field.PASSWORD and field.autocomplete == "current-password"      # dots, and the phone may fill it in
+    for wrong in ("wrong", "personal", OWNER, HASH):
+        assert "not the owner's password" in _closed(_enter(at, wrong), fixtures)
+        assert [b.label for b in at.button] == ["Sign in"] and [t.value for t in at.text_input] == [""]      # the field is empty again
+    at.run()
+    assert "not the owner's password" not in _closed(at, fixtures)                # said once
+    assert "Type the owner's password first" in _closed(_enter(at, ""), fixtures)
+    assert at.session_state[O.SESSION] == b""
+
+
+def test_the_password_opens_the_page_and_asks_for_no_code(monkeypatch, fixtures):
+    at = _open(monkeypatch)
+    text = _text(at)
+    assert "Signed in as the owner" in text and _button(at, "bc_logout") is not None and at.multiselect and "Owner only" not in text
+    assert fixtures.calls == [] and {m for m, *_ in fixtures.github.calls} == {"GET"}      # it reads the record, as on every visit
+    kept = repr(_session(at))
+    for secret in (PASSWORD, HASH, TAIL):
+        assert secret not in text and secret not in kept
+    assert pickle.dumps(_session(at))                                             # plain data: Streamlit can be set to insist on it
+    other = _open(monkeypatch, password=None)                                     # nobody else is let in by it
+    assert [b.label for b in other.button] == ["Sign in"] and not other.multiselect
+
+
+def test_too_many_wrong_passwords_make_every_session_wait(monkeypatch, fixtures):
+    for _ in range(5):
+        assert "not the owner's password" in _text(_open(monkeypatch, password="wrong"))
+    at = _open(monkeypatch)                                                       # the right one, in yet another session
+    assert "Too many wrong passwords. Try again in 1 minute." in _closed(at, fixtures)
+
+
+def test_signing_out_closes_the_page_and_forgets_what_it_kept(monkeypatch, fixtures):
+    at = _open(monkeypatch)
+    at.button(key="bc_check").click().run()
+    _tick(at, "bc_yes_").check().run()
+    assert at.session_state["bc_prepared"]["done"].review
+    before = (list(fixtures.calls), len(fixtures.github.calls))
+    at.button(key="bc_logout").click().run()
+    assert not at.exception and [b.label for b in at.button] == ["Sign in"] and not at.multiselect and "Arsenal" not in _text(at)
+    assert (list(fixtures.calls), len(fixtures.github.calls)) == before
+    kept = _session(at)
+    assert O.SESSION not in kept and not [k for k in kept if k.startswith("bc_")]
+    assert kept["acc_legs"] == [EPL["key"], NBA["key"]]                           # the Builder's picks are not this page's
+    at.run()
+    assert not at.multiselect
+    assert _button(_enter(at), "bc_generate_") is None and at.multiselect(key="bc_picks").value == [EPL["key"], NBA["key"]]
+    assert "/book" not in fixtures.paths()
+
+
+@pytest.mark.parametrize("value", [None, "", PASSWORD, HASH[:-1], HASH.replace("m=19456", "m=8")])
+def test_a_missing_or_malformed_hash_closes_the_page_even_for_the_owner(monkeypatch, fixtures, value):
+    at = _open(monkeypatch, password=None, secrets={k: v for k, v in {**SECRETS, O.HASH_SECRET: value}.items() if v is not None})
+    text = _closed(at, fixtures)
+    assert "Booking codes are switched off" in text and O.HASH_SECRET in text and not at.button and not at.text_input
+
+
+# ---------------------------------------------------------------- what was typed goes before it is checked
+# Streamlit puts the text of every field in the session's data, whether the field has a key or not. It drops the text of a field that is
+# gone at the end of a run or when another page opens, but not after st.stop() or st.rerun(). So these tests look into Streamlit's own
+# data, where a page can't look, and not only at st.session_state.
+def _holds(text, state=None) -> list[str]:
+    """Where Streamlit has ``text`` for a session: ``state``, or the session that is running now."""
+    state = state or get_script_run_ctx().session_state._state
+    places = {"fields": {k: v.value for k, v in state._new_widget_state.states.items()}, "earlier fields": state._old_state,
+              "set by the page": state._new_session_state, "st.session_state": state.filtered_state,
+              "the browser's message": state._current_interaction_widget_states}
+    return [name for name, values in places.items() if text in repr(values)]
+
+
+def _after(at, text) -> list[str]:
+    return _holds(text, at._session_state._state)
+
+
+def _message(at, text):
+    """What the browser sends when ``text`` is typed and "Sign in" is tapped."""
+    [field], [button] = at.text_input, at.button
+    field.set_value(text)
+    button.click()
+    message = at._tree.get_widget_states()
+    assert text in repr(message)
+    return message
+
+
+def _again(message, emptied: bool, tap: bool):
+    """What it sends next, before the answer is there. ``tap``: "Sign in" once more; the browser has emptied the field by then, but the
+    page does not rely on that. Else anything else on the screen, or a new connection: that brings the text once more."""
+    second = type(message)()
+    for w in message.widgets:
+        if tap or not w.HasField("trigger_value"):
+            second.widgets.add().CopyFrom(w)
+            if emptied and w.HasField("string_value"):
+                second.widgets[-1].string_value = ""
+    return second
+
+
+def _settings(name, fixtures) -> dict:
+    """The app's settings. With all but the first the page has nothing to offer after signing in, and says what is missing."""
+    if name == "no record yet":
+        fixtures.github.versions.clear()
+    missing = {"no API key": "MBC_API_KEY", "no record": L.REPO_SECRET}.get(name)
+    return {k: v for k, v in SECRETS.items() if k != missing}
+
+
+everywhere = pytest.mark.parametrize("settings", ["complete", "no API key", "no record", "no record yet"])
+right_or_wrong = pytest.mark.parametrize("text", [PASSWORD, "a wrong password"])
+
+
+@everywhere
+@right_or_wrong
+def test_what_was_typed_is_out_of_the_session_before_it_is_checked(monkeypatch, fixtures, capfd, caplog, text, settings):
+    caplog.set_level(0)
+    at = _open(monkeypatch, password=None, secrets=_settings(settings, fixtures))
+    arrived = SessionState()
+    arrived.set_widgets_from_proto(_message(at, text))
+    assert _holds(text, arrived) == ["fields"]                                    # the look finds it where Streamlit puts it first
+    seen, sign_in, check = [], O.sign_in, O.check
+    monkeypatch.setattr(O, "sign_in", lambda entered: seen.append(("checked", _holds(text))) or sign_in(entered))
+    monkeypatch.setattr(O, "check", lambda: seen.append(("page", _holds(text))) or check())
+    _enter(at, text)
+    assert seen[0] == ("checked", ["the browser's message"])                      # that one is Streamlit's, until the run is over
+    assert {x[0] for x in seen[1:]} == {"page"} and not any(x[1] for x in seen[1:])
+    assert _after(at, text) == [] and ("Signed in as the owner" in _text(at)) == (text == PASSWORD)
+    written = capfd.readouterr()
+    for where in (_text(at), repr(_session(at)), repr(at.query_params), written.out, written.err, caplog.text):
+        assert text not in where                                                  # the page, the session, the address and the logs
+
+
+def test_an_error_during_the_check_opens_nothing_and_repeats_nothing(monkeypatch, fixtures, capfd, caplog):
+    caplog.set_level(0)
+    at = _open(monkeypatch, password=None)
+
+    def broken(stored):
+        raise RuntimeError("something broke")
+    with monkeypatch.context() as m:
+        m.setattr(O, "_stamp", broken)                                            # after the comparison with the right password
+        at.text_input[0].set_value(PASSWORD)
+        at.button[0].click().run()
+    written = capfd.readouterr()
+    assert at.exception[0].message == "something broke" and "something broke" in written.out + written.err + caplog.text
+    for where in (_text(at), repr(at.exception), written.out, written.err, caplog.text):
+        assert PASSWORD not in where
+    assert _after(at, PASSWORD) == [] and "Only the owner can create booking codes" in _text(at.run()) and not at.multiselect
+    assert "Signed in as the owner" in _text(_enter(at))
+
+
+def test_during_a_wait_what_was_typed_goes_too(monkeypatch, fixtures):
+    for _ in range(5):
+        O._DOOR.count(False)
+    at = _open(monkeypatch)
+    assert "Too many wrong passwords" in _closed(at, fixtures) and _after(at, PASSWORD) == []
+
+
+def test_every_try_gets_a_new_and_empty_field(monkeypatch, fixtures):
+    at = _open(monkeypatch, password=None)
+    names = [at.text_input[0].proto.id]
+    for text in ("a wrong password", "", "another wrong one", PASSWORD):
+        assert "clear_on_submit: true" in _text(at)                               # and the browser empties the old one by itself
+        _enter(at, text)
+        if text == PASSWORD:
+            at.button(key="bc_logout").click().run()
+        [field] = at.text_input
+        assert field.value == "" and field.proto.type == field.proto.PASSWORD and not field.proto.set_value
+        names.append(field.proto.id)
+    assert len(set(names)) == 5
+
+
+@pytest.mark.parametrize(("emptied", "tap"), [(True, True), (False, True), (False, False)],
+                         ids=["a double tap", "a double tap with the text again", "another tap with the text again"])
+@pytest.mark.parametrize("when", ["during the check", "after the answer"])
+@right_or_wrong
+def test_a_second_message_changes_nothing(monkeypatch, fixtures, text, when, emptied, tap):
+    """It ends the run before it, if that is still going, at the next access to the session. The first tap counts, once."""
+    at = _open(monkeypatch, password=None)
+    message, compare = _message(at, text), O._matches
+
+    def cut(stored, entered):
+        get_script_run_ctx().script_requests.request_stop()                       # what Streamlit does when the next message comes
+        return compare(stored, entered)
+    if when == "during the check":
+        monkeypatch.setattr(O, "_matches", cut)
+    at._run(message)
+    assert _after(at, text) == [] and bool(at.button) == (when == "after the answer")      # a run that was ended shows nothing
+    at._run(_again(message, emptied, tap))
+    assert not at.exception and _after(at, text) == [] and O._DOOR._wrong == (text != PASSWORD)
+    assert ("Signed in as the owner" in _text(at)) == (text == PASSWORD) and "Type the owner's password first" not in _text(at)
+    if text == PASSWORD:
+        at.button(key="bc_logout").click().run()
+        assert [b.label for b in at.button] == ["Sign in"] and not at.error       # and no message has been waiting there
+    elif tap or when == "during the check":                                       # else it was said already
+        assert "not the owner's password" in at.error[0].value
+
+
+@everywhere
+@right_or_wrong
+def test_a_copy_goes_with_the_end_of_the_run_whatever_the_page_shows(monkeypatch, fixtures, text, settings):
+    at = _open(monkeypatch, password=None, secrets=_settings(settings, fixtures))
+    message = _message(at, text)
+    at._run(message)
+    at._run(_again(message, emptied=False, tap=False))
+    assert not at.exception and _after(at, text) == []
+
+
+def test_the_page_never_ends_early():
+    """See above: a new "this is missing" with st.stop() would keep such a copy, should the app itself not have deleted it before."""
+    calls = [ast.unparse(n.func) for n in ast.walk(ast.parse(Path(PAGE).read_text(encoding="utf-8"))) if isinstance(n, ast.Call)]
+    assert "st.error" in calls and "st.stop" not in calls and "sys.exit" not in calls
+
+
+class _Tab(UserDict):
+    """st.session_state of one browser tab. A run that Streamlit has ended can't use it any more."""
+    ended = None
+
+    def _look(self):
+        if threading.current_thread() is self.ended:
+            raise StopException
+
+    def __getitem__(self, key):
+        self._look()
+        return super().__getitem__(key)
+
+    def __setitem__(self, key, value):
+        self._look()
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key):
+        self._look()
+        super().__delitem__(key)
+
+
+@right_or_wrong
+def test_a_second_tap_waits_for_the_answer_to_the_first(monkeypatch, fixtures, text):
+    """Streamlit doesn't wait: it answers the second tap in another thread while the first one is still being checked."""
+    at = _open(monkeypatch, password=None)
+    behind = at._session_state._state._new_widget_state.widget_metadata[at.button[0].proto.id]      # the function of "Sign in"
+    [name], tab, compare = behind.callback_args, _Tab(), O._matches
+    monkeypatch.setattr(st, "session_state", tab)
+    monkeypatch.setattr(st, "secrets", SECRETS)
+
+    def tap(typed) -> threading.Thread:
+        tab.data[name] = typed                                                    # Streamlit puts it there, then calls the function
+        thread = threading.Thread(target=behind.callback, args=(name,))
+        thread.start()
+        return thread
+
+    def slow(stored, entered):
+        tab.ended = threading.current_thread()
+        others.append(tap(""))
+        others[0].join(0.4)                                                       # it can't finish before this one has its answer
+        waited.append(others[0].is_alive())
+        return compare(stored, entered)
+    others, waited = [], []
+    monkeypatch.setattr(O, "_matches", slow)
+    tap(text).join(30)
+    others[0].join(30)
+    assert waited == [True] and not others[0].is_alive() and name not in tab.data and text not in repr(tab.data)
+    assert O.check().ok == (text == PASSWORD) and O._DOOR._wrong == (text != PASSWORD)
+    assert tab["_booking_door"]["say"] == ("" if text == PASSWORD else O.MESSAGES[O.WRONG])
+
+
+# ---------------------------------------------------------------- settings
+def test_the_old_google_settings_neither_help_nor_hurt(monkeypatch, fixtures):
+    old = {"BOOKING_OWNER_EMAIL": OWNER, "auth": {"redirect_uri": "https://app.example/oauth2callback", "cookie_secret": "x" * 40,
+                                                  "client_id": "id-1", "client_secret": "s"}}
+    assert "switched off" in _closed(_open(monkeypatch, password=None, secrets={**SECRETS, O.HASH_SECRET: "", **old}), fixtures)
+    at = _open(monkeypatch, password=None, secrets={**SECRETS, **old})
+    assert OWNER not in _closed(_enter(at, OWNER), fixtures)
+    assert _enter(at).multiselect
 
 
 @pytest.mark.parametrize("key", [None, "", "has a space"])
@@ -323,13 +611,29 @@ def test_names_from_the_provider_are_shown_as_text(monkeypatch, fixtures):
     assert "&lt;script&gt;" in _text(at) and "<script>alert" not in _text(at)
 
 
-def test_an_owner_who_signed_out_elsewhere_can_do_nothing(monkeypatch, fixtures):
+@pytest.mark.parametrize("ends", ["a new hash", "a restart"])
+def test_a_session_that_has_ended_meanwhile_can_do_nothing(monkeypatch, fixtures, ends):
     at = _open(monkeypatch)
     at.button(key="bc_check").click().run()
     _tick(at, "bc_yes_").check().run()
-    monkeypatch.setattr(O, "_claims", dict)
+    if ends == "a restart":
+        monkeypatch.setattr(O, "_STAMP_KEY", b"another process")
+    else:
+        at.secrets[O.HASH_SECRET] = HASH.replace(TAIL, "A" * 43)
     _button(at, "bc_generate_").click().run()
-    assert "Sign in with the owner" in _text(at) and "/book" not in fixtures.paths()
+    assert "Only the owner can create booking codes" in _text(at) and not at.multiselect and "/book" not in fixtures.paths()
+    assert not [k for k in _session(at) if k.startswith("bc_")]                   # and nothing of it waits for the next one
+
+
+def test_a_session_that_ends_between_the_tap_and_the_request_pays_nothing(monkeypatch, fixtures):
+    """The page is open and the tap was accepted: the booking steps ask once more themselves."""
+    at = _open(monkeypatch)
+    at.button(key="bc_check").click().run()
+    _tick(at, "bc_yes_").check().run()
+    normal, asked = O.check, []
+    monkeypatch.setattr(O, "check", lambda: asked.append(1) or (normal() if len(asked) == 1 else O.Access(O.SIGNED_OUT, "closed")))
+    _button(at, "bc_generate_").click().run()
+    assert not at.exception and len(asked) > 1 and "/book" not in fixtures.paths()
 
 
 def test_the_search_finds_other_picks_of_the_pool(monkeypatch, fixtures):
@@ -346,12 +650,12 @@ def test_the_search_finds_other_picks_of_the_pool(monkeypatch, fixtures):
 
 def test_new_builder_picks_replace_those_of_the_last_visit(monkeypatch, fixtures):
     def visit(legs, kept):
-        monkeypatch.setattr(O, "_claims", lambda: dict(IDENTITY))
         monkeypatch.setattr(A, "pool", lambda *a, **k: pd.DataFrame([EPL, NBA], columns=A.COLS))
         at = AppTest.from_file(PAGE, default_timeout=60)
         for k, v in SECRETS.items():
             at.secrets[k] = v
         at.session_state["acc_legs"], at.session_state["bc_kept_picks"] = legs, kept
+        at.session_state[O.SESSION] = bytearray(O._stamp(HASH))                   # signed in, and back from another page
         return at.run().multiselect(key="bc_picks").value
     kept = {"builder": [EPL["key"]], "picks": [EPL["key"], NBA["key"]]}
     assert visit([EPL["key"]], kept) == [EPL["key"], NBA["key"]]                  # added here on the last visit
@@ -359,13 +663,12 @@ def test_new_builder_picks_replace_those_of_the_last_visit(monkeypatch, fixtures
 
 
 # ---------------------------------------------------------------- the rest of the app stays as it is
-def test_the_app_stays_open_without_google_and_only_this_page_is_closed(monkeypatch, db_path, fixtures):
-    monkeypatch.setattr(O, "_claims", dict)
+def test_the_app_stays_open_without_the_setting_and_only_this_page_is_closed(monkeypatch, db_path, fixtures):
     at = AppTest.from_file(APP, default_timeout=60).run()
-    assert not at.exception and "Sign in with Google" not in _text(at)
+    assert not at.exception and "Owner's password" not in _text(at)
     for name in ("accumulator", "mixed_slip", "terminal_predictions"):
         at.switch_page(f"app_pages/{name}.py").run()
-        assert not at.exception and "Google" not in _text(at)
+        assert not at.exception and "Owner's password" not in _text(at)
     at.switch_page("app_pages/booking_codes.py").run()
     assert not at.exception and "Booking codes are switched off" in _text(at)
     assert fixtures.calls == []
@@ -375,15 +678,16 @@ def test_pro_viewers_do_not_have_the_page(monkeypatch):
     from nba_edge import access
     assert not access.page_allowed("booking_codes", access.PRO) and access.page_allowed("booking_codes", access.PERSONAL)
     monkeypatch.setattr(access, "current_role", lambda: access.PRO)
-    at = _open(monkeypatch)
+    at = _open(monkeypatch, password=None)
     assert "personal workspace" in at.error[0].value and not at.multiselect
 
 
-def test_the_sign_in_is_used_by_this_page_only():
+def test_the_password_is_used_by_this_page_only_and_google_is_gone():
     for path in [ROOT / "streamlit_app.py", *(ROOT / "nba_edge").rglob("*.py"), *(ROOT / "app_pages").glob("*.py")]:
         src = path.read_text(encoding="utf-8")
-        if path.name != "booking_codes.py":
-            assert "st.login" not in src and "st.logout" not in src, path
+        assert not any(x in src for x in ("st.login", "st.logout", "st.user", "accounts.google.com", "BOOKING_OWNER_EMAIL")), path
         if path.name not in ("booking_codes.py", "owner.py"):
-            assert "st.user" not in src, path
+            assert O.HASH_SECRET not in src and "booking import owner" not in src, path
+    needed = (ROOT / "requirements.txt").read_text(encoding="utf-8").lower()
+    assert "argon2-cffi==" in needed and "authlib" not in needed and "httpx" not in needed
     assert BOOK == "onexbet_gh" and C.CREDITS_PER_CODE == 2

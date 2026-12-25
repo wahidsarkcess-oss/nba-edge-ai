@@ -2,7 +2,8 @@
 
 Every HTTP call is mocked: ``provider`` below stands in for ``requests.get``, ``post`` and ``put``, for the code provider and for
 GitHub, and a call it does not expect fails the test. No test can reach either, spend a credit or create a code. All names,
-keys and addresses are made up. The lasting record has its own tests in test_booking_ledger.py.
+keys and addresses are made up. The lasting record has its own tests in test_booking_ledger.py, the owner's password in
+test_booking_owner.py.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 NOW = datetime(2030, 1, 5, 12, 0, tzinfo=UTC)
 T = pd.Timestamp("2030-01-05T20:00:00Z")
 KEY = "mbc_test_0123456789abcdef"
-OWNER = "owner@example.com"
+OWNER = "owner@example.com"          # an address: it has no business in the record or in any answer
 BOOK = "onexbet_gh"
 REPO, TOKEN = "someone/private-record", "github_test_0123456789"
 
@@ -232,89 +233,7 @@ def _yes(review, **k) -> W.Confirmation:
     return W.Confirmation(review.id, accepts_cost=True, **k)
 
 
-# ---------------------------------------------------------------- who may use it
-AUTH = {"redirect_uri": "https://app.example/oauth2callback", "cookie_secret": "x" * 40, "client_id": "id-1",
-        "client_secret": "s", "server_metadata_url": O.GOOGLE_METADATA}
-IDENTITY = {"is_logged_in": True, "iss": "https://accounts.google.com", "aud": "id-1", "email": OWNER, "email_verified": True}
-
-
-class _User(dict):
-    def to_dict(self):
-        return dict(self)
-
-
-def _session(monkeypatch, secrets=None, who=None):
-    monkeypatch.setattr(O.st, "secrets", {O.OWNER_SECRET: OWNER, "auth": AUTH} if secrets is None else secrets)
-    monkeypatch.setattr(O.st, "user", _User(IDENTITY if who is None else who))
-    return O.check()
-
-
-def test_the_verified_owner_is_let_in(monkeypatch):
-    who = _session(monkeypatch)
-    assert who.ok and who.email == OWNER
-    O.require()
-    assert _session(monkeypatch, who={**IDENTITY, "email": " Owner@Example.COM "}).ok      # capitals don't matter
-    assert _session(monkeypatch, who={**IDENTITY, "iss": "accounts.google.com"}).ok
-
-
-@pytest.mark.parametrize(("change", "state"), [
-    ({"is_logged_in": False}, O.SIGNED_OUT), ({"is_logged_in": "true"}, O.SIGNED_OUT),
-    ({"email": "someone@example.com"}, O.NOT_OWNER), ({"email": f"x{OWNER}"}, O.NOT_OWNER),
-    ({"email_verified": False}, O.UNVERIFIED), ({"email_verified": None}, O.UNVERIFIED),
-    ({"email_verified": "true"}, O.UNVERIFIED), ({"email": ""}, O.UNVERIFIED), ({"email": None}, O.UNVERIFIED),
-    ({"iss": "https://evil.example"}, O.NOT_OWNER), ({"iss": None}, O.NOT_OWNER), ({"aud": "another-app"}, O.NOT_OWNER)])
-def test_everyone_else_is_refused(monkeypatch, change, state):
-    who = _session(monkeypatch, who={**IDENTITY, **change})
-    assert (who.state, who.ok, who.email) == (state, False, None)
-    assert OWNER not in who.message                                       # the owner's address is not given away
-    with pytest.raises(O.NotOwner):
-        O.require()
-
-
-def test_nobody_is_signed_in_without_an_identity(monkeypatch):
-    assert _session(monkeypatch, who={}).state == O.SIGNED_OUT
-
-    class Broken:
-        def to_dict(self):
-            raise RuntimeError("no session")
-    monkeypatch.setattr(O.st, "user", Broken())
-    assert O.check().state == O.SIGNED_OUT
-
-
-@pytest.mark.parametrize("secrets", [
-    {}, {"auth": AUTH}, {O.OWNER_SECRET: "", "auth": AUTH}, {O.OWNER_SECRET: "  ", "auth": AUTH},
-    {O.OWNER_SECRET: "not an address", "auth": AUTH}, {O.OWNER_SECRET: f"{OWNER}, b@example.com", "auth": AUTH},
-    {O.OWNER_SECRET: ["a@example.com"], "auth": AUTH}, {O.OWNER_SECRET: OWNER}, {O.OWNER_SECRET: OWNER, "auth": "yes"},
-    *({O.OWNER_SECRET: OWNER, "auth": {k: v for k, v in AUTH.items() if k != gone}} for gone in AUTH),
-    {O.OWNER_SECRET: OWNER, "auth": {**AUTH, "server_metadata_url": "https://login.example/.well-known/openid-configuration"}},
-    {O.OWNER_SECRET: OWNER, "auth": {**AUTH, "redirect_uri": "https://app.example/"}},
-    {O.OWNER_SECRET: OWNER, "auth": {**AUTH, "cookie_secret": "short"}}])
-def test_a_missing_or_wrong_setting_closes_the_door_even_for_the_owner(monkeypatch, secrets):
-    who = _session(monkeypatch, secrets)
-    assert who.state == O.NOT_CONFIGURED and not who.ok
-    assert OWNER not in who.message and AUTH["cookie_secret"] not in who.message
-
-
-def test_unreadable_secrets_or_a_missing_package_close_the_door(monkeypatch):
-    class Broken:
-        def get(self, *_):
-            raise FileNotFoundError("no secrets")
-    assert _session(monkeypatch, Broken()).state == O.NOT_CONFIGURED
-    monkeypatch.setattr(O.importlib.util, "find_spec", lambda name: None)
-    assert "Authlib" in _session(monkeypatch).message
-
-
-def test_the_passwords_do_not_open_it(monkeypatch):
-    """The Personal / Pro password system knows nothing of the owner, and the owner check nothing of the passwords."""
-    from nba_edge import access
-    monkeypatch.setenv("NBA_EDGE_APP_PASSWORD", "personal")
-    monkeypatch.setattr(access.st, "session_state", {access.ROLE_KEY: access.PERSONAL, "_gate_ok": True})
-    assert not _session(monkeypatch, who={"is_logged_in": False}).ok
-    src = (ROOT / "nba_edge/booking/owner.py").read_text(encoding="utf-8")
-    assert "session_state" not in src and "import access" not in src and "query_params" not in src
-    assert "booking" not in (ROOT / "nba_edge/access.py").read_text(encoding="utf-8").lower()
-
-
+# ---------------------------------------------------------------- who may use it (the password: test_booking_owner.py)
 def test_every_step_asks_who_it_is_and_nothing_is_sent_for_others(provider):
     def nobody():
         raise O.NotOwner("no")
@@ -379,7 +298,7 @@ def test_no_key_or_address_is_written_in_the_code():
     import re
     for path in [*sorted((ROOT / "nba_edge/booking").glob("*.py")), ROOT / "app_pages/booking_codes.py", ROOT / "docs/BOOKING_CODES.md"]:
         src = path.read_text(encoding="utf-8")
-        assert not re.search(r"mbc_live_\w{8,}|GOCSPX-\w+|\d{6,}-\w+\.apps\.googleusercontent", src), path
+        assert not re.search(r"mbc_live_\w{8,}|\$argon2\w+\$v=\d+\$[^$\s]+\$[A-Za-z0-9+/]{11,}", src), path
         assert not re.search(r"[\w.]+@(gmail|yahoo|outlook)\.", src), path
         assert not re.search(r"\bprint\(", src) and "logging" not in src, path
 
@@ -764,9 +683,17 @@ def test_no_bookmaker_login_and_no_way_to_bet():
         src = path.read_text(encoding="utf-8")
         names = {n.id for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Name)} | \
                 {n.attr for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Attribute)}
-        assert not [n for n in names if re.search(r"password|stake|deposit|wallet|balance|withdraw", n, re.IGNORECASE)], path
+        assert not [n for n in names if re.search(r"stake|deposit|wallet|balance|withdraw", n, re.IGNORECASE)], path
         hosts = set(re.findall(r"https?://([\w.-]+)", src))
-        assert hosts <= {"api.managebetcodes.app", "managebetcodes.app", "accounts.google.com", "api.github.com"}, path
+        assert hosts <= {"api.managebetcodes.app", "managebetcodes.app", "api.github.com"}, path
+        # the one password is the owner's, for this page. It is known in one file, and that file can't send it anywhere
+        if path.name != "owner.py":
+            assert not [n for n in names if re.search(r"password", n, re.IGNORECASE)], path
+        else:
+            modules = {(n.module or "") if isinstance(n, ast.ImportFrom) else a.name for n in ast.walk(ast.parse(src))
+                       if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+            assert modules == {"__future__", "argon2", "argon2.exceptions", "collections.abc", "dataclasses", "hashlib", "hmac",
+                               "importlib.util", "math", "os", "re", "streamlit", "threading", "time"} and hosts == set()
 
 
 def test_nothing_is_predicted_and_the_apps_data_is_not_touched():

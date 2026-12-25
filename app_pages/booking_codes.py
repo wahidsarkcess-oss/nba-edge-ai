@@ -1,8 +1,8 @@
 """Booking Codes (owner only): one booking code for picks of the accumulator pool, through the Manage Bet Codes API.
 
-The page asks for the owner's Google account before it shows or does anything (``nba_edge.booking.owner``; the Personal and
-Pro passwords are not involved and do not open it). Then: choose picks from the Accumulator Builder's pool, check them at
-the bookmaker, compare every fixture, market and price, confirm the cost, and get the code. The rules are in
+The page asks for the owner's password before it shows or does anything (``nba_edge.booking.owner``; the Personal and Pro
+passwords are not involved and do not open it). Then: choose picks from the Accumulator Builder's pool, check them at the
+bookmaker, compare every fixture, market and price, confirm the cost, and get the code. The rules are in
 ``nba_edge.booking.workflow``. Paid requests are written in a private record of their own (``nba_edge.booking.ledger``), so that
 none is sent twice, also after a restart; without that record the page asks for no code. Nothing here predicts or touches the
 app's data; nothing signs in to a bookmaker, stakes money or places a bet.
@@ -31,6 +31,7 @@ access.require("internal_pages")
 KEY_SECRET = "MBC_API_KEY"
 PICKED, KEPT, PREPARED = "bc_picks", "bc_kept_picks", "bc_prepared"
 NOTICE, LAST = "bc_notice", "bc_last"        # what the last tap came to; the last outcome, in case it could not be saved
+DOOR = "_booking_door"                       # what the password form has to remember, see _book()
 LISTED = 40                                  # matches offered at once by the search box
 OUTCOMES = {"home": "Home", "draw": "Draw", "away": "Away", "over": "Over", "under": "Under", "yes": "Yes", "no": "No",
             "1X": "1X (home or draw)", "12": "12 (home or away)", "X2": "X2 (draw or away)"}
@@ -40,39 +41,70 @@ def _e(x) -> str:
     return html.escape(str(x))
 
 
-# ---------------------------------------------------------------- who is asking (before anything else)
-def _sign_in_panel(who: owner.Access) -> None:
-    with glass.panel("bc_lock"):
-        st.markdown("**:material/lock: Owner only**")
-        st.write(who.message)
-        if who.state == owner.NOT_CONFIGURED:
+# ---------------------------------------------------------------- who is asking (before anything else, see the end of this file)
+def _book() -> dict:
+    """What this session's password form remembers: how often it was sent, the last answer, and what is still to be said.
+
+    It is one object that is changed in place. A second tap starts a second run while the first may still be checking, and from
+    then on Streamlit ends the first one at its next access to st.session_state."""
+    return st.session_state.setdefault(DOOR, {"tries": 0, "answer": "", "say": ""})
+
+
+def _field(book: dict) -> str:
+    """The name of the password field. Every try gets another one, so the next field is new and empty."""
+    return f"_booking_typed_{book['tries']}"
+
+
+def _try(field: str) -> None:
+    """"Sign in" was tapped. Streamlit calls this before it runs any part of the app, and has put what was typed in the session's
+    data by then, as it does with the value of every field. So the text is taken out of there first, and checked after that."""
+    entered, book = st.session_state.pop(field, None), _book()
+    with owner.TURN:                             # a second tap waits here for the answer to the first: its own field is empty
+        if field == _field(book):
+            now = owner.sign_in(entered or "")
+            book["tries"] += 1
+            book["answer"] = "" if now.ok else now.message
+        book["say"] = book["answer"]
+
+
+def _door(who: owner.Access) -> None:
+    """The closed page: the password form, or what is missing in Secrets. Whatever the page kept for an earlier sign-in goes,
+    however that ended; the Builder's picks are not the page's and stay."""
+    for name in [k for k in st.session_state if str(k).startswith("bc_")]:
+        del st.session_state[name]
+    if who.state == owner.NOT_CONFIGURED:
+        with glass.panel("bc_lock"):
+            st.markdown("**:material/lock: Owner only**")
+            st.write(who.message)
             st.caption("The owner sets this up once in Streamlit Secrets: see docs/BOOKING_CODES.md. The rest of the app is "
                        "not affected.")
-        elif who.state == owner.SIGNED_OUT:
-            st.button("Sign in with Google", key="bc_login", type="primary", icon=":material/login:", on_click=st.login)
-            st.caption("Google brings you back to the start of the app. If the app asks for its password again, enter it and "
-                       "open this page once more. Your Builder picks are kept on this device.")
-        else:
-            st.button("Use another account", key="bc_logout", icon=":material/logout:", on_click=st.logout)
+        return
+    book = _book()
+    field = _field(book)
+    with st.form(f"booking_login_{book['tries']}", clear_on_submit=True):      # the browser empties the field once it has sent it
+        st.markdown("**:material/lock: Owner only**")
+        st.write(who.message)
+        st.text_input("Owner's password", type="password", autocomplete="current-password", key=field)
+        st.form_submit_button("Sign in", type="primary", icon=":material/login:", width="stretch", on_click=_try, args=(field,))
+        if book["say"]:
+            st.error(book["say"])
+        st.caption("This page has a password of its own: the one that opens the app doesn't work here. You stay signed in until "
+                   "you sign out, close or reload the app, or the app restarts.")
+    book["say"] = ""                             # said once, not at every later visit
 
 
-WHO = owner.check()
-if not WHO.ok:
-    _sign_in_panel(WHO)
-    st.stop()
+def _head(who: owner.Access) -> None:
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.caption(who.message)
+        st.button("Sign out", key="bc_logout", icon=":material/logout:", type="tertiary", on_click=owner.sign_out)
+    st.caption("Turn picks from your accumulator pool into one booking code. A code only fills a betslip: you check it and decide "
+               "at the bookmaker yourself. **Informational only - not betting advice.**")
 
 
-NOW = datetime.now(UTC)
-with st.container(horizontal=True, vertical_alignment="center"):
-    st.caption(f"Signed in as {WHO.email}")
-    st.button("Sign out", key="bc_logout", icon=":material/logout:", type="tertiary", on_click=st.logout)
-st.caption("Turn picks from your accumulator pool into one booking code. A code only fills a betslip: you check it and decide "
-           "at the bookmaker yourself. **Informational only - not betting advice.**")
-
-
+# ---------------------------------------------------------------- the key and the private record
 @st.cache_data(ttl=30, show_spinner="Reading your booking record...")
-def _records() -> list[L.Record]:
-    return DESK.ledger.records()              # for showing only: a paid request always reads the record itself
+def _records(_desk: W.BookingDesk) -> list[L.Record]:
+    return _desk.ledger.records()             # for showing only: a paid request always reads the record itself
 
 
 def _reload(kind: str = "", text: str = "") -> None:
@@ -83,38 +115,40 @@ def _reload(kind: str = "", text: str = "") -> None:
     st.rerun()
 
 
-try:
-    CLIENT = C.ManageBetCodes(owner.secret(KEY_SECRET) or "")
-except ValueError:
-    st.error(f"Booking codes need your Manage Bet Codes API key. Add {KEY_SECRET} in Streamlit Secrets.",
-             icon=":material/key_off:")
-    st.stop()
-try:
-    DESK = W.BookingDesk(CLIENT, owner.require, L.from_settings(owner.secret))
-    RECORDS = _records()
-except L.LedgerMissing as exc:
-    with glass.panel("bc_new_record"):
-        st.markdown("**:material/lock: Your private booking record**")
-        st.write(f"{exc} It remembers every paid request, so that none is paid twice.")
-        st.warning("Make it only if this is the first time. If you have used this page before, the old record is gone: look in the "
-                   "private repository's history first, because it may hold a request that is still open.", icon=":material/history:")
-        first = st.checkbox("This is the first time, or I know why the old record is gone.", key="bc_first")
-        if st.button("Make the booking record", key="bc_make", type="primary", icon=":material/note_add:", disabled=not first):
-            try:
-                owner.require()
-                DESK.ledger.create()
-            except (L.LedgerUnavailable, owner.NotOwner) as problem:
-                st.error(str(problem), icon=":material/error:")
-            else:
-                _reload("success", "Your booking record is ready.")
-    st.stop()
-except L.LedgerUnavailable as exc:
-    st.error(f"No code can be made right now. {exc}", icon=":material/lock:")
-    st.caption("The private booking record keeps you from paying twice, so nothing is paid without it. The set-up is in "
-               "docs/BOOKING_CODES.md.")
-    if st.button("Try again", key="bc_retry", icon=":material/refresh:"):
-        _reload()
-    st.stop()
+def _set_up() -> tuple[W.BookingDesk, list[L.Record]] | None:
+    """The booking steps and what the record holds; None if something they need is missing, after saying what."""
+    try:
+        client = C.ManageBetCodes(owner.secret(KEY_SECRET) or "")
+    except ValueError:
+        st.error(f"Booking codes need your Manage Bet Codes API key. Add {KEY_SECRET} in Streamlit Secrets.",
+                 icon=":material/key_off:")
+        return None
+    try:
+        desk = W.BookingDesk(client, owner.require, L.from_settings(owner.secret))
+        return desk, _records(desk)
+    except L.LedgerMissing as exc:
+        with glass.panel("bc_new_record"):
+            st.markdown("**:material/lock: Your private booking record**")
+            st.write(f"{exc} It remembers every paid request, so that none is paid twice.")
+            st.warning("Make it only if this is the first time. If you have used this page before, the old record is gone: look in "
+                       "the private repository's history first, because it may hold a request that is still open.",
+                       icon=":material/history:")
+            first = st.checkbox("This is the first time, or I know why the old record is gone.", key="bc_first")
+            if st.button("Make the booking record", key="bc_make", type="primary", icon=":material/note_add:", disabled=not first):
+                try:
+                    owner.require()
+                    desk.ledger.create()
+                except (L.LedgerUnavailable, owner.NotOwner) as problem:
+                    st.error(str(problem), icon=":material/error:")
+                else:
+                    _reload("success", "Your booking record is ready.")
+    except L.LedgerUnavailable as exc:
+        st.error(f"No code can be made right now. {exc}", icon=":material/lock:")
+        st.caption("The private booking record keeps you from paying twice, so nothing is paid without it. The set-up is in "
+                   "docs/BOOKING_CODES.md.")
+        if st.button("Try again", key="bc_retry", icon=":material/refresh:"):
+            _reload()
+    return None
 
 
 # ---------------------------------------------------------------- 1. the picks
@@ -352,4 +386,16 @@ def page() -> None:
     _history()
 
 
-page()
+# ---------------------------------------------------------------- the order of it all; above are only the steps
+# Every way through the page ends here and none with st.stop(). If something else is tapped while the page is still loading after
+# "Sign in", or the connection drops, the browser sends what was typed once more, and _try() is not called for that. The app deletes
+# this copy before it opens a page (_drop_copies() in nba_edge/ui/password_gate.py). Should that ever fail, Streamlit drops it with
+# the values of all fields that are gone, at the end of the run or when another page opens, but not after st.stop().
+WHO, NOW = owner.check(), datetime.now(UTC)
+if not WHO.ok:
+    _door(WHO)
+else:
+    _head(WHO)
+    if ready := _set_up():
+        DESK, RECORDS = ready
+        page()

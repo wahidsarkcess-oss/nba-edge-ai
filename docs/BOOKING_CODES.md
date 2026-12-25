@@ -1,29 +1,46 @@
 # Booking codes (owner only)
 
 The page **Booking Codes** (menu: View more, Accumulator Lab) turns picks of the Accumulator Builder's pool into one booking
-code, through the Manage Bet Codes API. Only one Google account, the owner's, can use it. The rest of the app stays as open as
-it was, and the Personal and Pro passwords are unchanged.
+code, through the Manage Bet Codes API. It has a password of its own, the owner's, and shows nothing without it. The rest of the
+app stays as open as it was, and the Personal and Pro passwords are unchanged.
 
 A code only fills a betslip. The app never signs in to a bookmaker, stakes money or places a bet.
 
-## Set it up from a phone
+## Set it up
 
-You need four things: a Google sign-in, a Manage Bet Codes key, a private booking record, and the app's Secrets. Keep the
-values in Secrets only. This repository is public, so never put them in a file, an issue or a commit.
+You need four things: the owner's password, a Manage Bet Codes key, a private booking record, and the app's Secrets. The first
+one needs a computer, once, for a few minutes. The rest works on a phone too. None of the set-up needs a Google Cloud project or
+a payment card.
 
-`YOUR-APP` below is the first part of your app's address, `https://YOUR-APP.streamlit.app`.
+Keep the values in Secrets only. This repository is public, so never put them in a file, an issue or a commit, and never send them
+in a chat or a screenshot.
 
-### 1. Google sign-in (free)
+### 1. The owner's password
 
-1. Open `https://console.cloud.google.com` in the browser, signed in with the account that will be the owner. Turn on
-   **Desktop site** in the browser's menu if buttons are missing.
-2. Make a project, for example "NBA Edge".
-3. Search for **Google Auth Platform**, open it and press **Get started**. Give the app a name, choose **External**, and enter
-   your email address where it asks for one.
-4. Under **Audience**, leave the app in **Testing** and add your own address as a **test user**.
-5. Under **Clients**, press **Create client** and choose **Web application**. Under **Authorized redirect URIs** add
-   `https://YOUR-APP.streamlit.app/oauth2callback`.
-6. Copy the **Client ID** and the **Client secret**.
+The app never gets the password itself, only a **hash**: a long line worked out from it, which can check the password but can't be
+turned back into it. You make that line on your own computer.
+
+1. Think of a password that you use nowhere else, with at least 15 characters. Four or five random words are good, for example
+   words from five random pages of a book. Keep it in your password manager.
+2. On the computer that has the project, open PowerShell and run these lines, one after the other:
+
+   ```powershell
+   cd C:\Users\delln\nba-edge-ai
+   .\.venv\Scripts\Activate.ps1
+   git pull
+   python -m pip install argon2-cffi==25.1.0
+   python scripts/booking_password_hash.py
+   ```
+
+3. Type the password twice. Nothing shows while you type. The script then puts one line on the clipboard,
+   `BOOKING_OWNER_PASSWORD_HASH = "..."`. It shows neither the password nor the line, saves nothing and sends nothing.
+4. Paste the line into the app's Secrets right away (part 4 below), and copy some other word afterwards. If Windows keeps a
+   clipboard history (Windows key and V), delete the line there too.
+
+Any other computer with Python works as well: `scripts/booking_password_hash.py` needs nothing else of the project.
+
+Treat the hash like the password. Whoever has it can try out passwords on a fast computer of their own, without the waits the app
+makes them take. Never let a website make it for you: that website would see your password.
 
 ### 2. Manage Bet Codes key
 
@@ -48,34 +65,30 @@ When the token expires, the page stops with a message. Make a new token and repl
 
 ### 4. The app's Secrets
 
-On `https://share.streamlit.io`, open the app's menu (three dots), **Settings**, **Secrets**. Put the first four lines **above**
-every line that starts with `[`, and the `[auth]` part at the very end. Leave everything that is there already.
+On `https://share.streamlit.io`, open the app's menu (three dots), **Settings**, **Secrets**. Put these four lines **above** every
+line that starts with `[`. Leave everything that is there already, and press **Save**.
 
 ```toml
-BOOKING_OWNER_EMAIL = "you@example.com"      # the one Google account that may use the page
+BOOKING_OWNER_PASSWORD_HASH = "$argon2id$..."      # the whole line from part 1, pasted as it is
 MBC_API_KEY = "<your Manage Bet Codes key>"
 BOOKING_LEDGER_REPO = "your-github-name/nba-edge-booking-record"
 BOOKING_LEDGER_TOKEN = "<the token for that repository only>"
-
-[auth]
-redirect_uri = "https://YOUR-APP.streamlit.app/oauth2callback"
-cookie_secret = "<at least 32 random characters: letters and digits>"
-client_id = "<Client ID from Google>"
-client_secret = "<Client secret from Google>"
-server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
 ```
 
-`cookie_secret` protects the sign-in. Make it long and random, use it nowhere else, and never copy one from a guide.
+The page needs nothing else. `BOOKING_OWNER_EMAIL` and an `[auth]` part (`redirect_uri`, `cookie_secret`, `client_id`,
+`client_secret`, `server_metadata_url`) belonged to the Google sign-in that this password replaces. The app no longer reads
+them, so you can delete them.
 
-If something is missing or wrong, the page stays closed and names the setting, never its value.
+If something is missing or wrong, the page stays closed and names the setting, never its value. If it says that the `argon2-cffi`
+package is not installed yet, wait a few minutes: Streamlit installs it by itself after the update. If the message stays, reboot the
+app once (menu with the three dots, **Reboot**).
 
 The first time, the page asks you to press **Make the booking record**. While it does, it tries out that GitHub refuses outdated
 changes, because the protection rests on that.
 
 ## Use it
 
-1. Pick legs in the Accumulator Builder as always, then open **Booking Codes** and press **Sign in with Google**. Google brings
-   you back to the start of the app; if it asks for the app's password again, enter it and open the page once more.
+1. Pick legs in the Accumulator Builder as always, then open **Booking Codes**, enter the owner's password and press **Sign in**.
 2. **Check selections** finds every pick at the bookmaker. This makes no code; it uses data lookups (see the costs below).
 3. Compare each match, market and price with your pick.
 4. Tick the box and press **Generate Booking Code**. This spends 2 credits. If the same picks already have a code, a second box
@@ -83,6 +96,59 @@ changes, because the protection rests on that.
 5. Load the code in the bookmaker's app and compare everything again before you do anything with it.
 
 If one pick is unclear, no code is made: remove that pick and check again. If any odds move after the check, no code is made.
+
+## Sign in, sign out, change the password
+
+**Sign in.** Enter the owner's password on the page. The field is empty again as soon as you press **Sign in**, whether the
+password was right or not. Signing in only opens the page: it asks for no code, costs nothing and sends nothing to the provider.
+You stay signed in while you move around the app in the same tab. When you reload or close it, when the phone drops the connection
+for longer, or when the app restarts or is updated, the page asks for the password again. The app saves no sign-in on your phone or
+computer.
+
+**Sign out.** Press **Sign out** at the top of the page. It closes the page in this tab and forgets the picks, the check and the
+ticks of this visit. Your Builder picks and the booking record stay. Other tabs and devices stay signed in.
+
+**Change the password.** Make a new line with the script, as in part 1, put it in Secrets in place of the old one, and press
+**Save**. Once the change has reached the app, usually within a minute, the old password stops working and everybody is signed out,
+on every device. Do this whenever somebody else may have seen the password or its hash. If you forget the password, do the same:
+nobody can read it back, and nobody needs to. The booking record is not touched by it.
+
+## What this password can and can't do
+
+It is a simple solution for one owner, meant to be replaced once accounts with a second factor are worth the effort.
+
+* **One password, no second factor.** Whoever knows it is the owner for this page, and the app can't tell who it was.
+* **Wrong passwords.** After five wrong ones in a row everybody has to wait before the next try, in every tab and on every
+  device: 1 minute, then 2, 4, 8, and 15 at most. During a wait even the right password is refused. Who is signed in already is
+  not affected.
+* **Where that is counted.** In the memory of the running app only, so a restart or an update starts it at zero. No list of
+  tries is kept, and nobody is told about them. A long password is the real protection.
+* **Somebody can keep you waiting.** Whoever can open the page can type wrong passwords and make you wait too. The app's own
+  password (`NBA_EDGE_APP_PASSWORD`) keeps strangers away from the page in the first place. A reboot of the app ends a wait.
+* **On its way.** The password goes to the app over an encrypted connection. As on any website, whoever runs the server could read
+  it there, so use it nowhere else. The next part says how long it stays.
+* **Two other doors.** Whoever can change the app's code on GitHub, or its Secrets on Streamlit, needs no password. Protect both
+  accounts with a second factor.
+* **An open tab stays signed in.** There is no automatic sign-out. Press **Sign out** on a computer that others use.
+
+## What happens to the password you type
+
+* **In your browser** it stands in the field until you press **Sign in**, shown as dots unless you tap the eye beside it. Then the
+  page empties the field. The password is in no address, and the page keeps no copy of it in the browser. If your phone offers to
+  remember it, that is your choice.
+* **In your session on the server.** Streamlit, which the app runs on, puts the text of every field in the data of your session
+  (`st.session_state` is the part of it that a page can read), and so also the password. The app can't prevent that. It takes the
+  password out of there before it does anything else, and checks it only then. That goes for wrong passwords too. If you tap
+  something else while the page is still loading, or the connection drops just then, your browser sends the password once more,
+  even after a restart of the app. The app deletes that copy before it does anything else.
+* **What the app can't take away.** Streamlit holds the message that brought the password while it builds the page, and its web
+  server holds your last message until the next one comes: so until your next tap, or until you close the page. Python clears away
+  what is left of it from time to time, not at once, and it can't wipe it: bits can stay in the server's memory until something
+  else is written there, or until the app restarts. No page shows any of this.
+* **Nowhere else.** The app writes the password in no log, file, database or message, not in the booking record either, and
+  sends it to nobody.
+
+The app's own password box works in the same way: see part 5 of `docs/CLOUD_DEPLOYMENT.md`.
 
 ## What it costs
 
@@ -138,11 +204,11 @@ Nothing else ends a block: no waiting, no restart, no new check. Other picks are
 * **The provider's own lock:** the request carries an `Idempotency-Key` made from the booking and the number of the attempt, so it
   is the same from any process. The provider documents that it keeps such a key for 24 hours and does not run it twice.
 
-The file holds, for each paid request: a fingerprint of the booking, the attempt's number, the bookmaker, the picks as text, the odds,
-the time, the outcome, the code, the credits and the provider's numbers. It never holds the API key, a token, your email address or
-anything about bets. You can read it, and so can anyone you add to the repository and anyone who has the token. It is not
-encrypted. Every version stays in the repository's history. Once the file holds 300 requests, settled ones older than 30 days leave
-it; an open one never does.
+The file holds, for each paid request: a fingerprint of the booking, the attempt's number, the bookmaker, the picks as text, the
+odds, the time, the outcome, the code, the credits and the provider's numbers. It never holds the API key, a token, the
+password, its hash or anything about bets. You can read it, and so can anyone you add to the repository and anyone who has the
+token. It is not encrypted. Every version stays in the repository's history. Once the file holds 300 requests, settled ones
+older than 30 days leave it; an open one never does.
 
 The app refuses a repository that is public, or that is the one with the app's own data. Streamlit's documentation says that
 Community Cloud apps "do not guarantee the persistence of local file storage", so a file beside the app would not have worked.
@@ -153,6 +219,12 @@ new one, because the old one may have held an open request.
 
 ## Where it is in the code
 
-`nba_edge/booking/owner.py` (who), `client.py` (the six API calls), `workflow.py` (the rules), `ledger.py` (the lasting record) and
-`app_pages/booking_codes.py` (the page). In `tests/test_booking_codes.py`, `tests/test_booking_ledger.py` and
-`tests/test_booking_page.py` every call to the provider and to GitHub is mocked.
+`nba_edge/booking/owner.py` (the owner's password), `client.py` (the six API calls), `workflow.py` (the rules), `ledger.py` (the
+lasting record), `app_pages/booking_codes.py` (the page) and `scripts/booking_password_hash.py` (makes the hash). The tests are
+`tests/test_booking_owner.py`, `test_booking_codes.py`, `test_booking_ledger.py` and `test_booking_page.py`. Every call to the
+provider and to GitHub is mocked there, and the password is made up.
+
+`_try()` in the page takes a typed password out of the session, and `_drop_copies()` in `nba_edge/ui/password_gate.py` deletes one
+that was sent twice. `test_booking_page.py` and `test_password_gate.py` check that in Streamlit's own data, where a page can't look.
+How Streamlit keeps and drops the text of a field can change with its version, so run these tests before you raise the version in
+`requirements.txt`.

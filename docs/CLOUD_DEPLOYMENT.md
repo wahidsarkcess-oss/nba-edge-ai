@@ -76,9 +76,22 @@ GitHub Actions (scheduled)          GitHub release "data-store" (private)       
    in keeps access until it is closed or the app restarts (reboot the app to revoke everyone at once). See
    `nba_edge/access.py`.
 
-   The owner-only Booking Codes page has its own secrets (`BOOKING_OWNER_EMAIL`, `MBC_API_KEY`, `BOOKING_LEDGER_REPO`,
-   `BOOKING_LEDGER_TOKEN` and an `[auth]` section) and keeps its record in a separate private repository, never in the data store:
-   see `docs/BOOKING_CODES.md`. Without them that page stays closed and the rest of the app works as before.
+   What is typed in that password box (`nba_edge/ui/password_gate.py`) is taken out of the session before it is compared,
+   whether it is right or wrong, and compared once, however often *Enter* is tapped. The browser's field is empty as soon as the
+   password was sent. The app writes it in no log, file, database or address and never sends it back to the browser. After a wrong
+   password the session has to wait 2, 4, 8, 16, then 30 seconds; a password sent before that is not checked. The limits:
+
+   * Whoever reloads the page starts without a wait, and no list of wrong tries is kept. So nobody can lock you out, but only
+     long passwords keep strangers from guessing: four words or more, used nowhere else.
+   * Both passwords stand in *Secrets* as plain text. Whoever can open the app's settings on Streamlit can read them.
+   * Streamlit's web server holds the browser's last message, and so the password, until the next one comes. If you tap something
+     else while the first page loads, or the connection drops just then, the browser sends the password once more. The app deletes
+     that copy before it does anything else, but Streamlit holds the message until the page is there. Python can't wipe memory.
+     No page shows any of this.
+
+   The owner-only Booking Codes page has its own secrets (`BOOKING_OWNER_PASSWORD_HASH`, `MBC_API_KEY`, `BOOKING_LEDGER_REPO`
+   and `BOOKING_LEDGER_TOKEN`) and keeps its record in a separate private repository, never in the data store: see
+   `docs/BOOKING_CODES.md`. Without them that page stays closed and the rest of the app works as before.
 
 ## Day to day
 
@@ -106,9 +119,9 @@ modules; if `streamlit_app.py` itself needed the new part, no page opened until 
 
 `nba_edge/after_update.py` runs before anything else on every page load. When a file of the package has changed, it forgets
 all of the package's modules and Streamlit's remembered results once, so the app starts from the new files as after a reboot.
-Everyone stays signed in and keeps their picked legs, and nothing stored is touched. The first page after an update takes a few
-seconds longer. Only the log setup (`nba_edge/utils/logging.py`) and Python packages from outside the app stay in memory until
-a real reboot.
+Everyone stays signed in and keeps their picked legs, and nothing stored is touched; only the owner of the Booking Codes page has to
+enter that page's password again. The first page after an update takes a few seconds longer. Only the log setup
+(`nba_edge/utils/logging.py`) and Python packages from outside the app stay in memory until a real reboot.
 
 ## Backups
 
