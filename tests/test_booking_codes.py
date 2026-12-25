@@ -326,7 +326,7 @@ def test_the_picks_of_the_pool_are_used_as_they_are(desk, provider):
 
 @pytest.mark.parametrize(("side", "market"), [
     ("home", ("result_3way", "home", None)), ("draw", ("result_3way", "draw", None)), ("away", ("result_3way", "away", None)),
-    ("dc1x", ("double_chance", "1X", None)), ("dc12", ("double_chance", "12", None)), ("dcx2", ("double_chance", "X2", None)),
+    ("dc1x", ("double_chance", "1X", None)), ("dc12", ("double_chance", "12", None)), ("dcx2", ("double_chance", "2X", None)),
     ("o05", ("total", "over", "0.5")), ("o15", ("total", "over", "1.5")), ("o25", ("total", "over", "2.5")),
     ("u35", ("total", "under", "3.5")), ("u45", ("total", "under", "4.5")), ("u55", ("total", "under", "5.5")),
     ("btts", ("btts", "yes", None))])
