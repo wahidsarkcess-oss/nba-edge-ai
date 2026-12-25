@@ -282,13 +282,14 @@ def test_days_on_the_page_are_days_in_ghana(monkeypatch, fixtures):
                 for k, t in ends.items() for x, late in (("1", pd.Timedelta(microseconds=1)), ("2", pd.Timedelta(0)))]
         at = _open(monkeypatch, rows=rows, legs=())
         seen = {name: _shown(_pills(at, "bc_when", name)) for name in B.DAYS}
-        until = _text(_pills(at, "bc_when", "Next 3 days"))
+        said = " | ".join(c.value for c in _pills(at, "bc_when", "Next 3 days").caption)
         if pd.Timestamp.now(tz=A.GH).normalize() == day:                   # else midnight came in between: once more
             break
     order = ["epl:a1", "epl:a2", "epl:b1", "epl:b2", "epl:c1", "epl:c2"]
     assert seen == {"Today": order[:1], "Next 3 days": order[:3], "Next 7 days": order[:5], "All available": order}
     last = day + pd.Timedelta(days=2)
-    assert f"**3 matches** up to {last:%a %b} {last.day}" in until and "Kick-offs are in Ghana time" in until
+    until = f"up to {last:%a}\u00a0{last:%b}\u00a0{last.day}"                                    # a phone breaks no line within the date
+    assert f"**3 matches** {until}  \n1 to 3, soonest first" in said and "Kick-offs are in Ghana time" in said
 
 
 @pytest.mark.parametrize(("size", "pages"), [(40, 4), (80, 2), (120, 2)])

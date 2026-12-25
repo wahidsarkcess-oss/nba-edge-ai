@@ -258,8 +258,8 @@ def _browse(listed: pd.DataFrame, rows: pd.DataFrame, chosen: list[str]) -> list
         number = number if number <= pages else 1             # as the switch does it when the list has become shorter
         here, before = B.page(found, number, size), (number - 1) * size
         days = B.DAYS[when]
-        until = "" if days is None else " today" if days == 1 else f" up to {B.last_day(days, NOW)}"
-        about.caption(f"**{n:,} match{'' if n == 1 else 'es'}**{until}"
+        until = "" if days is None else "today" if days == 1 else "up to " + B.last_day(days, NOW).replace(" ", "\u00a0")
+        about.caption(f"**{n:,} match{'' if n == 1 else 'es'}** {until}"      # a narrow screen breaks no line within the date
                       + (f"  \n{before + 1:,} to {before + len(here):,}, soonest first" if n > 1 else ""))
         if not n:
             st.info("No match fits these filters.", icon=":material/search_off:")
