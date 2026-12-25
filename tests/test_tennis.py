@@ -23,6 +23,7 @@ from nba_edge.leagues import tennis as T
 from nba_edge.system_operator import engine, knowledge
 from nba_edge.ui import cards
 from scripts import tennis_ratings
+from tests.test_ghana_time import late  # noqa: F401 - 23:59 today in New York
 from tests.test_navigation import _app, _go
 from tests.test_sportybet_names_shown import _all, _open, _own_files  # noqa: F401 - local files instead of the storage
 
@@ -660,9 +661,12 @@ def test_the_tennis_page_before_the_season(db_path):
     assert "No tennis match to show right now" in shown and "first days of January" in shown and "The last seven days" not in shown
 
 
-def test_today_home_search_and_the_menu(played):
-    at = _open("today")
+def test_today_home_search_and_the_menu(played, late):  # noqa: F811 - the imported fixture
+    start = T.picks(played.db).set_index("game_id").at["30-1-2", "t"]           # in 3 hours: at night that is the next day
+    day, other = ("Today", "Tomorrow") if start <= late else ("Tomorrow", "Today")
+    at = _open("today", td_day=day)
     assert any(s.value.endswith("Tennis") for s in at.subheader) and "Ana Alvarez to win" in _all(at)
+    assert "Ana Alvarez to win" not in _all(_open("today", td_day=other))
     assert "Start time not out yet" not in _all(at)                                            # its day may be a stand-in
     assert any(o.startswith("Tennis · ") for o in at.pills(key="td_show").options)
     at = _open("search", search_q="alva")
