@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator
 from datetime import datetime
+from itertools import product
 
 import pandas as pd
 
@@ -28,6 +29,7 @@ _SIDES = ("over", "under")
 _LINE = re.compile(r"\d+ \d+")                                               # "2.5", as _plain() writes it
 _RESULTS = (["to", "win"], ["win"], ["or", "draw"])                          # what follows the name of a team in a pick
 _HALF_DAY = pd.Timedelta(hours=12)
+_NOBODY = {"", "tbd", "tba", "to be decided", "to be determined"}            # a team that is not known yet, as _plain() writes it
 _UNNAMED = {"match": "", "competition": "", "market": ""}
 
 
@@ -65,17 +67,30 @@ def listed(pool: pd.DataFrame, lowest: float) -> pd.DataFrame:
     return out[~out["match_key"].isin(once.loc[again, "match_key"])].reset_index(drop=True)
 
 
+def _teams(shown: str, stored: str) -> list[set[str]]:
+    """What the home team and the away team of a match are called: by the app, and in the pool, which writes "Away @ Home" for some
+    sports. Nothing for a match without two names."""
+    names = [shown.split(" vs "), stored.split(" @ ")[::-1] if " @ " in stored else stored.split(" vs ")]
+    return [set(map(_plain, team)) - _NOBODY for team in zip(*names, strict=True)] if all(len(x) == 2 for x in names) else []
+
+
 def same(pool: pd.DataFrame) -> dict[str, list[str]]:
-    """{match key: the match keys of that match}, nearly always only its own. The same two teams of a sport within half a day are one
-    match that the pool has under two keys, and a code can still have only one pick of it."""
-    of, latest = {}, {}
-    for r in shown(pool.drop_duplicates("match_key")).sort_values("t").itertuples():
-        teams = (r.sport, frozenset(map(_plain, r.match.split(" vs "))))
-        keys, t = latest.get(teams, ([], r.t))
-        if r.t - t >= _HALF_DAY or len(teams[1]) != 2:            # the next time they meet, or a match without its names
-            keys = []
-        keys.append(r.match_key)
-        latest[teams], of[r.match_key] = (keys, r.t), keys
+    """{match key: the match keys of that match}, nearly always only its own. A code can have only one pick of a match, also of one
+    that the pool has under two keys. That is so if the same two teams of a sport play within half a day, by the names that are shown
+    or by the stored ones, or if a team has two matches of a competition with the same kick-off: the other team is then spelled in two
+    ways. A team's name alone says nothing across competitions, because England and Chile both have an Everton. A selection can have
+    another kick-off than the rest of its match (see ``accumulator``), so every one counts."""
+    rows = pool.drop_duplicates(["match_key", "t"])
+    of, latest = {k: [k] for k in rows["match_key"]}, {}
+    for r in shown(rows).assign(stored=rows["match"].fillna("")).sort_values("t").itertuples():
+        teams, league = _teams(r.match, r.stored), r.match_key.partition(":")[0]
+        pairs = [(r.sport, frozenset(two)) for two in product(*teams) if len(set(two)) == 2]
+        for about in [*pairs, *((league, r.t, name) for team in teams for name in team)]:
+            other, t = latest.get(about, (r.match_key, r.t))
+            if of[other] is not of[r.match_key] and r.t - t < _HALF_DAY:      # later than that they meet again
+                of[other] += of[r.match_key]
+                of.update(dict.fromkeys(of[r.match_key], of[other]))
+            latest[about] = r.match_key, r.t
     return of
 
 

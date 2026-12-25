@@ -648,7 +648,9 @@ def test_the_search_finds_other_picks_of_the_pool(monkeypatch, fixtures):
     assert not at.button(key="bc_check").disabled
 
 
-def test_new_builder_picks_replace_those_of_the_last_visit(monkeypatch, fixtures):
+def test_new_builder_picks_join_those_of_the_last_visit(monkeypatch, fixtures):
+    """A visit that began before an update of the app has only these two lists. Until December 2026 the Builder's list replaced the
+    other one as soon as it changed, and with it went the picks that were added here."""
     def visit(legs, kept):
         monkeypatch.setattr(A, "pool", lambda *a, **k: pd.DataFrame([EPL, NBA], columns=A.COLS))
         at = AppTest.from_file(PAGE, default_timeout=60)
@@ -656,10 +658,14 @@ def test_new_builder_picks_replace_those_of_the_last_visit(monkeypatch, fixtures
             at.secrets[k] = v
         at.session_state["acc_legs"], at.session_state["bc_kept_picks"] = legs, kept
         at.session_state[O.SESSION] = bytearray(O._stamp(HASH))                   # signed in, and back from another page
-        return at.run().multiselect(key="bc_picks").value
-    kept = {"builder": [EPL["key"]], "picks": [EPL["key"], NBA["key"]]}
-    assert visit([EPL["key"]], kept) == [EPL["key"], NBA["key"]]                  # added here on the last visit
-    assert visit([NBA["key"]], kept) == [NBA["key"]]                              # the Builder has other picks now
+        return at.run().multiselect(key="bc_picks").value, at.button(key="bc_check").disabled, "Not in your Builder" in _text(at)
+    def kept():
+        return {"builder": [EPL["key"]], "picks": [EPL["key"], NBA["key"]]}
+    both = [EPL["key"], NBA["key"]]
+    assert visit([EPL["key"]], kept()) == (both, False, False)                    # the second was added here on the last visit
+    assert visit([NBA["key"]], kept()) == (both, True, True)                      # the first has left the Builder: the owner decides
+    assert visit([], {"builder": [], "picks": [NBA["key"]]}) == ([NBA["key"]], False, False)
+    assert visit(both, {"builder": [], "picks": [NBA["key"]]}) == (both[::-1], False, False)              # new in the Builder: behind it
 
 
 # ---------------------------------------------------------------- the rest of the app stays as it is

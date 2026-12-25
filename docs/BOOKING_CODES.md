@@ -103,30 +103,59 @@ If one pick is unclear, no code is made: remove that pick and check again. If an
 The list holds every match of the Accumulator Builder's pool that has not started, with all its picks of 50% or more, the soonest
 match first. Nothing in it is new: they are the predictions the app has already made.
 
-* **Search** for a team, a match, a competition, a sport or a pick: "Arsenal", "Celtics vs Knicks", "Serie A", "over 2.5". Capitals
-  and accents don't matter, and both the names the app shows and the ones it stores are found. A side and its line are looked for in
-  the picks only: "under 2.5" does not list an Over 2.5 of Sunderland. You can add a team: "sunderland under 3.5".
+* **Search** for a team, a match, a competition, a sport or a pick: "Arsenal", "Celtics vs Knicks", "Premier League", "over 2.5".
+  Capitals and accents don't matter, and both the names the app shows and the ones it stores are found. A side and its line are
+  looked for in the picks only: "under 2.5" does not list an Over 2.5 of Sunderland. You can add a team: "sunderland under 3.5".
 * **Days:** Today, Next 3 days, Next 7 days or All available. Today is the first of these days. Days and kick-offs are in Ghana time.
 * **Sport and competitions:** only what the pool holds right now is offered. You can choose several competitions.
 * **Pages:** 40, 80 or 120 matches on a page, with a page switch under the list. A new search or filter starts at page 1.
 * **Add** opens a menu if a match has several picks. A code can hold one pick per match, so another pick of the same match takes the
   place of the first, and 20 picks at most. If the app's data have a match twice, it still counts as one match: the same two teams
-  of a sport within 12 hours.
-
-What you have chosen stays chosen, whatever you search or filter, until you remove it or choose another pick of the same match. It
-is listed under **Picks for the code**, each pick with its own **Remove** button. Your picks in the Accumulator Builder never change.
-
-The app reads its predictions again about every ten minutes. If one of your picks is different then, or gone, it stays where it is
-and gets a mark, and **Check selections** waits until you have decided:
-
-* **Changed:** the pick has another kick-off, line, side or team now. The row shows it as it is now, and what it was when you chose
-  it. **Keep** takes the pick as it is now.
-* **Not available:** the match has started, or the app's list doesn't have the pick right now. The mark goes away by itself if the
-  pick comes back; otherwise remove it.
-* **Same match:** two of the picks you brought from the Builder are from one match. Remove one of them.
+  of a sport within 12 hours, or two matches of one team in a competition with the same kick-off.
 
 A match in this list is not a match the bookmaker has. The app looks that up only when you press **Check selections**. There are no
 booking codes for the NFL, the NHL and tennis yet; their matches say so.
+
+### Your picks, and those of the Accumulator Builder
+
+What you have chosen is listed under **Picks for the code**, each pick with its own **Remove** button. It stays chosen, whatever you
+search, filter or do in the Builder, until you remove it on this page or choose another pick of the same match here.
+
+* **New picks in the Builder come in by themselves**, behind those that are here already. They replace nothing, and a pick that is
+  in both is here once. If a code has no room for all of them, the page says how many wait. They come in when there is room.
+* **What you remove here** stays away, also while the Builder still has it. Nothing you do here changes the Builder.
+* **Picks you add here** last until you sign out, reload the page or lose the connection for longer. Then the page starts again with
+  the picks of the Builder, which your device remembers.
+
+The app reads its predictions again about every ten minutes. If something is the matter with one of your picks, it stays where it
+is and gets a mark, and **Check selections** waits until you have decided about it:
+
+* **Not available:** the match has started, or the app's list doesn't have the pick right now. The mark goes away by itself if the
+  pick comes back; otherwise remove it.
+* **Under 50%:** the app now gives the pick a chance under 50%, and a code takes only picks of 50% or more. Remove it, or choose
+  another pick of the match. This mark, too, goes away by itself if the chance rises again.
+* **Changed:** the pick has another kick-off, line, side or team now. The row shows it as it is now, and what it was when you chose
+  it. **Keep** takes the pick as it is now.
+* **Not in your Builder:** the pick came from the Builder, and is no longer there: you removed it, or the Builder did because the
+  match was off the list for a while. **Keep** makes it a pick of this page. If there are several, you can keep or remove all of
+  them with one tap.
+* **Same match:** two of your picks are from one match, for example one you chose here and one that came from the Builder. Remove
+  one of them.
+
+### Known small limits
+
+None of these can make a wrong code or spend anything by itself: before you pay, you compare every match, market and price.
+
+* **Search:** a word is also found inside other names. "Serie A" also lists Serie B, "La Liga" also lists other leagues, and "auburn
+  tigers to win" also lists the LSU Tigers. For one competition, use the filter **All competitions**. "over 2.5" is found, but not
+  "over2.5", "over 2.5 goals" or "unders".
+* **A pick that changed before you opened this page** for the first time gets no mark: the page can't know what it was in the
+  Builder.
+* **20 picks and one is not available:** no match can be added until you have removed that one.
+* **A match that the app's data have twice** is listed once, with the picks of its first entry. If it has other names in the second
+  one that the app can't connect, it counts as two matches; the check at the bookmaker then ends with a message and without a code.
+  And if you get a code with a pick of the first entry and later with the same pick of the second, the app doesn't notice that you
+  have that code already. In 731 matches looked through in December 2026, none was there twice.
 
 ## Sign in, sign out, change the password
 
