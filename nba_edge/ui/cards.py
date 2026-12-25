@@ -275,6 +275,18 @@ def leg_row(r: dict, note: str = "", unpriced: str = "") -> str:
             f'<div class="edge-meta">{_e(kickoff_gh(r.get("t")))} · {_e(r.get("competition"))}{_e(note)}</div></div>')
 
 
+def match_row(picks: list[dict], chosen: list[dict], note: str = "") -> str:
+    """One match in the list of the Booking Codes page: the teams, the start and the league, and then the pick chosen from it, its only
+    pick, or how many the app has for it and how likely they are."""
+    r, chances = picks[0], [float(x["prob"]) for x in picks]
+    line = " · ".join(f'{_e(x.get("market"))} <b>{float(x["prob"]):.0%}</b>' for x in chosen or picks)
+    if len(picks) > 1 and not chosen:
+        line = f"{len(picks)} picks, {min(chances):.0%} to {max(chances):.0%}"
+    return (f'<div class="edge-leg"><div class="edge-leg-pick">{_e(r.get("match"))}</div>'
+            f'<div class="edge-meta">{_e(kickoff_gh(r.get("t")))} · {_e(r.get("competition"))}{_e(note)}</div>'
+            f'<div class="edge-leg-{"pick" if chosen else "game"}">{line}</div></div>')
+
+
 def operator_picks(rows: list[dict]) -> str:
     """The AI System Operator's picks as the same rows, in the order given. The operator gives no odds of its own, so a
     pick without a stored price says that."""
