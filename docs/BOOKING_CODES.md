@@ -88,14 +88,34 @@ changes, because the protection rests on that.
 
 ## Use it
 
-1. Pick legs in the Accumulator Builder as always, then open **Booking Codes**, enter the owner's password and press **Sign in**.
-2. **Check selections** finds every pick at the bookmaker. This makes no code; it uses data lookups (see the costs below).
-3. Compare each match, market and price with your pick.
-4. Tick the box and press **Generate Booking Code**. This spends 2 credits. If the same picks already have a code, a second box
+1. Open **Booking Codes**, enter the owner's password and press **Sign in**. The picks of your Accumulator Builder are chosen already.
+2. Find more matches, or start here without the Builder (see "Find a match" below), and tap **Add** beside them.
+3. **Check selections** finds every pick at the bookmaker. This makes no code; it uses data lookups (see the costs below).
+4. Compare each match, market and price with your pick.
+5. Tick the box and press **Generate Booking Code**. This spends 2 credits. If the same picks already have a code, a second box
    asks whether you want to pay for another one.
-5. Load the code in the bookmaker's app and compare everything again before you do anything with it.
+6. Load the code in the bookmaker's app and compare everything again before you do anything with it.
 
 If one pick is unclear, no code is made: remove that pick and check again. If any odds move after the check, no code is made.
+
+### Find a match
+
+The list holds every match of the Accumulator Builder's pool that has not started, with all its picks of 50% or more, the soonest
+match first. Nothing in it is new: they are the predictions the app has already made.
+
+* **Search** for a team, a match, a competition, a sport or a pick: "Arsenal", "Celtics vs Knicks", "Serie A", "over 2.5". Capitals
+  and accents don't matter, and both the names the app shows and the ones it stores are found.
+* **Days:** Today, Next 3 days, Next 7 days or All available. Today is the first of these days. Days and kick-offs are in Ghana time.
+* **Sport and competitions:** only what the pool holds right now is offered. You can choose several competitions.
+* **Pages:** 40, 80 or 120 matches on a page, with a page switch under the list. A new search or filter starts at page 1.
+* **Add** opens a menu if a match has several picks. A code can hold one pick per match, so another pick of the same match takes the
+  place of the first, and 20 picks at most.
+
+What you have chosen stays chosen, whatever you search or filter. It is listed under **Picks for the code**, each pick with its own
+**Remove** button. Your picks in the Accumulator Builder never change.
+
+A match in this list is not a match the bookmaker has. The app looks that up only when you press **Check selections**. There are no
+booking codes for the NFL, the NHL and tennis yet; their matches say so.
 
 ## Sign in, sign out, change the password
 
@@ -219,10 +239,10 @@ new one, because the old one may have held an open request.
 
 ## Where it is in the code
 
-`nba_edge/booking/owner.py` (the owner's password), `client.py` (the six API calls), `workflow.py` (the rules), `ledger.py` (the
-lasting record), `app_pages/booking_codes.py` (the page) and `scripts/booking_password_hash.py` (makes the hash). The tests are
-`tests/test_booking_owner.py`, `test_booking_codes.py`, `test_booking_ledger.py` and `test_booking_page.py`. Every call to the
-provider and to GitHub is mocked there, and the password is made up.
+`nba_edge/booking/owner.py` (the owner's password), `browse.py` (finding a match), `client.py` (the six API calls), `workflow.py`
+(the rules), `ledger.py` (the lasting record), `app_pages/booking_codes.py` (the page) and `scripts/booking_password_hash.py` (makes
+the hash). The tests are `tests/test_booking_owner.py`, `test_booking_browser.py`, `test_booking_codes.py`, `test_booking_ledger.py`
+and `test_booking_page.py`. Every call to the provider and to GitHub is mocked there, and the password is made up.
 
 `_try()` in the page takes a typed password out of the session, and `_drop_copies()` in `nba_edge/ui/password_gate.py` deletes one
 that was sent twice. `test_booking_page.py` and `test_password_gate.py` check that in Streamlit's own data, where a page can't look.

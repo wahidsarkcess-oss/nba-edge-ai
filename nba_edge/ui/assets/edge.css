@@ -211,6 +211,9 @@ code { font-family: var(--edge-mono); }
   border-color: var(--edge-gold-line) !important; color: var(--edge-gold-hi) !important;
   box-shadow: 0 0 16px -6px rgba(212,175,55,0.5); }
 
+[data-testid="stPaginationPageActive"] { background: var(--edge-gold-soft) !important; color: var(--edge-gold-hi) !important;
+  box-shadow: inset 0 0 0 1px var(--edge-gold-line); }
+
 /* inputs: glass fields with a gold focus ring */
 [data-baseweb="input"], [data-baseweb="select"] > div, [data-baseweb="textarea"] {
   background-color: rgba(255,255,255,0.04) !important; border-color: var(--edge-glass-line) !important; }
@@ -369,10 +372,10 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-live-now { display: flex; flex-direction: column; align-items: flex-end; gap: 0.2rem; text-align: right; }
 .edge-live-score { font-family: var(--edge-heading); font-size: 1.3rem; font-weight: 700; line-height: 1.1;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
-[class*="st-key-acc_row_"], [class*="st-key-acc_mine_"] { padding-bottom: 0.7rem;
-  border-bottom: 1px solid var(--edge-glass-line-soft); }
-[class*="st-key-acc_row_"] [data-testid="stMarkdownContainer"], [class*="st-key-acc_mine_"] [data-testid="stMarkdownContainer"] {
-  margin-bottom: 0; }
+[class*="st-key-acc_row_"], [class*="st-key-acc_mine_"], [class*="st-key-bc_row_"], [class*="st-key-bc_mine_"] {
+  padding-bottom: 0.7rem; border-bottom: 1px solid var(--edge-glass-line-soft); }
+:is([class*="st-key-acc_row_"], [class*="st-key-acc_mine_"], [class*="st-key-bc_row_"], [class*="st-key-bc_mine_"])
+  [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
 .edge-foot { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; color: var(--edge-text-2); font-size: 0.75rem; }
 .edge-pregame { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.65rem 0.75rem; border-radius: 12px;
   border: 1px solid rgba(91,156,240,0.28); background: linear-gradient(160deg, rgba(91,156,240,0.10), rgba(91,156,240,0.03));
@@ -570,7 +573,8 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
   .edge-badge { width: 2rem; height: 2rem; font-size: .64rem; }
 
   /* buttons: comfortable touch targets */
-  [data-testid="stButton"] button, [data-testid="stDownloadButton"] button { min-height: 2.75rem; }
+  [data-testid="stButton"] button, [data-testid="stMenuButton"] button, [data-testid="stDownloadButton"] button { min-height: 2.75rem; }
+  [data-testid="stMenuButtonBody"] [role="menuitem"] { display: flex; align-items: center; min-height: 2.6rem; }
 
   /* floating glass tab bar: raised above the bottom-right buttons Streamlit Community Cloud draws over the page
      ("Manage app" for the owner, the creator badge for everyone), which the app cannot move or hide */

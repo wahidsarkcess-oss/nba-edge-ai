@@ -1,11 +1,11 @@
 """Booking Codes (owner only): one booking code for picks of the accumulator pool, through the Manage Bet Codes API.
 
 The page asks for the owner's password before it shows or does anything (``nba_edge.booking.owner``; the Personal and Pro
-passwords are not involved and do not open it). Then: choose picks from the Accumulator Builder's pool, check them at the
-bookmaker, compare every fixture, market and price, confirm the cost, and get the code. The rules are in
-``nba_edge.booking.workflow``. Paid requests are written in a private record of their own (``nba_edge.booking.ledger``), so that
-none is sent twice, also after a restart; without that record the page asks for no code. Nothing here predicts or touches the
-app's data; nothing signs in to a bookmaker, stakes money or places a bet.
+passwords are not involved and do not open it). Then: find and choose picks in the Accumulator Builder's pool, all of which can be
+searched, filtered and paged through (``nba_edge.booking.browse``), check them at the bookmaker, compare every fixture, market and
+price, confirm the cost, and get the code. The rules are in ``nba_edge.booking.workflow``. Paid requests are written in a private
+record of their own (``nba_edge.booking.ledger``), so that none is sent twice, also after a restart; without that record the page
+asks for no code. Nothing here predicts or touches the app's data; nothing signs in to a bookmaker, stakes money or places a bet.
 """
 
 import hashlib
@@ -18,6 +18,7 @@ import streamlit as st
 from nba_edge import access
 from nba_edge import accumulator as A
 from nba_edge import sportybet_names as N
+from nba_edge.booking import browse as B
 from nba_edge.booking import client as C
 from nba_edge.booking import ledger as L
 from nba_edge.booking import owner
@@ -29,10 +30,12 @@ from nba_edge.ui import terminal_view as V
 access.require("internal_pages")
 
 KEY_SECRET = "MBC_API_KEY"
-PICKED, KEPT, PREPARED = "bc_picks", "bc_kept_picks", "bc_prepared"
+PICKED, KEPT, PREPARED = "bc_picks", "bc_kept_picks", "bc_prepared"      # the box of the chosen picks, these picks, their check
 NOTICE, LAST = "bc_notice", "bc_last"        # what the last tap came to; the last outcome, in case it could not be saved
 DOOR = "_booking_door"                       # what the password form has to remember, see _book()
-LISTED = 40                                  # matches offered at once by the search box
+FIND, WHEN, SPORT, LEAGUES, SIZE = "bc_find", "bc_when", "bc_sport", "bc_leagues", "bc_size"      # the search and the filters
+FRESH = "bc_fresh"                           # how often "Show all matches" was tapped, see _name()
+ALL = "All sports"
 OUTCOMES = {"home": "Home", "draw": "Draw", "away": "Away", "over": "Over", "under": "Under", "yes": "Yes", "no": "No",
             "1X": "1X (home or draw)", "12": "12 (home or away)", "X2": "X2 (draw or away)"}
 
@@ -157,35 +160,159 @@ def _label(r: dict) -> str:
     return f"{r['market']} · {r['match']} · {kickoff_gh(r['t'])}"
 
 
+@st.cache_data(ttl=600, max_entries=2, show_spinner=False)
+def _listed(pool: pd.DataFrame) -> pd.DataFrame:
+    return B.listed(pool, slip.LOWEST)
+
+
+def _kept() -> dict:
+    """The chosen picks, the picks of the Builder they started from, and how often their box was replaced. It is one object that is
+    changed in place, like _book(): a tap that comes while another is being dealt with never leaves half a change."""
+    return st.session_state.setdefault(KEPT, {"builder": None, "picks": []})
+
+
+def _name(widget: str, n: int) -> str:
+    """The name of a widget for its ``n``-th new start. When the page itself changes what a widget holds, it puts a new one in its place
+    that starts with the new value: with every tap the browser also sends what its widgets hold, and while an answer is still on its
+    way, that is an old value. A new widget is not in what it sends."""
+    return f"{widget}_{n}" if n else widget
+
+
+def _drop(key: str) -> None:
+    kept = _kept()
+    kept["picks"] = [k for k in kept["picks"] if k != key]
+
+
+def _put(key: str, match: list[str]) -> None:
+    """Choose a pick in place of any other from the same ``match``: a code can have only one of them."""
+    kept = _kept()
+    others = [k for k in kept["picks"] if k not in match]
+    if key not in kept["picks"] and len(others) < W.MAX_LEGS:
+        kept["picks"] = [*others, key]
+
+
+def _from_menu(menu: str, match: list[str], mine: list[str]) -> None:
+    key = st.session_state.get(menu)
+    if key in mine:
+        _drop(key)
+    elif key:
+        _put(key, match)
+
+
+def _from_box(box: str, had: list[str]) -> None:
+    """Something was chosen or taken out in the box itself, which held the picks ``had``."""
+    now, kept = st.session_state.get(box), _kept()
+    if now is not None:
+        stay = [k for k in kept["picks"] if k in now or k not in had]
+        kept["picks"] = [*stay, *(k for k in now if k not in had and k not in stay)][:W.MAX_LEGS]
+
+
+def _no_filters() -> None:
+    st.session_state[FRESH] = st.session_state.get(FRESH, 0) + 1
+
+
+def _match(picks: list[dict], mine: list[dict], match: list[str], full: bool) -> None:
+    """One match of the browser: ``picks`` were found in it, ``mine`` are chosen, ``match`` are the keys of all it has. Its button
+    adds or removes the only pick there is, or opens a menu of them. "Added" is another button than "Add": a second tap that was still
+    meant for "Add" must not remove the pick again."""
+    r = picks[0]
+    name, had = f"bc_{'added' if mine else 'add'}_{r['match_key']}", [x["key"] for x in mine]
+    names = {**{x["key"]: f"Remove {x['market']}" for x in mine},
+             **{x["key"]: f"{x['market']} · {x['prob']:.0%}" for x in picks if x["key"] not in had}}
+    look = {"key": name, "icon": ":material/check:" if mine else ":material/add:", "type": "primary" if mine else "secondary",
+            "disabled": full and not mine}
+    note = "" if r["sport"] in W.PROVIDER_SPORT else " · no booking codes for this sport"
+    with st.container(horizontal=True, wrap=False, vertical_alignment="center", key=f"bc_row_{r['match_key']}"):
+        st.markdown(cards.match_row(picks, mine, note), unsafe_allow_html=True, width="stretch")
+        if len(names) > 1:
+            st.menu_button("Added" if mine else "Add", list(names), format_func=names.get, on_click=_from_menu,
+                           args=(name, match, had), **look)
+        elif mine:
+            st.button("Added", on_click=_drop, args=(had[0],), **look)
+        else:
+            st.button("Add", on_click=_put, args=(r["key"], match), **look)
+
+
+def _browse(listed: pd.DataFrame, rows: pd.DataFrame, chosen: list[str]) -> list[str]:
+    """The whole pool, match by match and a page at a time. Returns the picks that were found in the matches of this page."""
+    sports, fresh = sorted(listed["sport"].unique(), key=B.sport_name), st.session_state.get(FRESH, 0)
+    with glass.panel("bc_browser"):
+        words = st.text_input("Find a match or pick", key=_name(FIND, fresh), type="search", icon=":material/search:",
+                              label_visibility="collapsed", placeholder="Team, league or pick, like Arsenal")
+        when = st.pills("Kick-off", list(B.DAYS), default=B.ANY_DAY, key=_name(WHEN, fresh), required=True,
+                        label_visibility="collapsed")
+        sport = st.pills("Sport", [ALL, *sports], default=ALL, key=_name(SPORT, fresh), required=True, format_func=B.sport_name,
+                         label_visibility="collapsed")
+        of_sport = listed if sport == ALL else listed[listed["sport"] == sport]
+        leagues = st.multiselect("Competitions", sorted(filter(None, of_sport["competition"].unique())), key=_name(LEAGUES, fresh),
+                                 placeholder="All competitions", label_visibility="collapsed")
+        found = B.find(of_sport, NOW, words, leagues, B.DAYS[when])
+        with st.container(horizontal=True, wrap=False, vertical_alignment="center"):
+            about = st.container()                            # needs the page size, which stands beside it
+            size = st.selectbox("Matches per page", B.SIZES, key=SIZE, format_func=lambda n: f"{n} per page",
+                                filter_mode=None, label_visibility="collapsed", width=140)
+        n = found["match_key"].nunique()
+        this = f"{hash((words, when, sport, *leagues, size)):x}"      # another list gets a page switch of its own, which starts at 1
+        pages, switch = B.pages(n, size), f"bc_page_{this}"
+        number = st.session_state.get(switch) or 1
+        number = number if number <= pages else 1             # as the switch does it when the list has become shorter
+        here, before = B.page(found, number, size), (number - 1) * size
+        days = B.DAYS[when]
+        until = "" if days is None else " today" if days == 1 else f" up to {B.last_day(days, NOW)}"
+        about.caption(f"**{n:,} match{'' if n == 1 else 'es'}**{until}"
+                      + (f"  \n{before + 1:,} to {before + len(here):,}, soonest first" if n > 1 else ""))
+        if not n:
+            st.info("No match fits these filters.", icon=":material/search_off:")
+            st.button("Show all matches", key="bc_all", icon=":material/filter_alt_off:", on_click=_no_filters)
+            return []
+        same = rows[rows["match_key"].isin(here)].groupby("match_key")["key"].agg(list)
+        mine = {r["key"]: r for r in N.rows(rows.loc[chosen]).to_dict("records")} if chosen else {}
+        with st.container(height=480 if len(here) > 5 else "content", border=False, key=f"bc_list_{this}_{number}"):
+            for match, picks in here.items():
+                _match(picks, [mine[k] for k in chosen if k in same[match]], same[match], len(chosen) >= W.MAX_LEGS)
+        if pages > 1:
+            st.pagination(pages, key=switch)
+        st.caption("Kick-offs are in Ghana time. These are the app's own predictions: whether the bookmaker has a match is only "
+                   "looked up when you check your picks below.")
+    return [r["key"] for picks in here.values() for r in picks]
+
+
 def _choose(pool: pd.DataFrame) -> list[str]:
     """Picks of the pool, starting with those of the Accumulator Builder, which this page never changes."""
     st.subheader("1. Your picks")
     rows = pool.drop_duplicates("key").set_index("key", drop=False)
-    if PICKED not in st.session_state:
-        kept = st.session_state.get(KEPT) or {}               # from the last visit, unless the Builder's picks changed since
-        st.session_state[PICKED] = list(kept["picks"] if kept.get("builder") == slip.legs() else slip.legs())
-    chosen = st.session_state[PICKED] = [k for k in st.session_state[PICKED] if k in rows.index]
-    if gone := [k for k in slip.legs() if k not in rows.index]:
-        st.warning(f"{len(gone)} of your Builder picks {'is' if len(gone) == 1 else 'are'} not here: the match has started or "
-                   "is off the list.", icon=":material/event_busy:")
-    find = st.text_input("Find a match or pick", key="bc_find", type="search", icon=":material/search:",
-                         placeholder="For example Arsenal, or Over 2.5")
-    offered = N.rows(rows[rows["prob"] >= slip.LOWEST])
-    if words := find.lower().split():
-        text = (offered["match"].fillna("") + " " + offered["market"].fillna("") + " " + offered["competition"].fillna("")
-                ).map(N.plain).str.lower()
-        offered = offered[[all(w in t for w in words) for t in text]]
-    options = list(dict.fromkeys([*chosen, *offered.index[:LISTED]]))
+    kept, builder = _kept(), slip.legs()
+    if SIZE not in st.session_state and kept["builder"] != builder:      # just opened, and the Builder's picks have changed since
+        kept.update(builder=builder, picks=builder[:W.MAX_LEGS])
+    chosen = [k for k in kept["picks"] if k in rows.index]
+    if chosen != kept["picks"]:                               # a match has started or is off the list
+        kept["picks"] = chosen
+    with st.container():                                      # always one block and one line above the matches: if something came
+        if gone := [k for k in builder if k not in rows.index]:          # or went there, the browser would show them from the top again
+            st.warning(f"{len(gone)} of your Builder picks {'is' if len(gone) == 1 else 'are'} not here: the match has started or "
+                       "is off the list.", icon=":material/event_busy:")
+    if chosen:
+        st.caption(f"**{len(chosen)} pick{'s' if len(chosen) > 1 else ''} chosen**"
+                   + (", the most a code can have" if len(chosen) >= W.MAX_LEGS else "") + " · [See them](#picks-for-the-code)")
+    else:
+        st.caption("No picks chosen yet. Tap Add beside a match.")
+    options = list(dict.fromkeys([*chosen, *_browse(_listed(pool), rows, chosen)]))
     shown = {r["key"]: r for r in N.rows(rows.loc[options]).to_dict("records")} if options else {}
-    picks = st.multiselect("Picks for the code", options, key=PICKED, format_func=lambda k: _label(shown[k]) if k in shown else k,
-                           max_selections=W.MAX_LEGS, placeholder="Choose picks")
-    st.session_state[KEPT] = {"builder": slip.legs(), "picks": picks}
-    if picks:
-        st.html('<div class="edge-legs">' + "".join(cards.leg_row(shown[k], unpriced="no stored price") for k in picks) + "</div>")
-    st.caption(f"One pick per match. The list shows the {LISTED} likeliest matches of your search. Prices here are the app's "
-               "stored reference prices.")
+    st.markdown("###### Picks for the code")
+    if st.session_state.get(_name(PICKED, kept.get("box", 0)), chosen) != chosen:      # changed by a button, or a match has started
+        kept["box"] = kept.get("box", 0) + 1
+    box = _name(PICKED, kept.get("box", 0))
+    st.multiselect("Picks for the code", options, default=chosen, key=box, on_change=_from_box, args=(box, chosen),
+                   format_func=lambda k: _label(shown[k]) if k in shown else k, max_selections=W.MAX_LEGS, placeholder="Choose picks",
+                   select_all=False, label_visibility="collapsed")
+    for k in chosen:                                          # every one, whatever the filters above say
+        with st.container(horizontal=True, wrap=False, vertical_alignment="center", key=f"bc_mine_{k}"):
+            st.markdown(cards.leg_row(shown[k], unpriced="no stored price"), unsafe_allow_html=True, width="stretch")
+            st.button("Remove", key=f"bc_drop_{k}", icon=":material/close:", on_click=_drop, args=(k,))
+    st.caption("One pick per match. The box also offers the picks of the matches listed above. Prices here are the app's stored "
+               "reference prices.")
     slip.link(slip.BUILDER, "Open the Accumulator Builder", ":material/playlist_add_check:")
-    return picks
+    return chosen
 
 
 # ---------------------------------------------------------------- 2. the bookmaker and the check
@@ -355,8 +482,9 @@ def _history() -> None:
 
 def page() -> None:
     kind, text = st.session_state.pop(NOTICE, ("", ""))
-    if text:
-        {"error": st.error, "warning": st.warning, "success": st.success}.get(kind, st.info)(text)
+    with st.container():                                      # always there, so that the list of matches below keeps its place
+        if text:
+            {"error": st.error, "warning": st.warning, "success": st.success}.get(kind, st.info)(text)
     try:
         pool = V.acc_pool(V.key(), V.POOL_DAYS)              # the one cached pool of every page that shows selections
     except Exception as exc:  # noqa: BLE001 - earlier codes are still shown
