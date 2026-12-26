@@ -471,6 +471,55 @@ def test_a_plan_without_one_of_its_own_fields_is_no_plan(desk, provider, name): 
     assert e.value.details.stage in (C.RESOLVE, C.VALIDATION)
 
 
+# ---------------------------------------------------------------- the end of a check
+NO_PLAN = "Resolve failed: the answer of Manage Bet Codes has no usable plan for a code. No code was requested."
+
+
+def _no_plan(desk, provider, change) -> str:  # noqa: F811
+    """A plan with this change is refused as a whole, by the check and by the last look before a paid request. Returns what the details
+    for support say about it."""
+    review = _check(desk, EPL, NBA).review
+    _plan(provider, change)
+    with pytest.raises(C.ApiError) as e:
+        _check(desk, EPL, NBA)
+    assert str(e.value) == NO_PLAN and e.value.next_step
+    with pytest.raises(W.ReviewOutdated) as late:                         # the owner has said yes, and the plan is looked at once more
+        desk.generate(review, _yes(review), review.fingerprint)
+    assert str(late.value) == NO_PLAN and late.value.details == e.value.details
+    assert "/book" not in provider.paths() and desk.ledger.records() == []
+    return e.value.details.note
+
+
+@pytest.mark.parametrize("end", NEVER)
+def test_an_end_in_a_year_that_no_check_can_have_is_no_end(desk, provider, end):  # noqa: F811
+    """The start of the year 1 can't be written in Ghana time, so the page stopped with a program error, and the end of the year 9999 was
+    taken as a good one."""
+    note, _, year = _no_plan(desk, provider, lambda data: data.update(expires_at=end)).rpartition(" ")
+    assert note == "plan_id: a text, expires_at: a time in the year" and not 2000 <= int(year) < 2100
+
+
+@pytest.mark.parametrize("end", [*INVALID, "2030-01-05T12:10:00", "10000-01-01T00:00:00Z", 1893845400, {"at": "2030-01-05T12:10:00Z"}])
+def test_an_end_that_is_missing_or_invalid_is_never_taken_for_another_time(desk, provider, end):  # noqa: F811
+    note = _no_plan(desk, provider, lambda data: data.update(expires_at=end))
+    assert note == f"plan_id: a text, expires_at: {C.kind(end)}"
+
+
+@pytest.mark.parametrize(("end", "utc"), [
+    ("2000-01-01T00:00:00Z", "2000-01-01T00:00:00Z"), ("2099-12-31T23:59:59Z", "2099-12-31T23:59:59Z"),
+    ("2030-01-05T14:10:00+02:00", "2030-01-05T12:10:00Z"), ("2030-01-05T07:10:00-05:00", "2030-01-05T12:10:00Z")])
+def test_every_other_end_stays_the_moment_that_it_is(desk, provider, end, utc):  # noqa: F811
+    _plan(provider, lambda data: data.update(expires_at=end))
+    assert _check(desk, EPL, NBA).review.expires_at == pd.Timestamp(utc)
+
+
+def test_an_end_that_is_over_makes_no_code(desk, provider):  # noqa: F811
+    _plan(provider, lambda data: data.update(expires_at="2000-01-01T00:00:00Z"))
+    review = _check(desk, EPL, NBA).review
+    with pytest.raises(W.ReviewOutdated, match="more than 10 minutes old"):
+        desk.generate(review, _yes(review), review.fingerprint)
+    assert "/book" not in provider.paths() and desk.ledger.records() == []
+
+
 # ---------------------------------------------------------------- Draw or Away, and every other market
 CATALOGUE = {                                                             # key: its outcomes, of the 906 entries those the app uses
     "football:full:goals:result_3way:any": {"home", "draw", "away"}, "football:full:goals:double_chance:any": {"12", "1X", "2X"},

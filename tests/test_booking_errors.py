@@ -9,6 +9,7 @@ import json
 import pickle
 from dataclasses import dataclass
 
+import pandas as pd
 import pytest
 import requests
 from requests.structures import CaseInsensitiveDict
@@ -288,11 +289,11 @@ def test_errors_and_results_can_be_kept_in_the_pages_session(desk, provider):  #
 
 
 # ---------------------------------------------------------------- on the page
-def _checked(monkeypatch, fixtures, path=None, answer=None):  # noqa: F811
-    """The page after a tap on "Check"; the owner is signed in."""
+def _checked(monkeypatch, fixtures, path=None, answer=None, **page):  # noqa: F811
+    """The page after a tap on "Check"; the owner is signed in. ``page``: other picks, see _open()."""
     if path:
         fixtures.answers[path] = answer
-    at = _open(monkeypatch)
+    at = _open(monkeypatch, **page)
     at.button(key="bc_check").click().run()
     assert not at.exception and "/book" not in fixtures.paths()
     return at
@@ -382,6 +383,41 @@ def test_a_kick_off_in_the_year_1_is_a_refused_pick_on_the_page_and_no_program_e
     _button(at, "bc_generate_").click().run()
     assert not at.exception and "No code was requested." in at.error[0].value and "at another time now. Refused." in at.error[0].value
     assert "/book" not in fixtures.paths() and new_ledger().records() == [] and _secret_free(at)
+
+
+def _over_the_line(data) -> requests.Response:
+    """An answer in the bytes in which it would arrive, for the reader of every real one."""
+    answer = requests.Response()
+    answer.status_code, answer._content = 200, json.dumps(data).encode("ascii")
+    return answer
+
+
+def _told_in_words(monkeypatch, fixtures, change, *says, **page) -> None:  # noqa: F811
+    """A check whose plan has this change: the page says what is wrong and goes on, and with the same picks the next normal check passes."""
+    def answer(body):
+        change(data := fixtures.resolve(body))
+        return _over_the_line(data)
+    at = _checked(monkeypatch, fixtures, "/resolve", answer, **page)
+    text = _secret_free(at)
+    assert [x for x in says if x not in text] == [] and "No code" in at.error[0].value and _button(at, "bc_generate_") is None
+    fixtures.answers.clear()
+    at.button(key="bc_check").click().run()
+    assert not at.exception and not at.error and _button(at, "bc_generate_") is not None
+    assert "/book" not in fixtures.paths() and new_ledger().records() == []
+
+
+@pytest.mark.parametrize("end", ["0000-12-31T23:59:59Z", "0001-01-01T00:00:00Z", "9999-12-31T23:59:59-00:01"])
+def test_an_impossible_end_of_a_check_is_no_program_error_on_the_page(monkeypatch, fixtures, end):  # noqa: F811
+    _told_in_words(monkeypatch, fixtures, lambda data: data.update(expires_at=end), "has no usable plan for a code.",
+                   "Step: Resolve", "expires_at: a time in the year ")
+
+
+@pytest.mark.parametrize("zone", ["UTC", "Asia/Tokyo", "America/New_York"])
+def test_the_page_shows_the_end_of_a_check_in_ghana_time(monkeypatch, fixtures, zone):  # noqa: F811
+    end = pd.Timestamp(fixtures.expires)
+    fixtures.expires = end.tz_convert(zone).isoformat()
+    at = _checked(monkeypatch, fixtures)
+    assert f"This check is good until {end.tz_convert('Africa/Accra'):%H:%M:%S} (Ghana time)." in _text(at)
 
 
 def test_a_failed_look_up_is_on_the_page_with_its_details(monkeypatch, fixtures):  # noqa: F811

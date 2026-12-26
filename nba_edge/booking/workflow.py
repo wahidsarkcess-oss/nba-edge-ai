@@ -319,10 +319,15 @@ def _at_its_time(leg: Leg, event: dict) -> bool:
     return t is not None and abs(t - leg.t) <= KICKOFF_TOLERANCE
 
 
+def _possible(t: pd.Timestamp | None) -> bool:
+    """Whether a time of the provider can be the kick-off of a match or the end of a check. Some systems write the start of the year 1 for a
+    time they don't know, and in Ghana time that falls before the first year that can be written."""
+    return t is not None and 2000 <= t.year < 2100
+
+
 def _when(t: pd.Timestamp | None) -> str:
-    """A kick-off of the provider in Ghana time, for a message; empty without one. A year that no match can have is none: some systems write
-    the start of the year 1 for a time they don't know, and in Ghana time that falls before the first year that can be written."""
-    return f"{M.kickoff_gh(t)}, Ghana time" if t is not None and 2000 <= t.year < 2100 else ""
+    """A kick-off of the provider in Ghana time, for a message; empty without a possible one."""
+    return f"{M.kickoff_gh(t)}, Ghana time" if _possible(t) else ""
 
 
 NO_MATCH = "The provider can't find this match at the bookmaker."
@@ -574,10 +579,10 @@ class BookingDesk:
             return Preparation(None, tuple(problems), replace(C.about(data), stage=stage, note=f"{len(lines)} of {len(found)} picks passed",
                                                               **gaps))
         plan, expires = data.get("plan_id"), _utc(data.get("expires_at"))
-        if not isinstance(plan, str) or not 0 < len(plan) <= 128 or expires is None:
+        if not isinstance(plan, str) or not 0 < len(plan) <= 128 or not _possible(expires):
+            end = "a time" if _possible(expires) else f"a time in the year {expires.year}" if expires else C.kind(data.get("expires_at"))
             raise C.unusable(data, "the answer of Manage Bet Codes has no usable plan for a code.",
-                             **C.gaps([data], ("plan_id", "expires_at")),
-                             note=f"plan_id: {C.kind(plan)}, expires_at: {'a time' if expires else C.kind(data.get('expires_at'))}")
+                             **C.gaps([data], ("plan_id", "expires_at")), note=f"plan_id: {C.kind(plan)}, expires_at: {end}")
         if data.get("status") != "ready":
             raise C.unusable(data, "the plan of Manage Bet Codes is not ready for a code.", C.VALIDATION, **C.gaps([data], ["status"]),
                              note=f"status: {C.word(data.get('status'))} instead of ready")
