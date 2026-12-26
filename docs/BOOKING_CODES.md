@@ -158,6 +158,9 @@ The small print under it, **Details for support**, has the step, the HTTP status
 valid JSON, the names of missing fields and the provider's number of the request. If you need help, send a screenshot of it. It
 never holds the key, a password or the provider's own text.
 
+An answer that is absurdly long (over 2 MB) or nested more than 50 levels deep is not read at all. A check then fails with a message, and
+a paid request counts as one whose answer got lost: see "If the answer gets lost" below.
+
 ### Known small limits
 
 None of these can make a wrong code or spend anything by itself: before you pay, you compare every match, market and price.
@@ -261,9 +264,9 @@ app needs a small change.
 
 ## If the answer gets lost
 
-If the provider does not answer in time, a code may or may not exist, and you may or may not have been charged. The app never
-takes that for a failure. It marks the request as **Outcome unknown** and blocks those picks, on every device and after every
-restart, until one of these happens:
+If the provider does not answer in time, or with something the app can't read, a code may or may not exist, and you may or may not have
+been charged. The app never takes that for a failure. It marks the request as **Outcome unknown** and blocks those picks, on every
+device and after every restart, until one of these happens:
 
 * **Look up what happened** (free) finds the request at the provider, by its number or by the key it was sent with. If there is a
   code, the page shows it. If the provider says it failed, you can ask again.
@@ -301,11 +304,11 @@ new one, because the old one may have held an open request.
 ## Where it is in the code
 
 `nba_edge/booking/owner.py` (the owner's password), `browse.py` (finding a match), `client.py` (the six API calls and their errors),
-`matching.py` (whether a match of the bookmaker is that of a pick), `workflow.py` (the rules), `ledger.py` (the lasting record),
-`app_pages/booking_codes.py` (the page) and `scripts/booking_password_hash.py` (makes the hash). The tests are
-`tests/test_booking_owner.py`, `test_booking_browser.py`, `test_booking_codes.py`, `test_booking_matching.py`,
-`test_booking_search_results.py`, `test_booking_errors.py`, `test_booking_ledger.py` and `test_booking_page.py`. Every call to the
-provider and to GitHub is mocked there, and the password is made up.
+`answers.py` (what every answer has to pass first), `matching.py` (whether a match of the bookmaker is that of a pick), `workflow.py`
+(the rules), `ledger.py` (the lasting record), `app_pages/booking_codes.py` (the page) and `scripts/booking_password_hash.py` (makes
+the hash). The tests are `tests/test_booking_owner.py`, `test_booking_browser.py`, `test_booking_codes.py`, `test_booking_matching.py`,
+`test_booking_search_results.py`, `test_booking_errors.py`, `test_booking_nested_answers.py`, `test_booking_ledger.py` and
+`test_booking_page.py`. Every call to the provider and to GitHub is mocked there, and the password is made up.
 
 `_try()` in the page takes a typed password out of the session, and `_drop_copies()` in `nba_edge/ui/password_gate.py` deletes one
 that was sent twice. `test_booking_page.py` and `test_password_gate.py` check that in Streamlit's own data, where a page can't look.

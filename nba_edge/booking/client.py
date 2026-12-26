@@ -13,7 +13,8 @@ retries. For ``/book`` every answer that does not prove what happened is ``Outco
 credits may be held, so the request must not be repeated blindly (the provider's documentation says the same).
 
 What goes wrong is told in the app's own words (``ApiError``), with what to do about it and with ``Details``: the step, the HTTP status,
-the provider's error code, names of fields and its request number. The provider's own sentences are never shown.
+the provider's error code, names of fields and its request number. The provider's own sentences are never shown, and an answer that is
+absurdly long or deep is not read (``nba_edge.booking.answers``).
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 import requests
+
+from nba_edge.booking.answers import TooMuch, read
 
 API = "https://api.managebetcodes.app/v1"
 CREDITS_PER_CODE = 2              # the documented price of POST /book, per code
@@ -71,6 +74,8 @@ MESSAGES = {
 }
 UNKNOWN = ("The provider's answer did not arrive, so a code may or may not have been created, and credits may be held. The "
            "app has not tried again.")
+UNREAD = ("The provider's answer is {}, so the app did not read it. A code may or may not have been created, and credits may be held. The "
+          "app has not tried again.")
 # errors that the owner can only settle on the provider's dashboard, and those that end with the day
 _ACCOUNT = ("account_blocked", "plan_required", "free_trial_exhausted", "regular_data_cap_reached", "email_unverified",
             "api_terms_not_accepted", "api_quota_exhausted")
@@ -84,7 +89,7 @@ class Details:
     sentences have no place in it. Of an answer there are only the names of fields, its error code and its request number."""
     stage: str = ""
     status: int | None = None
-    valid_json: bool | None = None       # None: no answer came
+    valid_json: bool | None = None       # None: no answer came, or the app did not read it
     code: str = ""                       # the provider's
     missing: tuple[str, ...] = ()        # names of fields that the app needs
     others: tuple[str, ...] = ()         # names of the other fields, if one is missing: a renamed one is among them
@@ -94,9 +99,9 @@ class Details:
     def rows(self) -> tuple[tuple[str, str], ...]:
         """(name, value) of all that is known; nothing without a step."""
         rows = (("Step", self.stage), ("HTTP status", str(self.status or "")),
-                ("Answer", {True: "valid JSON", False: "not valid JSON", None: "none"}[self.valid_json]), ("Error code", self.code),
-                ("Missing", ", ".join(self.missing)), ("Other fields", ", ".join(self.others)), ("Note", self.note),
-                ("Request number", self.request_id))
+                ("Answer", {True: "valid JSON", False: "not valid JSON", None: "not read" if self.status else "none"}[self.valid_json]),
+                ("Error code", self.code), ("Missing", ", ".join(self.missing)), ("Other fields", ", ".join(self.others)),
+                ("Note", self.note), ("Request number", self.request_id))
         return tuple((name, value) for name, value in rows if value) if self.stage else ()
 
 
@@ -123,14 +128,6 @@ class OutcomeUnknown(ApiError):
 def _token(value, pattern=_ID) -> str:
     """An id or error code from the provider if it looks like one, else an empty text."""
     return value if isinstance(value, str) and pattern.fullmatch(value) and "mbc_" not in value else ""      # no API key
-
-
-def _body(response) -> dict:
-    try:
-        data = response.json()
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 def kind(value) -> str:
@@ -198,16 +195,15 @@ def _next_step(code: str, status: int, wait: str) -> str:
     return f"Checking again will most likely bring the same answer. To find the cause, {_SCREENSHOT}"
 
 
-def _error(response, body: dict | None = None) -> ApiError:
+def _error(status: int, body: dict) -> ApiError:
     """The documented envelope {"error": {"code", "message", "request_id", "details"}} as an ``ApiError``."""
-    envelope = (_body(response) if body is None else body).get("error")
+    envelope = body.get("error")
     envelope = envelope if isinstance(envelope, dict) else {}
     details = envelope.get("details")
     details = details if isinstance(details, dict) else {}
     code = _token(envelope.get("code"), _CODE)
-    message = MESSAGES.get(code) or f"Manage Bet Codes answered with an error ({code or f'HTTP {response.status_code}'})."
-    return ApiError(message, code, response.status_code, _token(envelope.get("request_id")),
-                    _token(details.get("operation_id")))
+    message = MESSAGES.get(code) or f"Manage Bet Codes answered with an error ({code or f'HTTP {status}'})."
+    return ApiError(message, code, status, _token(envelope.get("request_id")), _token(details.get("operation_id")))
 
 
 class ManageBetCodes:
@@ -229,6 +225,15 @@ class ManageBetCodes:
         """The answer, or nothing if it repeats the key: what the app shows and records can't hold it then."""
         return {} if self.__key in json.dumps(data) else data
 
+    def _take(self, response) -> tuple:
+        """(the JSON value of an answer; whether it was JSON; ``TooMuch`` if the app did not read it)."""
+        try:
+            return read(response), True, None
+        except TooMuch as e:
+            return None, None, e
+        except ValueError:
+            return None, False, None
+
     def _read(self, stage: str, call) -> Reply:
         """One call that makes no code: its JSON object, or ``ApiError``. ``stage``: what the owner reads as the step that failed."""
         later = "Try again in a few minutes."
@@ -240,20 +245,17 @@ class ManageBetCodes:
         except requests.RequestException:
             raise ApiError(f"Manage Bet Codes can't be reached right now. {_end(stage)}", "client_network", next_step=later,
                            details=Details(stage, note="no connection")) from None
-        try:
-            sent, valid = response.json(), True
-        except (ValueError, RecursionError):                  # or nested absurdly deep
-            sent, valid = None, False
+        sent, valid, unread = self._take(response)
         data = self._clean(sent) if isinstance(sent, dict) else {}
         envelope = data.get("error") if isinstance(data.get("error"), dict) else {}
         inner = envelope.get("details") if isinstance(envelope.get("details"), dict) else {}
         headers = getattr(response, "headers", None) or {}
         numbers = (data.get("request_id"), envelope.get("request_id"), headers.get("X-Request-ID"))
         codes = [x for x in (_token(envelope.get("code"), _CODE), _token(inner.get("code"), _CODE)) if x]
-        known = Details(stage, response.status_code, valid, " / ".join(codes),
+        known = Details(stage, response.status_code, valid, " / ".join(codes), note=f"{unread}, over {unread.limit}" if unread else "",
                         request_id=next((x for x in map(_token, numbers) if x and self.__key not in x), ""))
         if not 200 <= response.status_code < 300:
-            e = _error(response, data)
+            e = _error(response.status_code, data)
             known = replace(known, **gaps([data], ["error"])) if data else known
             wait = re.fullmatch("[1-9][0-9]{0,3}", str(headers.get("Retry-After")))
             wait = f"{wait[0]} seconds" if wait else ""
@@ -262,6 +264,9 @@ class ManageBetCodes:
                            _next_step(e.code, response.status_code, wait))
         reply = Reply(data)
         reply.details = known
+        if unread:
+            raise unusable(reply, "Manage Bet Codes did not answer in the agreed format. "
+                                  f"Its answer is {unread}, so the app did not read it.")
         if not valid:
             raise unusable(reply, "Manage Bet Codes did not answer in the agreed format.")
         if not isinstance(sent, dict):
@@ -312,12 +317,16 @@ class ManageBetCodes:
                                      allow_redirects=False)
         except requests.RequestException:
             raise OutcomeUnknown(UNKNOWN, "client_timeout") from None
+        sent, _, unread = self._take(response)
+        if unread:                                            # whatever its HTTP status says: nobody knows what is in it
+            raise OutcomeUnknown(UNREAD.format(unread), "bad_response", response.status_code)
+        data = sent if isinstance(sent, dict) else {}
         if 200 <= response.status_code < 300:
-            data = self._clean(_body(response))
+            data = self._clean(data)
             if data.get("success") is True and isinstance(data.get("code"), str) and data["code"].strip():
                 return data
             raise OutcomeUnknown(UNKNOWN, "bad_response", response.status_code, _token(data.get("request_id")))
-        e = _error(response)
+        e = _error(response.status_code, data)
         # only a refusal (4xx) proves that no code was created: 5xx, a redirect and a time-out do not, and neither does a
         # conflict with an earlier request under the same Idempotency-Key
         if 400 <= response.status_code < 500 and response.status_code != 408 and e.code not in _UNDECIDED:
