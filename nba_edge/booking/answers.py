@@ -6,8 +6,8 @@ hide what became of it. Nothing here calls itself, so no answer can use up the i
 
 ``KeyFilter`` takes out what resembles the API key. The provider gets the key with every request. If an answer repeats it, in an error
 text, a request number or a field for debugging, the page or the lasting record could hold it. An exact copy is only one of the ways:
-capitals, signs in between, accents and wide letters make no difference, six signs of the key in a row are enough, and the usual
-encodings are known. What was taken out leaves a gap, and a gap must never let anything pass: see ``Incomplete``.
+capitals, signs in between, accents and wide letters make no difference, and six signs of the key in a row are enough, also in the usual
+encodings. What was taken out leaves a gap, and a gap must never let anything pass: see ``Incomplete``.
 
 What can't be recognised: a piece of five signs or fewer, as any other text can hold by chance, and a form that somebody thought up. Four
 are enough beside the beginning of a key or beside dots or stars, as in "mbc_live_ab12", "ab12...wxyz" and "****wxyz": that is how a key is
@@ -96,19 +96,26 @@ def _written_out(text: str) -> list[str]:
 
 def _forms(key: str, secret: str, run: int) -> Iterator[tuple[str, int]]:
     """(the key in another form, how many signs of that form stand for ``run`` signs of the key)."""
-    raw = secret.encode("ascii")
-    yield from ((secret, run), (secret[::-1], run), (codecs.encode(secret, "rot13"), run), (raw.hex(), 2 * run))
-    yield from ((base64.b64encode(raw[i:]).decode("ascii"), -(-4 * run // 3)) for i in range(3))     # what stands before the key moves it
-    yield from ((base64.b32encode(raw[i:]).decode("ascii"), -(-8 * run // 5)) for i in range(5))
+    yield from ((secret, run), (secret[::-1], run), (codecs.encode(secret, "rot13"), run), (secret.encode("ascii").hex(), 2 * run))
     yield from ((hashlib.new(kind, key.encode("ascii"), usedforsecurity=False).hexdigest(), 2 * run) for kind in ("md5", "sha1", "sha256"))
+
+
+def _encoded(secret: str, run: int) -> Iterator[str]:
+    """What base64 and base32 make of every ``run`` signs of the key. What stands before them moves them by some bits, so it looks different
+    each time. A sign that also holds bits of what stands before or behind them can be any, so it is not part of it."""
+    raw = secret.encode("ascii")
+    for encode, bits, ways in ((base64.b64encode, 6, 3), (base64.b32encode, 5, 5)):
+        for before in range(ways):
+            text = encode(bytes(before) + raw).decode("ascii")
+            yield from (text[-(-8 * i // bits):8 * (i + run) // bits] for i in range(before, before + len(raw) - run + 1))
 
 
 def _pieces(key: str, secret: str, run: int) -> dict[int, set[str]]:
     """What to look for: {length: every piece of that length}."""
     pieces = {}
-    for form, n in _forms(key, secret, run):
-        form = _plain(form)
-        pieces.setdefault(n, set()).update(form[i:i + n] for i in range(len(form) - n + 1))
+    forms = [(_plain(form), n) for form, n in _forms(key, secret, run)]
+    for piece in (*(form[i:i + n] for form, n in forms for i in range(len(form) - n + 1)), *map(_plain, _encoded(secret, run))):
+        pieces.setdefault(len(piece), set()).add(piece)
     return pieces
 
 

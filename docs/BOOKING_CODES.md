@@ -163,10 +163,10 @@ a paid request counts as one whose answer got lost: see "If the answer gets lost
 
 ### If the provider sends your API key back
 
-The app looks for your API key in every answer of the provider before it shows or saves anything of it. Capitals, signs in between, a
-piece of six signs or more and the usual encodings are found too, and so are four signs of it in a key that is only hinted at, such as
-`mbc_live_ab12`, `ab12...wxyz` or `****wxyz`. Such a text is left out, and so are the provider's numbers in that answer. The app tells
-you about it:
+The app looks for your API key in every answer of the provider before it shows or saves anything of it. Capitals and signs in between
+make no difference. A piece of six signs or more is found too, also in the usual encodings, and so are four signs of it in a key that is
+only hinted at, such as `mbc_live_ab12`, `ab12...wxyz` or `****wxyz`. Such a text is left out, and so are the provider's numbers in that
+answer. The app tells you about it:
 
 * **At a check:** the small print says **Left out: text that looks like the API key**, also if the check passed. If the text was in the
   answer for one of your picks, that pick is refused, because the text could have said that it is another match. Remove the pick, or

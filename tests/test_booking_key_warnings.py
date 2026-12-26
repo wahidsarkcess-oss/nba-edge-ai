@@ -8,6 +8,8 @@ The key is made up, and the provider and GitHub are the stand-ins of test_bookin
 
 from __future__ import annotations
 
+import base64
+import codecs
 import json
 import re
 import unicodedata
@@ -246,6 +248,48 @@ def test_a_masked_key_in_the_answer_for_a_pick_refuses_it_like_any_other_part(de
             said, facts = _ends(desk, EPL)
             assert (said == "all of them passed") == (not counts or not way) and ("Left out" in facts) == counts, (form, way)
             assert not counts or not way or said.startswith("The provider's answer for this pick has text that looks like the API key")
+
+
+# what an answer can make of a text, a part of the key among other signs for example
+MADE = {"as it is": str, "backwards": lambda x: x[::-1], "rot13": lambda x: codecs.encode(x, "rot13"),
+        "hexadecimal": lambda x: x.encode().hex(), "base64": lambda x: base64.b64encode(x.encode()).decode(),
+        "base32": lambda x: base64.b32encode(x.encode()).decode()}
+
+
+@pytest.mark.parametrize("made", MADE.values(), ids=MADE)
+def test_six_signs_of_it_are_enough_in_every_known_form_wherever_they_stand(provider, made):  # noqa: F811
+    """In base64 and base32 what stands before them moves them by some bits, so they look different each time. In a number five do."""
+    client, ordinary = C.ManageBetCodes(FAKE), made("Arsenal vs Everton, 1.90, before 20:00")
+    number = f"req_{made('Everton').rstrip('=')}"
+
+    def sent(**fields):
+        provider.answers = {"/bookmakers": Answer(200, {"bookmakers": [], **fields})}
+        return client.bookmakers()
+    for before in range(5):
+        for behind in range(3):
+            texts = [made("a" * before + SECRET[i:i + 6] + "z" * behind) for i in range(len(SECRET) - 5)]
+            numbers = [made("a" * before + SECRET[i:i + 5] + "z" * behind) for i in range(len(SECRET) - 4)]
+            assert [x for x in texts if not C.about(sent(note=f"Sent: {x}")).withheld] == [], (before, behind)
+            assert [x for x in numbers if sent(request_id=f"req_{x.rstrip('=')}")["request_id"]] == [], (before, behind)
+    assert sent(note=ordinary, request_id=number) == {"bookmakers": [], "note": ordinary, "request_id": number}
+
+
+@pytest.mark.parametrize("made", MADE.values(), ids=MADE)
+def test_six_signs_of_it_stay_with_the_booking_as_a_warning_in_every_known_form(desk, provider, made):  # noqa: F811
+    """The least that counts as a part of the key is left out, told, and told again whenever the record is opened. The text is nowhere."""
+    for i in range(0, len(SECRET) - 5, 2):
+        text = made("a" * (i % 5) + SECRET[i:i + 6] + "z")
+        paid = _book(desk, provider, Answer(201, {**PAID, "debug": {"sent": [text]}}))
+        assert (paid.status, paid.code) == (L.CREATED, "TEST5")
+        _stays(provider, paid, COMPARE)
+        refused = _book(desk, provider, Answer(400, {"error": {"code": "invalid_request", "message": f"Key: {text}", "request_id": SAFE}}))
+        assert refused.status == L.FAILED
+        _stays(provider, refused, LEFT_OUT)
+        lost = _book(desk, provider, requests.ReadTimeout("x"))
+        found, _, _ = _look(provider, lost, Answer(200, {"items": [], "debug": text}))
+        assert (lost.warnings, found.status) == ((), L.UNKNOWN)
+        _stays(provider, found, LEFT_OUT)
+        assert not any(text in repr(x) for x in (paid, refused, found, provider.github.calls, provider.github.versions))
 
 
 # ---------------------------------------------------------------- the free look-up
