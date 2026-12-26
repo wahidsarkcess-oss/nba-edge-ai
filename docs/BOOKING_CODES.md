@@ -1,8 +1,11 @@
 # Booking codes (owner only)
 
-The page **Booking Codes** (menu: View more, Accumulator Lab) turns picks of the Accumulator Builder's pool into one booking
-code for **SportyBet Ghana** or **1xBet Ghana**, through the Manage Bet Codes API. It has a password of its own, the owner's, and shows
-nothing without it. The rest of the app stays as open as it was, and the Personal and Pro passwords are unchanged.
+The page **Booking Codes** turns picks of the Accumulator Builder's pool into one booking code for **SportyBet Ghana** or
+**1xBet Ghana**, through the Manage Bet Codes API. It has a password of its own, the owner's, and shows nothing without it. The rest of
+the app stays as open as it was, and the Personal and Pro passwords are unchanged.
+
+You get there from every page: as soon as something is picked, a gold bar says "3 picks · Get a booking code", on a phone right above
+the tabs. The page is also the first tile under **Go to** on Home, and in the menu under View more, Accumulator Lab.
 
 A code only fills a betslip. The app never signs in to a bookmaker, stakes money or places a bet.
 
@@ -88,8 +91,9 @@ changes, because the protection rests on that.
 
 ## Use it
 
-1. Open **Booking Codes**, enter the owner's password and press **Sign in**. The picks of your Accumulator Builder are chosen already.
-2. Find more matches, or start here without the Builder (see "Find a match" below), and tap **Add** beside them.
+1. Tap **Add** under a prediction on any page, or fill a slip in the Accumulator Builder. Then tap **Get a booking code** in the gold
+   bar, enter the owner's password and press **Sign in**. Your picks are chosen already.
+2. Find more matches, or start here with nothing picked (see "Find a match" below), and tap **Add** beside them.
 3. Choose the bookmaker: **SportyBet Ghana** or **1xBet Ghana**. A code is good for that one only.
 4. **Check selections** finds every pick at that bookmaker. This makes no code; it uses data lookups (see the costs below).
 5. Compare each match, market and price with your pick.
@@ -119,6 +123,13 @@ match first. Nothing in it is new: they are the predictions the app has already 
 
 A match in this list is not a match the bookmaker has. The app looks that up only when you press **Check selections**. There are no
 booking codes for the NFL, the NHL and tennis yet; their matches say so.
+
+### Picks that can't be in a code
+
+* **NFL, NHL and tennis:** you can still add these picks to your slip. The gold bar leaves them out ("3 of 5 picks"), the Builder names
+  them, and here each of them is marked. Remove them before you check: with one of them, the check makes no code.
+* **Under 50%:** the app's own line. That is why most Risky Picks have no Add button.
+* **Games in play, and NBA totals and handicaps:** the Accumulator Builder has no such picks, so a code can't have them either.
 
 ### Your picks, and those of the Accumulator Builder
 

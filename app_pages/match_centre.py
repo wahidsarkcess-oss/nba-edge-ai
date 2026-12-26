@@ -11,7 +11,8 @@ from nba_edge import match_centre as M
 from nba_edge import sportybet_names as N
 from nba_edge.active_models import short_version
 from nba_edge.mixed_slip import kickoff_gh
-from nba_edge.ui import ghana
+from nba_edge.ui import ghana, slip
+from nba_edge.ui import terminal_view as V
 from nba_edge.ui.data import db_key
 
 access.require("match_centre")
@@ -55,6 +56,7 @@ if not games:
     st.info("No predicted games on this date.", icon=":material/event_busy:")
     st.stop()
 st.caption(f"{len(games)} game(s) from {ghana.hours(day)}")
+mine, room = access.current_role() == access.PERSONAL, []           # Pro has no Accumulator Builder to add a pick to
 
 
 def card(g: dict) -> None:
@@ -88,6 +90,9 @@ def card(g: dict) -> None:
                            f"model {g['total_label']}")
             else:
                 st.caption(f"No verified total line · model {g['total_label']}")
+        tip = pd.to_datetime(g["tipoff_utc"], utc=True, errors="coerce")
+        if mine and status == "scheduled" and tip > pd.Timestamp.now(tz="UTC"):
+            room.append(slip.spot(slip.nba(g["game_id"], g["p_home"]), f"mc_add_{g['game_id']}"))
         with st.expander("Prices, disagreement and data freshness"):
             pr = g["prices"]
             any_price = False
@@ -130,3 +135,5 @@ for g in games:
 with st.expander("Important limitations"):
     for t in M.GENERAL_LIMITATIONS:
         st.markdown(f"- {t}")
+
+slip.add_buttons(room, lambda: V.acc_pool(V.key(), V.POOL_DAYS))

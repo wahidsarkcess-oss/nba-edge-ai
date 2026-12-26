@@ -55,7 +55,7 @@ VOID_NOTE = ("A leg on this slip is void in the app's grading (for example a cup
              "may settle it differently, so this result is provisional and no return is estimated. Check the slip on "
              "SportyBet.")
 
-NOT_VERIFIED = ("**Not verified with SportyBet.** This app has no official SportyBet connection, so it cannot "
+NOT_VERIFIED = ("**Not verified with SportyBet.** This page has no official SportyBet connection, so it cannot "
                 "confirm SportyBet's events, markets, odds or booking codes, and it never creates a booking code. "
                 "Check every leg on SportyBet, then book and place the bet there yourself.")
 STATUS_STYLE = {"ok": ("green", "Ready"), "odds_missing": ("orange", "SportyBet odds needed"),
@@ -239,8 +239,8 @@ def _settled(records: list[dict]) -> tuple[list[dict], bool]:
 def _save_section(v: pd.DataFrame, blocked_reason: str | None) -> None:
     st.subheader("Save this slip")
     st.caption("After you book this slip on SportyBet, paste the booking code SportyBet gives you to keep track of "
-               "the slip here. The code is saved exactly as you paste it. The app does not check it with SportyBet "
-               "and never creates one.")
+               "the slip here. The code is saved exactly as you paste it. This page does not check it with SportyBet "
+               "and never creates one. **Booking Codes** can make one: paste a SportyBet code from there just the same.")
     if st.session_state.pop(CLEAR, False):        # after a save: empty fields (popped, so they draw blank)
         st.session_state.pop(CODE, None)
         st.session_state.pop(STAKE, None)
@@ -493,6 +493,8 @@ def _builder(load_error: str | None) -> None:
                            "it.", icon=":material/sync_problem:")
 
     picked_legs.link(picked_legs.BUILDER, "Change the legs (Accumulator Builder)", ":material/playlist_add_check:")
+    if picked_legs.bookable(readable):
+        picked_legs.link(picked_legs.BOOKING, "Or let Booking Codes make the code", ":material/confirmation_number:")
     for i, r in enumerate(gone):
         _missing_card(i, r)
     seen = N.rows(v)

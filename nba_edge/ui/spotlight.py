@@ -71,7 +71,7 @@ def build(db_path=None, now=None) -> dict:
         home = r.home_win_prob >= 0.5
         e = edges.get(r.prediction_id)
         picks.append({
-            "prediction_id": int(r.prediction_id), "away": r.away_team, "home": r.home_team,
+            "prediction_id": int(r.prediction_id), "game_id": r.game_id, "away": r.away_team, "home": r.home_team,
             "pick": r.home_team if home else r.away_team, "opp": r.away_team if home else r.home_team,
             "pick_home": bool(home), "prob": float(r.home_win_prob if home else 1 - r.home_win_prob),
             "tip": kickoff_gh(r.tip_ts),
@@ -173,7 +173,15 @@ def html_for(d: dict) -> str:
     return "".join(parts)
 
 
-def render() -> None:
+def render() -> list:
+    """Draw it, and leave room for the Add button of the pick at its top: the page passes the result to ``slip.add_buttons``."""
+    from nba_edge.ui import slip
     from nba_edge.ui.data import db_key
     d = _tonight(db_key(), datetime.now(UTC).strftime("%Y-%m-%dT%H:%M")[:15])  # refresh at least every 10 min
     st.markdown(html_for(d), unsafe_allow_html=True)
+    top = d["picks"][0] if d["picks"] else {}
+    if not top.get("game_id"):                    # nothing to come, or kept from before an update of the app
+        return []
+    room = [slip.spot([(f"nba:{top['game_id']}:pick", "home" if top["pick_home"] else "away")], "spot_add")]
+    slip.link("app_pages/terminal_predictions.py", "All picks, with Add buttons", ":material/online_prediction:")
+    return room

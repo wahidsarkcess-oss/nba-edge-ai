@@ -87,6 +87,7 @@ if codes:
                 st.button(label, key=f"search_team_{code}", icon=":material/groups:", disabled=True,
                           help="No games for this team are imported yet (Data Center).")
 
+room = []
 if len(rows):
     upcoming = int((rows["status"] != "settled").sum())
     st.subheader(f"Stored predictions · {len(rows)}")
@@ -94,10 +95,12 @@ if len(rows):
     st.caption(f"{upcoming} upcoming, {len(rows) - upcoming} settled, from {ghana.hours(first, last)}. "
                "Upcoming NBA games show the combined chance (mostly bookmaker odds, partly the model); "
                "settled games show the model's own.")
-    glass.prediction_cards(N.rows(rows), key="search_cards")          # football names as on SportyBet
+    room += slip.card_list(N.rows(rows), glass.prediction_card_html, slip.winner, "search_cards")      # names as on SportyBet
 elif codes:
     st.caption("No stored predictions for this team in the last two weeks or the next three days.")
 
 if len(matches):
     st.subheader(f"Tennis · {len(matches)}")
-    slip.card_list(matches, cards.tennis_card, lambda r: [], "search_tennis", 4)
+    room += slip.card_list(matches, cards.tennis_card, lambda r: [(f"{r['league']}:{r['game_id']}:pick", r["side"])],
+                           "search_tennis", 4)
+slip.add_buttons(room, lambda: V.acc_pool(V.key(), V.POOL_DAYS))

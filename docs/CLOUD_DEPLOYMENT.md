@@ -295,12 +295,19 @@ picks beat a bookmaker: take one only when SportyBet pays more than its fair odd
 **The bar at the bottom.** Home, Today (every sport on one page), Builder (with the number of picked legs), My Slips and
 More. More is the Search page: with nothing typed it lists every page of the menu.
 
-**One list of picked legs** (`nba_edge/ui/slip.py`). Home, Today, Picks, Best Markets, Goals Screener, Tennis and More Leagues
-have an Add button for each pick, and these pages, the Accumulator Builder and My Slips share the same legs. A pick gets a
-button only if the shared pool (`accumulator.pool`) has exactly that side and line at 50% or more, the lowest the Builder can
-be set to. When the Builder has another side or a lower chance, a line under the card says so: an NBA card shows the combined
-chance, the Builder the model's own, and the two can pick different teams. Risky Picks has no buttons, because most of its
-picks are under 50%.
+**One list of picked legs** (`nba_edge/ui/slip.py`). Home, Today, Picks, Best Markets, Goals Screener, Tennis, More Leagues,
+Search, Match Centre, Daily Games, Price Check, Prediction Tracker and League Overview (its top pick) have an Add button for
+each pick, and these pages, the Accumulator Builder and My Slips share the same legs. A pick gets a button only if the shared
+pool (`accumulator.pool`) has exactly that side and line at 50% or more, the lowest the Builder can be set to. When the Builder
+has another side or a lower chance, a line under the card says so: an NBA card shows the combined chance, the Builder the
+model's own, and the two can pick different teams. Risky Picks has a button only where the app's own model gives a pick 50% or
+more; most of its picks are below that, and the page says so once. Match Centre has none for viewers with the Pro password, who
+have no Builder.
+
+**From the legs to a booking code.** As soon as a picked leg can be in a code, a gold bar says "3 picks · Get a booking code" and
+opens Booking Codes, on every page (`slip.booking_bar`). It is only a link: the owner's password, the check at the bookmaker, the
+cost and the confirmation all stay on that page (`docs/BOOKING_CODES.md`). Codes cover football, the NBA and college
+basketball. Legs of other sports are left out of the count ("3 of 5 picks") and named in the Builder and on Booking Codes.
 
 The legs stay from page to page, whichever days the Builder's list shows. They also stay on the device for a month after the
 last visit (Safari on an iPhone cuts such cookies to seven days), in one cookie (`edge_legs`) that holds only their keys and

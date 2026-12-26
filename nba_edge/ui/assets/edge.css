@@ -512,6 +512,19 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-tour-dots i { width: 1.4rem; height: 3px; border-radius: 3px; background: rgba(255,255,255,0.12); display: inline-block; }
 .edge-tour-dots i.on { background: var(--edge-grad-gold); }
 
+/* "3 picks · Get a booking code": floats over the end of every page as soon as something is picked (slip.booking_bar).
+   In the middle, so that it covers neither the Add buttons on the right nor what Streamlit Community Cloud draws there */
+[data-testid="stLayoutWrapper"]:has(> .st-key-edge_book) { position: fixed !important; align-self: center;
+  width: fit-content !important; bottom: calc(1.2rem + env(safe-area-inset-bottom)); z-index: 999990; }
+.st-key-edge_book [data-testid="stElementContainer"] { width: 100% !important; margin: 0 !important; }
+.st-key-edge_book [data-testid="stPageLink"], .st-key-edge_book [data-testid="stPageLink"] > div { width: 100% !important; }
+.st-key-edge_book a { box-sizing: border-box; width: 100%; min-height: 2.9rem; margin: 0 !important; padding: 0.3rem 1.15rem !important;
+  display: flex !important; align-items: center; justify-content: center; gap: 0.5rem; border-radius: 16px;
+  background: var(--edge-grad-btn) !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), 0 14px 34px -10px rgba(0,0,0,0.9); }
+.st-key-edge_book a p { margin: 0; font-weight: 600; line-height: 1.25; white-space: normal; text-align: center; }
+.st-key-edge_book a p, .st-key-edge_book a [data-testid="stIconMaterial"] { color: var(--edge-on-gold) !important; }
+
 /* bottom tab bar: hidden on wide screens */
 .st-key-edge_mobile_nav { display: none !important; }
 
@@ -608,6 +621,11 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
     min-width: 1.05rem; padding: 0 0.28rem !important; box-sizing: border-box; text-align: center; border-radius: 999px;
     background: var(--edge-grad-gold) !important; color: var(--edge-on-gold) !important; font-size: 0.64rem !important;
     font-weight: 800; line-height: 1.05rem; }
+
+  /* the way to a booking code: right above the tab bar and as wide as it is, with room for both at the end of the page */
+  [data-testid="stLayoutWrapper"]:has(> .st-key-edge_book) { left: 0.6rem; right: 0.6rem; width: auto !important;
+    bottom: calc(8rem + env(safe-area-inset-bottom)); }
+  [data-testid="stMainBlockContainer"]:has(.st-key-edge_book) { padding-bottom: 14rem !important; }
 
   /* page links as tiles: two per row; the three "Fill my slip" buttons side by side */
   [class*="st-key-edge_tiles_"] { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem !important; }
