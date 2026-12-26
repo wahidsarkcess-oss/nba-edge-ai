@@ -420,6 +420,19 @@ def test_the_page_shows_the_end_of_a_check_in_ghana_time(monkeypatch, fixtures, 
     assert f"This check is good until {end.tz_convert('Africa/Accra'):%H:%M:%S} (Ghana time)." in _text(at)
 
 
+@pytest.mark.parametrize("odds", [10 ** 30, 1e300, "1E+9999999"])
+def test_absurd_odds_are_no_program_error_on_the_page(monkeypatch, fixtures, odds):  # noqa: F811
+    _told_in_words(monkeypatch, fixtures, lambda data: data["picks"][0]["outcome"].update(odds=odds), "1 pick did not pass",
+                   "The bookmaker shows no usable odds for this pick. Refused.", f"outcome.odds: {C.word(odds)}")
+
+
+def test_odds_that_are_too_large_together_are_no_program_error_on_the_page(monkeypatch, fixtures):  # noqa: F811
+    rows = [{**SOON_EPL, "key": f"epl:{i}:o25", "match_key": f"epl:{i}", "match": f"Home {i} vs Away {i}"} for i in range(5)]
+    _told_in_words(monkeypatch, fixtures, lambda data: [x["outcome"].update(odds="1000000") for x in data["picks"]],
+                   "The combined odds of these picks are too large to be worked out.", "Remove a few picks above", "Step: Validation",
+                   rows=rows, legs=[r["key"] for r in rows])
+
+
 def test_a_failed_look_up_is_on_the_page_with_its_details(monkeypatch, fixtures):  # noqa: F811
     _lost(monkeypatch, fixtures)
     _long_ago(monkeypatch, fixtures)

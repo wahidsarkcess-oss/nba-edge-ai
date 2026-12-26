@@ -520,6 +520,57 @@ def test_an_end_that_is_over_makes_no_code(desk, provider):  # noqa: F811
     assert "/book" not in provider.paths() and desk.ledger.records() == []
 
 
+# ---------------------------------------------------------------- odds that nobody can work with
+NO_ODDS = "The bookmaker shows no usable odds for this pick. Refused."
+FIVE = [_football(100 + i, f"Home {i} vs Away {i}") for i in range(1, 6)]
+
+
+def _priced(provider, *odds) -> None:  # noqa: F811
+    """Every plan has these odds, in the order of the picks."""
+    _plan(provider, lambda data: [x["outcome"].update(odds=o) for x, o in zip(data["picks"], odds, strict=True)])
+
+
+@pytest.mark.parametrize("odds", ["1000000.01", 1000001, "1E+26", 10 ** 30, 1e300, "1E+999999", "1E+9999999"])
+def test_odds_far_beyond_any_real_price_are_none(desk, provider, odds):  # noqa: F811
+    """They passed as a price, and the page stopped with a program error when it multiplied them: the result has more digits than the
+    calculation holds."""
+    review = _check(desk, EPL, NBA).review
+    _priced(provider, "1.90", odds)
+    done = _check(desk, EPL, NBA)
+    assert _refused(done) == {NBA["key"]: NO_ODDS} and _facts(done) == f"outcome.odds: {C.word(odds)}"
+    with pytest.raises(W.ReviewOutdated) as e:
+        desk.generate(review, _yes(review), review.fingerprint)
+    assert str(e.value).endswith(f": {NO_ODDS}") and "/book" not in provider.paths() and desk.ledger.records() == []
+
+
+@pytest.mark.parametrize("odds", [None, "", "x", "1,90", "NaN", "sNaN", "Infinity", "-Infinity", float("inf"), float("nan"), True, [], {},
+                                  0, 1, "1.00", "-1.90", -10 ** 30])
+def test_odds_that_are_missing_or_invalid_are_none_either(desk, provider, odds):  # noqa: F811
+    _priced(provider, odds, "1.90")
+    assert _refused(_check(desk, EPL, NBA)) == {EPL["key"]: NO_ODDS} and "/book" not in provider.paths()
+
+
+def test_high_odds_are_a_price_and_are_multiplied_as_before(desk, provider):  # noqa: F811
+    for odds, combined in ((("1000000", "1.01"), "1010000.00"), ((1000000, 1000000), "1000000000000.00"), ((51, "1.0001"), "51.00"),
+                           ((1.45, "1.90"), "2.75")):
+        _priced(provider, *odds)
+        assert str(_check(desk, EPL, NBA).review.combined_odds) == combined
+
+
+def test_odds_that_are_too_large_together_are_refused_in_words(desk, provider):  # noqa: F811
+    """Each of them is a price, but their product can't be worked out to the cent."""
+    _priced(provider, *["1000000"] * 4, "99.99")
+    assert str(_check(desk, *FIVE).review.combined_odds) == "99990000000000000000000000.00"      # as many digits as it holds
+    twenty = [_football(200 + i, f"Home {i} vs Away {i}") for i in range(20)]
+    for rows, odds in ((FIVE, [*["1000000"] * 4, "100"]), (FIVE, ["1000000"] * 5), (twenty, ["20.0"] * 20)):
+        _priced(provider, *odds)
+        with pytest.raises(C.ApiError) as e:
+            _check(desk, *rows)
+        assert str(e.value) == "The combined odds of these picks are too large to be worked out. No code was requested."
+        assert "Remove" in e.value.next_step and e.value.details.stage == C.VALIDATION
+    assert "/book" not in provider.paths()
+
+
 # ---------------------------------------------------------------- Draw or Away, and every other market
 CATALOGUE = {                                                             # key: its outcomes, of the 906 entries those the app uses
     "football:full:goals:result_3way:any": {"home", "draw", "away"}, "football:full:goals:double_chance:any": {"12", "1X", "2X"},

@@ -71,6 +71,7 @@ PROVIDER_SPORT = {"Soccer": "football", "NBA": "basketball", "NCAAB": "basketbal
 
 MAX_LEGS = 20                                   # as in the Accumulator Builder, and the provider's limit of queries
 KICKOFF_TOLERANCE = timedelta(minutes=30)       # the same two teams at another time are another fixture
+MAX_ODDS = 1_000_000                            # of one pick: far above any real price, so what is higher is an error
 EXPIRY_MARGIN = timedelta(seconds=60)           # a plan about to expire is not used: the record is written first
 SEND_WITHIN = timedelta(seconds=90)             # a claim older than this is not used any more: the process was held up
 STUCK_AFTER = timedelta(minutes=4)              # a request "being sent" for longer was interrupted: outcome unknown
@@ -485,7 +486,7 @@ def check_pick(f: Found, item: dict) -> Line | Miss:
         return Miss("The provider matched this pick to another market, line or selection. Refused.", wrong)
     if item.get("bookable") is not True:
         return Miss(PICK_STATUS["not_bookable"])
-    if odds is None or odds <= 1:
+    if odds is None or not 1 < odds <= MAX_ODDS:
         return Miss("The bookmaker shows no usable odds for this pick. Refused.", f"outcome.odds: {C.word(outcome.get('odds'))}")
     return Line(leg, str(f.event_id), event["home"], event["away"], str(event.get("league") or f.league),
                 kickoff, str(market.get("display") or leg.market_key), leg.outcome, leg.line, odds)
@@ -589,8 +590,15 @@ class BookingDesk:
         if (got := _dict(data.get("bookmaker")).get("key")) != bookmaker:
             raise C.unusable(data, f"the plan of Manage Bet Codes is not for {BOOKMAKERS[bookmaker]}.", C.VALIDATION,
                              **C.gaps([data], ["bookmaker"]), note=f"bookmaker.key: {C.word(got)} instead of {bookmaker}")
-        return Preparation(Review(hashlib.sha256(plan.encode("utf-8")).hexdigest()[:32], bookmaker, plan, tuple(lines), tuple(found),
-                                  expires, fingerprint(bookmaker, ((f.leg.key, f.leg.side) for f in found))))
+        review = Review(hashlib.sha256(plan.encode("utf-8")).hexdigest()[:32], bookmaker, plan, tuple(lines), tuple(found), expires,
+                        fingerprint(bookmaker, ((f.leg.key, f.leg.side) for f in found)))
+        try:
+            str(review.combined_odds)                                     # as the page shows it next and the record keeps it
+        except ArithmeticError:                                           # it has more digits than the calculation holds
+            raise C.ApiError("The combined odds of these picks are too large to be worked out. No code was requested.", "odds_too_large",
+                             details=replace(C.about(data), stage=C.VALIDATION, note="combined odds: too large"),
+                             next_step="Remove a few picks above, then check again.") from None
+        return Preparation(review)
 
     def prepare(self, keys: Iterable[str], pool: pd.DataFrame, bookmaker: str) -> Preparation:
         """Find and check every pick at the bookmaker. A review only if all of them pass. Makes no code."""
