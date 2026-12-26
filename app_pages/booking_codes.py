@@ -114,7 +114,7 @@ def _head(who: owner.Access) -> None:
 # ---------------------------------------------------------------- the key and the private record
 @st.cache_data(ttl=30, show_spinner="Reading your booking record...")
 def _records(_desk: W.BookingDesk) -> list[L.Record]:
-    return _desk.ledger.records()             # for showing only: a paid request always reads the record itself
+    return W.saved(_desk)                     # for showing only: a paid request always reads the record itself
 
 
 def _reload(kind: str = "", text: str = "", *more) -> None:

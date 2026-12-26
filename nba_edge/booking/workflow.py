@@ -41,6 +41,7 @@ from nba_edge import sportybet_names as N
 from nba_edge.booking import client as C
 from nba_edge.booking import ledger as L
 from nba_edge.booking import matching as X
+from nba_edge.booking.answers import Incomplete
 from nba_edge.booking.ledger import CREATED, FAILED, SENDING, UNKNOWN
 
 # The bookmakers offered, by the provider's own key. The provider lists 1xBet Ghana for search, resolve and book, but
@@ -159,6 +160,7 @@ class Result:
     events: tuple[dict, ...]
     more: bool                    # there are more events than it holds
     legs: frozenset[str]
+    incomplete: bool = False      # a text in it looked like the API key and was taken out
 
 
 @dataclass(frozen=True)
@@ -340,6 +342,7 @@ LOOSE = "Ambiguous: the provider only found similar names, not both teams. Refus
 OTHER_SIDE = "Ambiguous: the bookmaker only has another side or another kind of game under these names: {}. Refused."
 OTHER_ORDER = "The bookmaker lists the two teams the other way round, so home and away can't be trusted. Refused."
 UNREADABLE = "The provider's answer for this pick can't be read, so it is refused."
+LEFT_OUT = "The provider's answer for this pick has text that looks like the API key, so it is refused."
 
 
 def _asked_for(leg: Leg, question) -> bool:
@@ -371,8 +374,10 @@ def read_results(data: dict, legs: list[Leg]) -> list[Result]:
     out = []
     for x in usable:
         events = tuple(e for e in x["events"] if isinstance(e, dict))
-        about = (leg.key for leg in legs if len(legs) == 1 or _asked_for(leg, x.get("query")) or any(_order(leg, e) for e in events))
-        out.append(Result(events, x.get("has_more") is True, frozenset(about)))
+        about = {leg.key for leg in legs if len(legs) == 1 or _asked_for(leg, x.get("query")) or any(_order(leg, e) for e in events)}
+        if (incomplete := isinstance(x, Incomplete)) and not (about and all(e.get("home") and e.get("away") for e in events)):
+            about = {leg.key for leg in legs}                             # without the names it can be about any of them
+        out.append(Result(events, x.get("has_more") is True, frozenset(about), incomplete))
     return out
 
 
@@ -397,6 +402,8 @@ def match_fixture(leg: Leg, results: list[Result]) -> Found | Miss:
     mine = [r for r in results if leg.key in r.legs] or [r for r in results if not r.legs]      # else those that name no leg at all
     if not mine:
         return Miss(NO_RESULT, respell=True)
+    if any(r.incomplete for r in mine):
+        return Miss(LEFT_OUT)
     if any(r.more for r in mine):
         return Miss("Ambiguous: the provider has too many matches for these teams, so none is chosen.")
     events = [e for r in mine for e in r.events]
@@ -468,6 +475,8 @@ def _pick(f: Found, odds: Decimal | None = None) -> dict:
 def check_pick(f: Found, item: dict) -> Line | Miss:
     """The provider's answer for one pick as a line of the review, if it is exactly the pick that was asked for, else why it is none."""
     leg, status = f.leg, item.get("status")
+    if isinstance(item, Incomplete):
+        return Miss(LEFT_OUT)
     if status != "resolved":
         return Miss(PICK_STATUS.get(str(status), UNREADABLE),
                     _wrong([("status", status, "resolved", str(status) in PICK_STATUS)]))
@@ -501,6 +510,18 @@ def check_pick(f: Found, item: dict) -> Line | Miss:
 
 
 # ---------------------------------------------------------------- the steps
+def saved(desk: BookingDesk) -> list[L.Record]:
+    """The booking record for showing it. An earlier version of the app could save a text of the provider with a part of the API key in it:
+    here it is left out. The record itself stays as it is, and every step reads it anew."""
+    rows = []
+    for r in desk.ledger.records():
+        texts = C.without_key(desk.client, {"message": r.message, "code": r.code, "total_odds": r.total_odds, "request_id": r.request_id,
+                                            "operation_id": r.operation_id, "warnings": list(r.warnings)})
+        warnings = tuple(x for x in texts.pop("warnings") or () if x)
+        rows.append(replace(r, warnings=warnings, **{name: text or "" for name, text in texts.items()}))
+    return rows
+
+
 def shown_status(record: L.Record, now: datetime) -> str:
     """The status to show: a request that has been "sending" for long was interrupted, so its outcome is unknown."""
     return UNKNOWN if record.status == SENDING and now - record.at > STUCK_AFTER else record.status
@@ -703,6 +724,9 @@ class BookingDesk:
             warnings.append(f"The provider gives combined odds of {total}, not the {review.combined_odds} you confirmed.")
         if not re.fullmatch(r"[A-Za-z0-9]{3,32}", code):
             warnings.append("The code does not look like a usual booking code.")
+        if isinstance(data, Incomplete):
+            warnings.append("A text in the provider's answer that looks like the API key was left out, so the app could not compare all "
+                            "of it. Compare every pick before you use the code.")
         return {"code": code, "verified": verified, "total_odds": "" if total is None else str(total),
                 "credits": _count(_dict(data.get("billing")).get("price")), "request_id": C._token(data.get("request_id")),
                 "warnings": tuple(warnings)}

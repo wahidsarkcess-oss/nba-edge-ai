@@ -158,6 +158,18 @@ The small print under it, **Details for support**, has the step, the HTTP status
 valid JSON, the names of missing fields and the provider's number of the request. If you need help, send a screenshot of it. It
 never holds the key, a password or the provider's own text.
 
+The app looks for your API key in every answer of the provider before it shows or saves anything of it. Capitals, signs in between, a
+piece of six signs or more and the usual encodings are found too. Such a text is left out, and so are the provider's numbers in that
+answer; the small print then says **Left out: text that looks like the API key**.
+
+* If it was in the answer for one of your picks, that pick is refused, because the text could have said that it is another match. Remove
+  the pick, or check again later.
+* If an answer to a check holds the whole key, nothing of it is used.
+* If a part of it was in the answer to a paid request, the code still counts. If the app could not compare all of the answer because of
+  that, a warning tells you to compare every pick. With the whole key in the answer the outcome is unknown.
+
+What the app can't recognise is a piece of five signs or fewer (in a number: four), and a disguise that somebody invented.
+
 An answer that is absurdly long (over 2 MB) or nested more than 50 levels deep is not read at all. A check then fails with a message, and
 a paid request counts as one whose answer got lost: see "If the answer gets lost" below.
 
@@ -304,11 +316,12 @@ new one, because the old one may have held an open request.
 ## Where it is in the code
 
 `nba_edge/booking/owner.py` (the owner's password), `browse.py` (finding a match), `client.py` (the six API calls and their errors),
-`answers.py` (what every answer has to pass first), `matching.py` (whether a match of the bookmaker is that of a pick), `workflow.py`
-(the rules), `ledger.py` (the lasting record), `app_pages/booking_codes.py` (the page) and `scripts/booking_password_hash.py` (makes
-the hash). The tests are `tests/test_booking_owner.py`, `test_booking_browser.py`, `test_booking_codes.py`, `test_booking_matching.py`,
-`test_booking_search_results.py`, `test_booking_errors.py`, `test_booking_nested_answers.py`, `test_booking_ledger.py` and
-`test_booking_page.py`. Every call to the provider and to GitHub is mocked there, and the password is made up.
+`answers.py` (what every answer has to pass first: its size, and that it doesn't repeat the API key), `matching.py` (whether a match of
+the bookmaker is that of a pick), `workflow.py` (the rules), `ledger.py` (the lasting record), `app_pages/booking_codes.py` (the page)
+and `scripts/booking_password_hash.py` (makes the hash). The tests are `tests/test_booking_owner.py`, `test_booking_browser.py`,
+`test_booking_codes.py`, `test_booking_matching.py`, `test_booking_search_results.py`, `test_booking_errors.py`,
+`test_booking_key_in_answers.py`, `test_booking_nested_answers.py`, `test_booking_ledger.py` and `test_booking_page.py`. Every call to
+the provider and to GitHub is mocked there, and the password and the keys are made up.
 
 `_try()` in the page takes a typed password out of the session, and `_drop_copies()` in `nba_edge/ui/password_gate.py` deletes one
 that was sent twice. `test_booking_page.py` and `test_password_gate.py` check that in Streamlit's own data, where a page can't look.
