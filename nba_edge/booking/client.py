@@ -37,9 +37,12 @@ _CODE = re.compile(r"[a-z_]{1,40}")      # an error code: plain words, so that n
 _FIELD = re.compile(r"[A-Za-z_]{1,40}")  # the name of a field: no digits, so that no number or key can be shown in its place
 _WORD = re.compile(r"[A-Za-z0-9_:+.-]{1,60}")        # a status, a market or a selection: no spaces, so no sentence
 _KINDS = {type(None): "nothing", dict: "an object", list: "a list", str: "a text", bool: "yes or no"}
+# half of a character (a lone surrogate), as an emoji that was cut in two leaves it: JSON lets it pass, but it can't be written
+HALF = re.compile("[\ud800-\udfff]")
+_LONGEST_CODE = 100               # a booking code has about ten signs
 
-# the steps of a check, and the look-up of a request whose outcome is not known
-LOOKUP, SEARCH, RESOLVE, VALIDATION = "Bookmaker lookup", "Event search", "Resolve", "Validation"
+# the steps of a check, the paid request, and the look-up of a request whose outcome is not known
+LOOKUP, SEARCH, RESOLVE, VALIDATION, BOOKING = "Bookmaker lookup", "Event search", "Resolve", "Validation", "Booking"
 EARLIER = "Look-up of an earlier request"
 
 # the provider's documented error codes, in the app's words
@@ -72,8 +75,8 @@ MESSAGES = {
     "internal_error": "Manage Bet Codes had a problem of its own.",
     "timeout": "Manage Bet Codes ran out of time.",
 }
-UNKNOWN = ("The provider's answer did not arrive, so a code may or may not have been created, and credits may be held. The "
-           "app has not tried again.")
+UNKNOWN = ("The provider's answer did not arrive or was unclear, so a code may or may not have been created, and credits may be "
+           "held. The app has not tried again.")
 UNREAD = ("The provider's answer is {}, so the app did not read it. A code may or may not have been created, and credits may be held. The "
           "app has not tried again.")
 UNUSED = ("The provider's answer holds text that looks like the API key, so the app did not use it. A code may or may not have been "
@@ -134,7 +137,9 @@ class ApiError(Exception):
 
 
 class OutcomeUnknown(ApiError):
-    """A request for a code whose outcome is not known. Never send it again without looking first."""
+    """A request for a code whose outcome is not known. Never send it again without looking first. ``facts``: what an answer said that did
+    not settle it, in sentences that can be saved and shown."""
+    facts: tuple[str, ...] = ()
 
 
 def _token(value, pattern=_ID) -> str:
@@ -166,6 +171,21 @@ def name(value) -> str:
     return text if text and "mbc_" not in text.lower() else "a text"
 
 
+def form(value) -> str:
+    """How a time is written that the app can't read, for a message: with 0 for every figure and x for every letter, but for those that say
+    where it goes on (T) and in which time zone it is. Of a text without a figure, or a long one, only that it is a text."""
+    if not isinstance(value, str) or len(value) > 40 or not re.search("[0-9]", value):
+        return kind(value)
+    like = re.sub("[A-Za-z]+", lambda m: m[0] if m[0] in ("T", "Z", "UTC", "GMT") else "x" * len(m[0]), re.sub("[0-9]", "0", value))
+    return f"a text like {re.sub('[^0A-Za-z +:.,/-]', '?', like)}"
+
+
+def booking_code(value) -> str:
+    """The code in an answer, or an empty text if nobody could use what is in its place."""
+    code = value.strip() if isinstance(value, str) else ""
+    return "" if len(code) > _LONGEST_CODE or HALF.search(code) else code
+
+
 def gaps(parts: Iterable, needed: Iterable[str], prefix: str = "") -> dict:
     """``missing`` and ``others`` for ``Details`` if one of these parts of an answer lacks a field that the app needs, else nothing. Only
     names, never what the fields hold: at most twelve, and those that don't look like a name are counted."""
@@ -194,6 +214,22 @@ def unusable(answer, what: str, stage: str = "", **more) -> ApiError:
     seen = replace(seen, **{"stage": stage or seen.stage, **more})
     return ApiError(f"{seen.stage or 'A step'} failed: {what} {_end(seen.stage)}", "bad_response", seen.status, seen.request_id,
                     details=seen, next_step=f"Try once more in a few minutes. If it stays like this, {_SCREENSHOT}")
+
+
+def _unclear(status: int, valid: bool | None, sent) -> tuple[str, ...]:
+    """What an answer says that has the status of a success and does not clearly bring a code. The owner may have paid for one: so a code
+    that it names is not kept from them, and what is different than documented is told, by the names of fields."""
+    known, code = Details(BOOKING, status, valid), ""
+    if isinstance(sent, dict):
+        code = booking_code(sent.get("code"))
+        known = replace(known, **gaps([sent], ("success", "code")),
+                        note=f"success: {word(sent.get('success'))}, code: {kind(sent.get('code'))}")
+    elif valid:
+        known = replace(known, note=f"{kind(sent)} instead of an object")
+    facts = " · ".join(("Details for support", *(f"{name}: {value}" for name, value in known.rows())))
+    if not re.fullmatch("[A-Za-z0-9]{3,32}", code):
+        return (facts,)
+    return f"The answer names the code {code}, but does not say that it was made. Look it up before you use it.", facts
 
 
 def _next_step(code: str, status: int, wait: str) -> str:
@@ -350,20 +386,22 @@ class ManageBetCodes:
                                      allow_redirects=False)
         except requests.RequestException:
             raise OutcomeUnknown(UNKNOWN, "client_timeout") from None
-        sent, found, _, unread = self._take(response)
+        sent, found, valid, unread = self._take(response)
         seen = Details(withheld=max(found, self._number(response)[1]) >= PART)
         if unread:                                            # whatever its HTTP status says: nobody knows what is in it
             raise OutcomeUnknown(UNREAD.format(unread), "bad_response", response.status_code, details=seen)
         data = sent if isinstance(sent, dict) else {}
         if 200 <= response.status_code < 300:
-            if found < WHOLE and data.get("success") is True and isinstance(data.get("code"), str) and data["code"].strip():
+            if found < WHOLE and data.get("success") is True and booking_code(data.get("code")):
                 answer = data if isinstance(data, Incomplete) else Reply(data)
                 answer.details = seen
                 return answer
             lost = isinstance(data, Incomplete) and data.get("code", "") is None            # the text that was taken out was in its place
             seen = Details(withheld=seen.withheld or lost)
-            raise OutcomeUnknown(UNUSED if seen.withheld else UNKNOWN, "bad_response", response.status_code, _token(data.get("request_id")),
-                                 details=seen)
+            e = OutcomeUnknown(UNUSED if seen.withheld else UNKNOWN, "bad_response", response.status_code, _token(data.get("request_id")),
+                               details=seen)
+            e.facts = () if seen.withheld else _unclear(response.status_code, valid, sent)
+            raise e
         e = _error(response.status_code, data, found >= PART)
         e.details = seen
         # only a refusal (4xx) proves that no code was created: 5xx, a redirect and a time-out do not, and neither does a

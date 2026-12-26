@@ -472,7 +472,7 @@ def test_a_pick_that_did_not_resolve_exactly_is_refused(desk, provider, change, 
 
 
 @pytest.mark.parametrize("change", [
-    {"plan_id": None}, {"plan_id": ""}, {"plan_id": 5}, {"status": "partial"}, {"expires_at": None}, {"expires_at": "2030-01-05T12:10:00"},
+    {"plan_id": None}, {"plan_id": ""}, {"plan_id": 5}, {"status": "partial"}, {"expires_at": None}, {"expires_at": "2030-01-05T13:10:00"},
     {"bookmaker": {"key": "onexbet"}}, {"bookmaker": None}, {"picks": []}, {"picks": None}, {"picks": [{"index": [0]}]},
     {"picks": [{"index": "0"}]}, {"picks": [{"index": 1}]}, {"picks": ["resolved"]}])
 def test_an_unexpected_plan_is_refused(desk, provider, change):

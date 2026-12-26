@@ -134,7 +134,7 @@ def _load(text: str) -> list[Record]:
         records = [_record(x) for x in data["records"]]
         if len({(r.booking, r.attempt) for r in records}) != len(records):
             raise ValueError("twice")
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise LedgerUnavailable("The booking record can't be read, so nothing is paid. Its earlier versions are in the history of "
                                 "the private repository.") from None
     return records
@@ -173,7 +173,7 @@ class GitHubFile:
     def _object(response) -> dict:
         try:
             data = response.json()
-        except ValueError:
+        except (ValueError, RecursionError):                  # the second one: nested more deeply than Python can read
             data = None
         if not isinstance(data, dict):
             raise LedgerUnavailable("GitHub's answer about the booking record can't be read. Nothing is paid without it.")
