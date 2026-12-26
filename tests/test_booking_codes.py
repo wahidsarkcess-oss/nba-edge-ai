@@ -32,7 +32,8 @@ NOW = datetime(2030, 1, 5, 12, 0, tzinfo=UTC)
 T = pd.Timestamp("2030-01-05T20:00:00Z")
 KEY = "mbc_test_0123456789abcdef"
 OWNER = "owner@example.com"          # an address: it has no business in the record or in any answer
-BOOK = "onexbet_gh"
+BOOK, SPORTY = "onexbet_gh", "sportybet_gh"
+NAMES = {"sportybet": "SportyBet Nigeria", BOOK: "1xBet Ghana", SPORTY: "SportyBet Ghana"}
 REPO, TOKEN = "someone/private-record", "github_test_0123456789"
 
 
@@ -98,7 +99,7 @@ class Provider:
 
     def bookmakers(self, _):
         flags = {"supports_book": True, "supports_search": True, "supports_resolve": True, "supports_markets": True}
-        return {"count": 2, "bookmakers": [{"key": "sportybet", **flags}, {"key": BOOK, "name": "1xBet Ghana", **flags}]}
+        return {"count": len(NAMES), "bookmakers": [{"key": key, "name": name, **flags} for key, name in NAMES.items()]}
 
     def event(self, q, **changes):
         home, away = q["q"].split(" vs ")
@@ -122,13 +123,13 @@ class Provider:
     def resolve(self, body, **changes):
         self.plans += 1
         return {"plan_id": f"plan_{self.plans}", "expires_at": self.expires, "status": "ready",
-                "bookmaker": {"key": body["bookmaker"], "name": "1xBet Ghana"},
+                "bookmaker": {"key": body["bookmaker"], "name": NAMES[body["bookmaker"]]},
                 "picks": [self.item(i, p, **changes) for i, p in enumerate(body["picks"])],
                 "summary": {"resolved": len(body["picks"]), "ambiguous": 0, "failed": 0},
                 "billing": {"action": "resolve", "price": 0}}
 
     def book(self, body, **changes):
-        return {"success": True, "bookmaker": {"key": body["bookmaker"], "name": "1xBet Ghana"}, "code": "TEST5",
+        return {"success": True, "bookmaker": {"key": body["bookmaker"], "name": NAMES[body["bookmaker"]]}, "code": "TEST5",
                 "verified": True, "picks": [{}, {}], "failures": [], "total_odds": "3.61",
                 "billing": {"action": "book", "price": 2, "credits_used": 2}, **changes}
 
@@ -496,9 +497,9 @@ def test_the_bookmaker_must_be_offered_and_listed(desk, provider):
     assert provider.calls == []
     for flag in W.NEEDS:
         listed = provider.bookmakers(None)
-        listed["bookmakers"][1][flag] = False
+        next(x for x in listed["bookmakers"] if x["key"] == BOOK)[flag] = False
         provider.answers["/bookmakers"] = Answer(200, listed)
-        with pytest.raises(C.ApiError, match="does not list 1xBet Ghana"):
+        with pytest.raises(C.ApiError, match=f"does not list {NAMES[BOOK]} for"):
             desk.prepare([EPL["key"]], _pool(EPL), BOOK)
     provider.answers["/bookmakers"] = Answer(200, {"bookmakers": []})
     with pytest.raises(C.ApiError, match="does not list"):

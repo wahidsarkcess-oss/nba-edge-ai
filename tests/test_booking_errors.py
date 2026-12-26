@@ -15,6 +15,7 @@ import requests
 from requests.structures import CaseInsensitiveDict
 
 from nba_edge.booking import client as C
+from nba_edge.booking import ledger as L
 from nba_edge.booking import workflow as W
 from tests.test_booking_codes import BOOK, EPL, KEY, NBA, TOKEN, Answer, _pool, _refusal, _review, _yes, desk, new_ledger, provider  # noqa: F401
 from tests.test_booking_owner import HASH, PASSWORD
@@ -72,7 +73,8 @@ def test_too_many_requests(desk, provider, path, step, wait, says):  # noqa: F81
 @pytest.mark.parametrize(("status", "code", "inner", "says"), [
     (403, "free_trial_exhausted", None, "dashboard"), (403, "plan_required", "free_trial_exhausted", "dashboard"),
     (403, "api_terms_not_accepted", None, "dashboard"), (429, "api_quota_exhausted", None, "dashboard"),
-    (429, "search_quota_exhausted", None, "try again tomorrow"), (403, "keys_revoked", None, "MBC_API_KEY"),
+    (429, "search_quota_exhausted", None, "try again tomorrow"), (429, "plan_quota_exhausted", None, "Wait for the new credits"),
+    (403, "keys_revoked", None, "MBC_API_KEY"),
     (401, "", None, "MBC_API_KEY"), (502, "bookmaker_unavailable", None, "in a few minutes"),
     (500, "internal_error", None, "in a few minutes"),
     (400, "invalid_request", None, "the same answer"), (422, "never_heard_of", None, "the same answer")])
@@ -87,9 +89,23 @@ def test_the_providers_words_for_every_error_the_app_can_meet():
     """Its documentation has more codes, for calls that this app never makes."""
     for code in ("invalid_request", "invalid_key", "account_blocked", "plan_required", "free_trial_exhausted", "regular_data_cap_reached",
                  "email_unverified", "keys_revoked", "api_terms_not_accepted", "plan_expired", "plan_used", "plan_not_found",
-                 "too_many_queries", "unsupported_bookmaker", "rate_limited", "api_quota_exhausted", "search_quota_exhausted",
+                 "too_many_queries", "unsupported_bookmaker", "rate_limited", "api_quota_exhausted", "plan_quota_exhausted",
+                 "search_quota_exhausted",
                  "bookmaker_unavailable", "timeout", "internal_error"):
         assert C.MESSAGES[code][-1] == "."
+
+
+def test_credits_are_not_said_to_come_back_tomorrow_on_every_plan(desk, provider):  # noqa: F811
+    """The free ones are given once. The app used to say "Today's credits are used up" and "try again tomorrow" to everybody."""
+    said = ("There are not enough Manage Bet Codes credits left. A plan with daily credits has new ones at midnight, Ghana time. "
+            "The free credits are given only once.")
+    e = _fails(desk, provider, "/events/search", _refusal(429, "plan_quota_exhausted"))
+    assert str(e) == f"{said} No code was requested." and "tomorrow" not in e.next_step and "choose a plan" in e.next_step
+    provider.answers.clear()
+    review = _review(desk)
+    provider.answers["/book"] = _refusal(429, "plan_quota_exhausted")                       # where it comes up: lookups cost no credits
+    done = desk.generate(review, _yes(review), review.fingerprint)
+    assert (done.status, done.message, done.warnings) == (L.FAILED, said, ()) and new_ledger().records() == [done]
 
 
 # ---------------------------------------------------------------- answers that are no answers
@@ -187,7 +203,7 @@ def test_a_plan_that_can_not_be_used_says_why(desk, provider, change, stage, not
 
 def test_a_bookmaker_that_is_not_offered_says_what_is_missing(desk, provider):  # noqa: F811
     listed = provider.bookmakers(None)
-    listed["bookmakers"][1]["supports_search"] = False
+    next(x for x in listed["bookmakers"] if x["key"] == BOOK)["supports_search"] = False
     e = _fails(desk, provider, "/bookmakers", Answer(200, listed))
     assert e.details.note == f"not offered for {BOOK}: supports_search" and e.details.stage == "Bookmaker lookup"
     assert _fails(desk, provider, "/bookmakers", Answer(200, {"bookmakers": []})).details.note == f"{BOOK} is not in the list"

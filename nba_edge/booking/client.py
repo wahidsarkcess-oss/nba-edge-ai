@@ -65,7 +65,8 @@ MESSAGES = {
     "unsupported_bookmaker": "The provider does not support this bookmaker.",
     "bookmaker_unavailable": "The bookmaker did not answer the provider. Try again later.",
     "api_quota_exhausted": "There are not enough Manage Bet Codes credits.",
-    "plan_quota_exhausted": "Today's Manage Bet Codes credits are used up.",
+    "plan_quota_exhausted": "There are not enough Manage Bet Codes credits left. A plan with daily credits has new ones at midnight, "
+                            "Ghana time. The free credits are given only once.",
     "search_quota_exhausted": "Today's Manage Bet Codes data limit is reached.",
     "rate_limited": "Too many requests in a short time. Wait a minute.",
     "operation_not_found": "The provider has no record of this request.",
@@ -75,16 +76,16 @@ MESSAGES = {
     "internal_error": "Manage Bet Codes had a problem of its own.",
     "timeout": "Manage Bet Codes ran out of time.",
 }
+FORMER = ("Today's Manage Bet Codes credits are used up.",)      # what an earlier version said, as a record can still have it
 UNKNOWN = ("The provider's answer did not arrive or was unclear, so a code may or may not have been created, and credits may be "
            "held. The app has not tried again.")
 UNREAD = ("The provider's answer is {}, so the app did not read it. A code may or may not have been created, and credits may be held. The "
           "app has not tried again.")
 UNUSED = ("The provider's answer holds text that looks like the API key, so the app did not use it. A code may or may not have been "
           "created, and credits may be held. The app has not tried again.")
-# errors that the owner can only settle on the provider's dashboard, and those that end with the day
+# errors that the owner can only settle on the provider's dashboard
 _ACCOUNT = ("account_blocked", "plan_required", "free_trial_exhausted", "regular_data_cap_reached", "email_unverified",
             "api_terms_not_accepted", "api_quota_exhausted")
-_DAILY = ("plan_quota_exhausted", "search_quota_exhausted")
 _SCREENSHOT = "take a screenshot of the details below. They hold no key, no password and no picks."
 
 
@@ -237,7 +238,9 @@ def _next_step(code: str, status: int, wait: str) -> str:
     go on asking."""
     if code in _ACCOUNT:
         return "Open your Manage Bet Codes dashboard and settle it there. Checking again before that changes nothing."
-    if code in _DAILY:
+    if code == "plan_quota_exhausted":
+        return "Wait for the new credits, or choose a plan on your Manage Bet Codes dashboard. Checking again before that changes nothing."
+    if code == "search_quota_exhausted":
         return "This is a limit per day: try again tomorrow. Checking again before that changes nothing."
     if code in ("invalid_key", "keys_revoked") or status == 401:
         return ("Copy the key on your Manage Bet Codes dashboard into MBC_API_KEY in Streamlit Secrets again. Never send it to "

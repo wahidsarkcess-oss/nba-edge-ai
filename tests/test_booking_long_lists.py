@@ -723,7 +723,7 @@ def test_the_page_says_it_under_the_refused_pick(monkeypatch, fixtures):  # noqa
     index, arsenal = Index(fixtures, 1), {"q": "Arsenal vs Everton"}
     index.lists[arsenal["q"]] = [*_others(3), index.right(arsenal, event_id=5), index.right(arsenal, event_id=6, league="England. <b>Corners</b>")]
     at = _open(monkeypatch, rows=(SOON_EPL, SOON_NBA), legs=(SOON_EPL["key"], SOON_NBA["key"]))
-    assert "It uses about 4 of the provider's data lookups, and a few more if its lists are long: free while" in _text(at)
+    assert "uses about 4 of the provider's data lookups, and a few more if its lists are long: free up to your plan's limit." in _text(at)
     at.button(key="bc_check").click().run()
     assert not at.exception
     [shown] = [x for x in (e.proto.body for e in at.get("html")) if "the bookmaker lists this match 2 times" in x]

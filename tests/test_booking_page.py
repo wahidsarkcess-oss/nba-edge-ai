@@ -65,8 +65,9 @@ def _enter(at, text=PASSWORD) -> AppTest:
     return at
 
 
-def _open(monkeypatch, password=PASSWORD, secrets=SECRETS, rows=(EPL, NBA, NHL), legs=(EPL["key"], NBA["key"])) -> AppTest:
-    """The page in a new session, after the password was entered. ``password=None``: as it opens."""
+def _open(monkeypatch, password=PASSWORD, secrets=SECRETS, rows=(EPL, NBA, NHL), legs=(EPL["key"], NBA["key"]), bookmaker=BOOK) -> AppTest:
+    """The page in a new session, after the password was entered. ``password=None``: as it opens. ``bookmaker`` is chosen already; None:
+    the one that the page starts with."""
     pools = []
     monkeypatch.setattr(A, "pool", lambda *a, **k: pools.append(1) or pd.DataFrame(list(rows), columns=A.COLS))
     at = AppTest.from_file(PAGE, default_timeout=60)
@@ -76,6 +77,8 @@ def _open(monkeypatch, password=PASSWORD, secrets=SECRETS, rows=(EPL, NBA, NHL),
     at.run()
     assert not at.exception, at.exception
     at.pools = pools
+    if password is not None and bookmaker:
+        at.session_state["bc_bookmaker"] = bookmaker
     return at if password is None else _enter(at, password)
 
 
@@ -101,7 +104,8 @@ def _closed(at, fixtures) -> str:
     """Only the panel is there, and nobody was asked for anything; returns the text of the page."""
     text = _text(at)
     assert "Owner only" in text and not (at.multiselect or at.selectbox or at.checkbox or at.subheader or at.code or at.expander)
-    for hidden in (KEY, TOKEN, REPO, HASH, TAIL, PASSWORD, "Arsenal", "onexbet", "1xBet", "credit"):
+    assert not (at.segmented_control or at.pills)
+    for hidden in (KEY, TOKEN, REPO, HASH, TAIL, PASSWORD, "Arsenal", "onexbet", "1xBet", "sportybet", "SportyBet", "credit"):
         assert hidden not in text, hidden
     assert at.pools == [] and fixtures.calls == [] and fixtures.github.calls == []
     return text
@@ -390,13 +394,14 @@ def test_a_missing_api_key_is_said_and_nothing_works(monkeypatch, fixtures, key)
 def test_the_owner_goes_from_picks_to_a_code(monkeypatch, fixtures):
     at = _open(monkeypatch)
     assert at.multiselect(key="bc_picks").value == [EPL["key"], NBA["key"]]      # the Builder's picks
-    assert at.selectbox(key="bc_bookmaker").options == ["1xBet Ghana"]
+    where = at.segmented_control(key="bc_bookmaker")
+    assert where.options == ["SportyBet Ghana", "1xBet Ghana"] and where.value == BOOK
     assert fixtures.calls == [] and _button(at, "bc_generate_") is None           # opening the page asks for nothing
     at.button(key="bc_check").click().run()
     assert not at.exception and "/book" not in fixtures.paths()
     text = _text(at)
     for words in ("Arsenal vs Everton", "Boston Celtics vs New York Knicks", "Over 2.5", "3.61", "spends 2 Manage Bet Codes credits",
-                  "Ghana time", "Test the first code there"):
+                  "Ghana time", "2 credits on one 1xBet Ghana code", "Still compare every pick and price"):
         assert words in text, words
     assert _button(at, "bc_generate_").disabled                                   # not without the tick
     _tick(at, "bc_yes_").check().run()

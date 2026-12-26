@@ -47,10 +47,12 @@ from nba_edge.booking import matching as X
 from nba_edge.booking.answers import TOO_MUCH, Incomplete
 from nba_edge.booking.ledger import CREATED, FAILED, SENDING, UNKNOWN
 
-# The bookmakers offered, by the provider's own key. The provider lists 1xBet Ghana for search, resolve and book, but
-# that does not show that its codes load in the Ghana app: try the first code there before relying on it.
-BOOKMAKERS = {"onexbet_gh": "1xBet Ghana"}
+# The bookmakers offered, by the provider's own keys. That the provider lists one for search, resolve and book does not show that its
+# codes load in the Ghana app: the page says for which one that has been seen.
+SPORTYBET, ONEXBET = "sportybet_gh", "onexbet_gh"
+BOOKMAKERS = {SPORTYBET: "SportyBet Ghana", ONEXBET: "1xBet Ghana"}
 NEEDS = ("supports_book", "supports_search", "supports_resolve")     # flags of GET /bookmakers
+AHEAD = {SPORTYBET: timedelta(days=7)}          # how far its list goes: "window_days" is 7 in the documentation, the app's picks go further
 
 # (app's sport, side of the leg) -> (provider's market key, its outcome, line). Keys and outcomes are the provider's
 # catalogue (GET /v1/markets). A side that is not here is refused, never replaced by a similar market.
@@ -127,7 +129,8 @@ NOTES = {      # what the app itself writes into the record of a request, beside
     "none": "The provider says that no code was created.",
     "ended": "You ended this block yourself. Its outcome was never known.",
 }
-_OWN = frozenset((*NOTES.values(), *C.MESSAGES.values(), C.UNKNOWN, C.UNUSED, *(C.UNREAD.format(x) for x in TOO_MUCH), L.NOT_SAVED))
+_OWN = frozenset((*NOTES.values(), *C.MESSAGES.values(), *C.FORMER, C.UNKNOWN, C.UNUSED, *(C.UNREAD.format(x) for x in TOO_MUCH),
+                  L.NOT_SAVED))
 IN_THE_RECORD = (f"This record holds text that looks like your API key, so it is not shown. It is still in {L.FILE} in your private "
                  "repository.")
 
@@ -419,6 +422,7 @@ def _when(t: pd.Timestamp | None) -> str:
 
 
 NO_MATCH = "The provider can't find this match at the bookmaker."
+TOO_FAR = " The provider's list for {} may reach only {} days ahead, and this match is later. Check it again closer to the day."
 NO_RESULT = "The provider sent no search result for this match, so nothing is known about it. Refused."
 TOO_MANY = "Ambiguous: the provider has too many matches for these teams, so none is chosen."
 LIST_CHANGED = "The provider's list of matches changed while the app was reading it, so none is chosen. Check again."
@@ -763,8 +767,14 @@ class BookingDesk:
             raise C.unusable(so_far.data, f"Manage Bet Codes sent no result for {f'any of your {n} picks' if n > 1 else 'your pick'}.",
                              note=note)
         return ([found[x.key] for x in legs if x.key in found],
-                [Problem(x.key, x.match, why[x.key].reason, why[x.key].facts) for x in legs if x.key not in found],
+                [self._without(bookmaker, x, why[x.key]) for x in legs if x.key not in found],
                 replace(C.about(so_far.data), note=note, **so_far.gaps))
+
+    def _without(self, bookmaker: str, leg: Leg, miss: Miss) -> Problem:
+        """A leg without a fixture, as the owner reads it. If no match has its two teams, it may only be too early for this bookmaker."""
+        ahead = AHEAD.get(bookmaker)
+        early = ahead and miss.respell and leg.t - pd.Timestamp(self.now()) > ahead
+        return Problem(leg.key, leg.match, miss.reason + (TOO_FAR.format(BOOKMAKERS[bookmaker], ahead.days) if early else ""), miss.facts)
 
     def _plan(self, bookmaker: str, found: list[Found], odds: list[Decimal] | None = None) -> Preparation:
         """The provider's plan for these fixtures as a review, or what is wrong with it. Each answer belongs to the pick with its number,
@@ -827,6 +837,8 @@ class BookingDesk:
         legs, problems = legs_from_pool(keys, pool, self.now())
         if problems or not legs:
             return Preparation(None, tuple(problems))
+        if bookmaker == SPORTYBET:                                        # its own names first: the other spelling costs a lookup more
+            legs = [replace(x, names=x.names[::-1]) for x in legs]
         held = [x for x in (self.check_bookmaker(bookmaker),) if x.withheld]
         try:
             done = self._prepared(bookmaker, legs, held)

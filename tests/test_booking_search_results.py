@@ -392,7 +392,8 @@ def test_answers_that_changed_places_are_refused(desk, provider):  # noqa: F811
     _plan(provider, change)
     done = _check(desk, *FOUR)
     assert set(_refused(done)) == {EPL["key"], CITY["key"]} and all("another fixture" in x for x in _refused(done).values())
-    assert done.problems[1].facts == ("event.id: ev-Arsenal instead of a text; event.home: Arsenal instead of Manchester City; "
+    city = {"onexbet_gh": "Manchester City", "sportybet_gh": "Man City"}[BOOK]      # in the spelling that is asked for first
+    assert done.problems[1].facts == (f"event.id: ev-Arsenal instead of a text; event.home: Arsenal instead of {city}; "
                                       "event.away: Everton instead of Chelsea")      # a number of the stand-in with a space is no number
 
 
