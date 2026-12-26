@@ -336,6 +336,11 @@ def build():
                            icon=":material/check_circle:")
     if not A.can_save():
         st.caption("Saving is off: add the write token secret to the app to turn it on.")
+    if codes := len(slip.bookable(legs["key"])):
+        slip.link(slip.BOOKING, f"Get a booking code for {'' if codes == len(legs) else f'{codes} of '}these legs",
+                  ":material/confirmation_number:")
+    if none := slip.no_codes(legs["sport"]):
+        st.caption(f"{none} That leaves out {', '.join(named.loc[~named['sport'].isin(slip.CODES), 'market'])}.")
     slip.link(slip.SPORTYBET, "Put these legs on SportyBet (My Slips)", ":material/receipt:")
     st.caption("Bookmakers build their margin into every leg, so long accumulators are rarely good value even when "
                "each leg is likely. Combined prices use the prices saved in the data; a real bookmaker's price can "

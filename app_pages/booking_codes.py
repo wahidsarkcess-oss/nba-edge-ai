@@ -405,8 +405,9 @@ def _notice(marks: dict[str, tuple[str, str]]) -> None:
     st.warning(f"{' '.join(said)} {'It is' if len(marks) == 1 else 'They are'} marked below.", icon=":material/rule:")
 
 
-def _mine(r: dict, mark: str = "", matter: str = "") -> str:
-    """A chosen pick with its mark. One that is not available has no chance and no price: they would be old ones."""
+def _mine(r: dict, mark: str = "", matter: str = "", none: str = "") -> str:
+    """A chosen pick with its mark, and with ``none`` if its sport has no booking codes. One that is not available has no chance and no
+    price: they would be old ones."""
     if mark == GONE:
         pick, match, start = map(_e, _parts(r))
         row = (f'<div class="edge-leg"><div class="edge-leg-pick">{pick}</div><div class="edge-leg-game">{match}</div>'
@@ -414,12 +415,15 @@ def _mine(r: dict, mark: str = "", matter: str = "") -> str:
     else:
         row = cards.leg_row(r, unpriced="no stored price")
     chip = f'<span class="edge-chip {"red" if mark in (GONE, LOW) else "orange"}">{mark}</span>'
-    return row + (f'<div class="edge-meta">{chip} {_e(matter)}</div>' if mark else "")
+    row += f'<div class="edge-meta">{chip} {_e(matter)}</div>' if mark else ""
+    return row + (f'<div class="edge-meta"><span class="edge-chip orange">{_e(none)}</span></div>' if none else "")
 
 
-def _together(marks: dict[str, tuple[str, str]]) -> None:
-    """Buttons for several picks with the same problem at once. Other picks make other buttons: a tap is only for those it was shown for."""
+def _together(marks: dict[str, tuple[str, str]], none: list[str]) -> None:
+    """Buttons for several picks with the same problem at once. Other picks make other buttons: a tap is only for those it was shown for.
+    The sport of the picks ``none`` has no booking codes, so they can't be used either."""
     useless, left = ([k for k, (mark, _) in marks.items() if mark in which] for which in ((GONE, LOW), (LEFT,)))
+    useless += [k for k in none if k not in useless]
     if len(useless) > 1:
         st.button(f"Remove the {len(useless)} that can't be used", key=f"bc_tidy_{hash(tuple(useless)):x}", icon=":material/delete_sweep:",
                   on_click=_drop, args=tuple(useless))
@@ -444,6 +448,7 @@ def _choose(pool: pd.DataFrame) -> tuple[dict[str, str], int]:
     mine = {k: now.get(k) or seen.get(k) or _unseen(k) for k in chosen}
     marks = _marks(mine, now, seen, same, [k for k in kept["brought"] if k not in kept["builder"]])
     gone, full = [k for k, (mark, _) in marks.items() if mark == GONE], len(chosen) >= W.MAX_LEGS
+    none = {k: slip.no_codes([r["sport"]]) for k, r in mine.items() if k not in gone and r["sport"] not in W.PROVIDER_SPORT}
     with st.container():                                      # always one block and one line above the matches: if something came
         if marks:                                             # or went there, the browser would show them from the top again
             _notice(marks)
@@ -451,7 +456,9 @@ def _choose(pool: pd.DataFrame) -> tuple[dict[str, str], int]:
         st.caption(f"**{len(chosen)} pick{'s' if len(chosen) > 1 else ''} chosen**"
                    + (", the most a code can have" if full else "") + " · [See them](#picks-for-the-code)"
                    + (f"  \n{waiting} more from your Accumulator Builder {'comes' if waiting == 1 else 'come'} in when there is room."
-                      if waiting else ""))
+                      if waiting else "")
+                   + (f"  \n{slip.no_codes(mine[k]['sport'] for k in none)} "
+                      f"Remove {'that pick' if len(none) == 1 else 'those picks'} below." if none else ""))
     else:
         st.caption("No picks chosen yet. Tap Add beside a match.")
     found = _browse(listed, same, [now[k] for k in chosen if k not in gone], full)
@@ -466,11 +473,11 @@ def _choose(pool: pd.DataFrame) -> tuple[dict[str, str], int]:
     st.multiselect("Picks for the code", list(names), default=chosen, key=box, on_change=_from_box,
                    args=(box, chosen, offered, same), format_func=names.get, max_selections=W.MAX_LEGS, placeholder="Choose picks",
                    select_all=False, label_visibility="collapsed")
-    _together(marks)
+    _together(marks, list(none))
     for k, r in mine.items():                                 # every one, whatever the filters above say
         mark, matter = marks.get(k, ("", ""))
         with st.container(horizontal=True, wrap=False, vertical_alignment="center", key=f"bc_mine_{k}"):
-            st.markdown(_mine(r, mark, matter), unsafe_allow_html=True, width="stretch")
+            st.markdown(_mine(r, mark, matter, none.get(k, "")), unsafe_allow_html=True, width="stretch")
             with st.container(width="content", gap="xsmall"):
                 if mark in (CHANGED, LEFT):                   # another change makes another button: a tap is only for what was shown
                     st.button("Keep", key=f"bc_keep_{k}_{hash((mark, names[k])):x}", icon=":material/check:", type="primary",

@@ -34,7 +34,8 @@ def _glance(db_key: str, hour: str):
 
 # ---- today at a glance: the same read-only briefing as "What's today looking like?" in the AI System Operator, short:
 # what needs a look first, the strongest selections with a button each, and the long lines folded away
-GO_TO = (("app_pages/terminal_predictions.py", "Picks", ":material/online_prediction:"),
+GO_TO = ((slip.BOOKING, "Booking Codes", ":material/confirmation_number:"),
+         ("app_pages/terminal_predictions.py", "Picks", ":material/online_prediction:"),
          ("app_pages/best_markets.py", "Best Markets", ":material/verified_user:"),
          ("app_pages/risky_picks.py", "Risky Picks", ":material/local_fire_department:"),
          ("app_pages/tennis.py", "Tennis", ":material/sports_tennis:"),
@@ -136,9 +137,10 @@ with st.container(horizontal=True):
 best = preds[preds["status"] == "prediction"] if len(preds) else preds
 if len(best):
     best = best.assign(_p=T.headline_prob(best)).sort_values("_p", ascending=False, kind="stable").head(3)
+room = []
 if len(best):
     st.subheader("Strongest predictions", anchor=False)
-    st.html(glass.prediction_cards_html(best))
+    room = slip.card_list(best, glass.prediction_card_html, slip.winner, "home_best")
     st.page_link("app_pages/terminal_predictions.py", label="Every prediction for this day",
                  icon=":material/online_prediction:")
 
@@ -215,3 +217,5 @@ if tab_model.open:   # lazy tab: only the open tab loads its data
         if len(alerts):
             st.warning(f"{len(alerts)} open data alert(s), {int((alerts['severity'] == 'critical').sum())} critical. "
                        f"See Data Health.", icon=":material/warning:")
+
+slip.add_buttons(room, lambda: V.acc_pool(db, V.POOL_DAYS))      # of the strongest predictions, last as on every page

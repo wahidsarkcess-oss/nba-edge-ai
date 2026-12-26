@@ -9,7 +9,8 @@ import streamlit as st
 from nba_edge import risky_picks as R
 from nba_edge import sportybet_names as N
 from nba_edge.mixed_slip import GH, kickoff_gh, sportybet_wording
-from nba_edge.ui import fresh
+from nba_edge.ui import fresh, slip
+from nba_edge.ui import terminal_view as V
 from nba_edge.ui.data import db_key
 
 R = fresh.reloaded(R)   # Streamlit Cloud keeps old modules after an update
@@ -67,6 +68,7 @@ def _card(r: dict) -> str:
             f'<div class="edge-meta">{html.escape(find)}</div></div>')
 
 
+room = []
 played, count = int((chosen["rank"] > 0).sum()), R.counts(df, day)
 if played < R.TOP:
     st.info(R.why_fewer(played, count, day, today, lowest), icon=":material/info:")
@@ -83,8 +85,11 @@ if len(chosen):
         ticket = f" All {n} on one ticket: about 1 chance in {R.one_in(look['all']):,}." if n > 1 else ""
         st.markdown(f"If the odds are right, **about 1 in {one_in:.0f}** picks like these lands and every 100 staked "
                     f"brings back about {look['back'] * 100:.0f} on average.{ticket}")
-    cards = "".join(_card(r) for r in chosen.to_dict(orient="records"))
-    st.markdown(f'<div class="edge-cards" style="margin-bottom:0.75rem">{cards}</div>', unsafe_allow_html=True)
+    room = slip.card_list(chosen, _card, lambda r: [(r["key"], r["side"])] if R.state(r, now) == "upcoming" else [], "rp",
+                          len(chosen), draw=lambda card: st.markdown(card, unsafe_allow_html=True))
+    if any(picks for picks, *_ in room):
+        st.caption("Long shots mostly have no Add button: the Accumulator Builder and Booking Codes only take picks that the "
+                   f"app's model gives {slip.LOWEST:.0%} or more.")
     st.page_link("app_pages/price_check.py", label="Check SportyBet's price before you bet",
                  icon=":material/price_check:")
 
@@ -111,3 +116,5 @@ st.caption(f"**How they are chosen:** each match offers its best result at {lowe
            "matches. The odds were stored with the prediction, up to 36 hours before kick-off; they are not "
            "SportyBet's. Only match results (90 minutes) are used: the goal prices the app stores are close to even "
            "money, not long odds.")
+
+slip.add_buttons(room, lambda: V.acc_pool(V.key(), V.POOL_DAYS), say_low=False)

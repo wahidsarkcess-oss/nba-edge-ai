@@ -184,7 +184,8 @@ def test_market_page_builds_the_history_once(db_path, monkeypatch):
 
 # ---------------------------------------------------------------- one selection pool for every page
 
-POOL_PAGES = ("accumulator", "ai_operator", "mixed_slip", "terminal_overview", "terminal_accumulators")
+POOL_PAGES = ("accumulator", "ai_operator", "mixed_slip", "terminal_overview", "terminal_accumulators", "search", "match_centre",
+              "daily_games", "price_check", "risky_picks", "prediction_tracker", "dashboard")
 
 
 @pytest.mark.parametrize("page", POOL_PAGES)

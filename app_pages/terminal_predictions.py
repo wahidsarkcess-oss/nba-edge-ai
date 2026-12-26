@@ -55,15 +55,6 @@ nba, fb = view[view["sport"] == "NBA"], view[view["sport"] == "Football"]
 pct = st.column_config.NumberColumn(format="percent")
 
 
-def _pick(r: dict) -> list[tuple[str, str]]:
-    """The card's pick in the Accumulator Builder: (key, side)."""
-    if r["sport"] == "NBA":           # an upcoming game's card shows the combined chance when there is one
-        p = r["p_home"] if pd.isna(r["combined_p_home"]) else r["combined_p_home"]
-        return [(f"nba:{r['game_id']}:pick", "home" if p >= 0.5 else "away")]
-    side = max((s for s in ("home", "draw", "away") if pd.notna(r[f"p_{s}"])), key=lambda s: r[f"p_{s}"])
-    return [(f"{r['league']}:{r['game_id']}:{side}", side)]
-
-
 if layout != "Table":   # glass prediction cards: the same stored rows, one card per game, those still to play first
     room = []
     for label, rows, k in (("NBA", nba, "pc_nba"), ("Football", fb, "pc_fb")):
@@ -76,7 +67,7 @@ if layout != "Table":   # glass prediction cards: the same stored rows, one card
                     st.caption(f"On {rec['games']} finished games with odds, the combined chance picked {c['won']:.0%} "
                                f"of winners and the model alone {m['won']:.0%} (average error {c['brier']:.3f} "
                                f"against {m['brier']:.3f}, lower is better).")
-            room += slip.card_list(rows.sort_values("status", kind="stable"), glass.prediction_card_html, _pick, k)
+            room += slip.card_list(rows.sort_values("status", kind="stable"), glass.prediction_card_html, slip.winner, k)
     st.caption("Gold cards are strong-confidence picks. Badges show team initials (no logos are stored). Values "
                "the system did not store show as Not available.")
     slip.add_buttons(room, lambda: V.acc_pool(db, V.POOL_DAYS))

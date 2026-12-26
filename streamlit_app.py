@@ -300,6 +300,8 @@ if access.signed_in_role() == access.PERSONAL:   # also while previewing Pro, so
     picked.keep()
 theme.apply(page, theme.MOBILE_TABS if ROLE == access.PERSONAL else theme.PRO_TABS,
             {picked.BUILDER: len(picked.waiting())})
+if ROLE == access.PERSONAL:
+    picked.booking_bar(page)   # "3 picks · Get a booking code", as soon as something is picked
 tour = fresh.reloaded(tour)
 tour.offer(ROLE == access.PERSONAL)   # first-visit walkthrough of the main pages, and "Take the tour" in the menu
 if ROLE == access.PERSONAL:   # small section label above the title ("NBA Centre", "Value Scanner", ...)

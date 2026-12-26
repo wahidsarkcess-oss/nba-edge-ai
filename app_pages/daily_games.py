@@ -19,7 +19,8 @@ from nba_edge.ml.live_calibration import label_chip_text
 from nba_edge.players.availability import fetch_espn_injuries, injury_freshness
 from nba_edge.tracker import load_predictions
 from nba_edge.ui import data as D
-from nba_edge.ui import ghana
+from nba_edge.ui import ghana, slip
+from nba_edge.ui import terminal_view as V
 
 DB = D.db_key()
 st.session_state.setdefault("dg_msg", [])
@@ -266,10 +267,13 @@ def _card(r: dict) -> str:
     return "".join(out)
 
 
+room = []
 for r in fx.to_dict(orient="records"):
     with st.container(border=True):
         st.markdown(_card(r), unsafe_allow_html=True)
         tip = pd.to_datetime(r["tipoff_utc"], utc=True, errors="coerce")
+        if r["status"] == "scheduled" and tip > pd.Timestamp.now(tz="UTC") and r["game_id"] in latest.index:
+            room.append(slip.spot(slip.nba(r["game_id"], latest.loc[r["game_id"], "home_win_prob"]), f"dg_add_{r['game_id']}"))
         if r["status"] == "scheduled" and pd.notna(tip) and tip <= pd.Timestamp.now(tz="UTC"):
             st.caption("Stored status not refreshed since tipoff - use Refresh live scores.")
         if r["game_id"] not in latest.index:
@@ -278,3 +282,5 @@ for r in fx.to_dict(orient="records"):
             else:
                 ok, why = is_predictable(r)
                 st.caption("Not yet predicted." if ok else why)
+
+slip.add_buttons(room, lambda: V.acc_pool(DB, V.POOL_DAYS))

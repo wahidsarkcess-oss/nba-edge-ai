@@ -5,7 +5,8 @@ from nba_edge import sportybet_names as N
 from nba_edge.active_models import active_totals, champion_banner
 from nba_edge.tracker import load_predictions, settle
 from nba_edge.ui import data as D
-from nba_edge.ui import ghana
+from nba_edge.ui import ghana, slip
+from nba_edge.ui import terminal_view as V
 
 st.caption("Every prediction ever made, in order. Rows are immutable - a repeated prediction adds a new row and "
            "never overwrites an earlier one. Outcome columns are filled once the final score is available "
@@ -114,13 +115,18 @@ if layout != "Table":
 
     n = st.session_state.setdefault("tr_cards", 24)
     recent = view.sort_values("prediction_id", ascending=False)
-    st.markdown(cards.cards_html(D.with_label_rates(recent.head(n), D.db_key()), cards.prediction_card),
-                unsafe_allow_html=True)
+    shown = D.with_label_rates(recent.head(n), D.db_key())
+    ahead = shown["settled_at"].isna() & (pd.to_datetime(shown["tipoff_utc"], utc=True, errors="coerce") > pd.Timestamp.now(tz="UTC"))
+    ahead &= shown["game_id"].notna()             # games of the schedule that are still to come, each with an Add button
+    room = slip.card_list(shown[ahead], cards.prediction_card, lambda r: slip.nba(r["game_id"], r["home_win_prob"]), "tr", n)
+    if not ahead.all():
+        st.markdown(cards.cards_html(shown[~ahead], cards.prediction_card), unsafe_allow_html=True)
     if len(recent) > n:
         st.button(f"Show more ({len(recent) - n} left)", icon=":material/expand_more:", key="tr_more", width="stretch",
                   on_click=lambda: st.session_state.update(tr_cards=n + 24))
     st.download_button("Download prediction history (CSV)", view.to_csv(index=False), "prediction_history.csv",
                        "text/csv", icon=":material/download:", key="dl_tracker_cards")
+    slip.add_buttons(room, lambda: V.acc_pool(V.key(), V.POOL_DAYS))
     st.stop()
 
 cols = ["prediction_id", "created_at", "game_id", "game_date", "home_team", "away_team", "home_win_prob",

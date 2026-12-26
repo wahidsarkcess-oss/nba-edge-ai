@@ -10,7 +10,8 @@ from nba_edge import mixed_slip_store as S
 from nba_edge import price_check as C
 from nba_edge import sportybet_names as N
 from nba_edge.mixed_slip import kickoff_gh
-from nba_edge.ui import fresh
+from nba_edge.ui import fresh, slip
+from nba_edge.ui import terminal_view as V
 
 # Streamlit Cloud keeps old modules after an update: load changed files, each before the one that uses it
 S, C = fresh.reloaded(S), fresh.reloaded(C)
@@ -128,6 +129,11 @@ def _checker() -> None:
         st.metric("Chance", f"{win:.0%}", help=f"Stake back (push) {push:.0%}." if push else None)
         st.metric("Break-even odds", f"{fair:.2f}")
         st.metric("Good from", f"{good:.2f}")
+    mine = C.pool_pick(sport, g, market, pick, line)
+    room = [slip.spot(mine, "pc_add")]
+    none = "The app has no prediction of its own for this line, so no Add button."
+    if not mine:
+        st.caption(none)
 
     age = (pd.Timestamp(now) - g["odds_at"]).total_seconds() / 3600
     if age > C.STALE_HOURS:
@@ -146,6 +152,7 @@ def _checker() -> None:
     st.caption("Most prices should come out as Skip, because every bookmaker builds in a margin. NBA lines include overtime; "
                "football is 90 minutes. Football uses one bookmaker's odds, so it is less certain than the NBA. A good price "
                "can still lose, and the app has not yet proved that these verdicts make money.")
+    slip.add_buttons(room, lambda: V.acc_pool(V.key(), V.POOL_DAYS), missing=none)
 
 
 ICON = {"won": "✅ Won", "lost": "❌ Lost", "push": "↩️ Stake back", "void": "↩️ No result", "pending": "⏳ Waiting"}

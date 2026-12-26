@@ -233,6 +233,22 @@ def chance(market: str, g: dict, selection: str, line: float | None = None) -> t
 
 
 # ---------------------------------------------------------------- the verdict
+_IN_POOL = {("Goals over/under", side, line): f"{side[0]}{line * 10:02.0f}"
+            for side, lines in (("over", (0.5, 1.5, 2.5)), ("under", (3.5, 4.5, 5.5))) for line in lines}
+_IN_POOL |= {("Match result", s, None): s for s in ("home", "draw", "away")}
+_IN_POOL |= {("Double chance", "home_draw", None): "dc1x", ("Double chance", "home_away", None): "dc12",
+             ("Double chance", "draw_away", None): "dcx2"}
+
+
+def pool_pick(sport: str, g: dict, market: str, selection: str, line: float | None = None) -> list[tuple[str, str]]:
+    """The same selection among the app's own predictions (``accumulator.pool``), as (key, side) in a list; an empty list if the
+    app makes none of that kind: NBA totals and handicaps, and other goal lines."""
+    if sport == "NBA":
+        return [(f"nba:{g['game_id']}:pick", selection)] if market == "Winner" else []
+    side = _IN_POOL.get((market, selection, line))
+    return [(f"{g['league']}:{g['game_id']}:{side}", side)] if side else []
+
+
 def odds_for(win: float, push: float = 0.0, value: float = 0.0) -> float:
     """Decimal odds that give this value (0 = break-even)."""
     return (1 + value - push) / win

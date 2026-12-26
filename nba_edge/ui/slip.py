@@ -4,7 +4,8 @@ They are the keys of the shared pool (``accumulator.pool``) in ``st.session_stat
 the Accumulator Builder's own list. ``keep()``, called once per run by ``streamlit_app.py``, carries them from page to page
 (Streamlit forgets a widget's value on a page that does not draw the widget) and leaves them on this device in one small
 cookie, so closing the app does not lose them: only their keys and kick-off times, for a month at most (as far ahead as
-the Builder looks), and no leg whose game has started. Nothing here predicts, saves an accumulator or bets.
+the Builder looks), and no leg whose game has started. ``booking_bar()`` leads from the picked legs to a booking code on
+every page. Nothing here predicts, saves an accumulator, asks for a code or bets.
 """
 
 from __future__ import annotations
@@ -19,12 +20,16 @@ import streamlit as st
 from streamlit.errors import StreamlitPageNotFoundError
 
 from nba_edge import sportybet_names as N
+from nba_edge.leagues import LEAGUES
 
 _edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 KEY = "acc_legs"
 MAX_LEGS = 20
 LOWEST = 0.50                         # no leg below this chance is offered anywhere: the lowest the Builder can be set to
 BUILDER, SPORTYBET, LIVE = "app_pages/accumulator.py", "app_pages/mixed_slip.py", "app_pages/live_slips.py"
+BOOKING = "app_pages/booking_codes.py"
+CODES = ("Soccer", "NBA", "NCAAB")    # the pool's sports that booking codes cover, as ``booking.workflow.PROVIDER_SPORT`` has them
+NO_CODES = {"NFL": "the NFL", "NHL": "the NHL", "Tennis": "tennis"}      # and what to call the others in a sentence
 STARTS = "edge_leg_starts"            # {key: kick-off, in minutes since 1970} of the legs picked on this visit
 COOKIE, COOKIE_DAYS = "edge_legs", 31
 _READ = "edge_legs_read"              # this visit has already read the cookie
@@ -66,6 +71,38 @@ def waiting() -> list[str]:
     return [k for k in legs() if starts.get(k, now + 1) > now]
 
 
+# ---------------------------------------------------------------- from the picked legs to a booking code
+def sport(key: str) -> str | None:
+    """The sport of a leg as the pool calls it, from the key alone: it begins with the league. None if the app has no such league."""
+    league = key.partition(":")[0]
+    if league == "nba":
+        return "NBA"
+    has = LEAGUES.get(league, {})
+    return "Soccer" if has.get("three_way") else has.get("sport") or has.get("short")
+
+
+def bookable(keys: Iterable[str]) -> list[str]:
+    """Those of these legs whose sport has booking codes. Whether the bookmaker has the match is only known after the check."""
+    return [k for k in keys if sport(k) in CODES]
+
+
+def no_codes(sports: Iterable[str]) -> str:
+    """"No booking codes for the NHL and tennis yet.", for those of these sports that have none. Empty if all of them have."""
+    names = [NO_CODES.get(x, x) for x in sorted({str(x) for x in sports} - set(CODES))]
+    return f"No booking codes for {' and '.join(filter(None, [', '.join(names[:-1]), names[-1]]))} yet." if names else ""
+
+
+def booking_bar(page=None) -> None:
+    """The way from the picked legs to a booking code, on every page but Booking Codes itself: how many of them can be in one. It is
+    only a link. The password, the check at the bookmaker, the cost and the owner's confirmation all stay on that page."""
+    mine = waiting()
+    n = len(bookable(mine))
+    with st.container(key="edge_book"):       # always there, so that nothing on the page moves
+        if n and getattr(page, "url_path", None) != "booking_codes":
+            picks = f"{n} pick{'s' if n > 1 else ''}" if n == len(mine) else f"{n} of {len(mine)} picks"
+            link(BOOKING, f"**{picks}** · Get a booking code", ":material/confirmation_number:", help="")     # no tooltip on a tap
+
+
 # ---------------------------------------------------------------- one leg per match, and the button to add one
 def blocker(pool: pd.DataFrame) -> Callable[[dict], bool]:
     """A test for the rows of ``pool`` (indexed by key): does a picked leg from the same match rule this one out? One
@@ -96,31 +133,53 @@ def button(r: dict, key: str, blocked: bool = False, name: bool = False) -> None
               help="One leg per match for this market" if blocked else None)
 
 
+def nba(game_id, p_home) -> list[tuple[str, str]]:
+    """The winner that a card with this home-win chance shows for an NBA game, as ``card_list`` takes it."""
+    return [] if pd.isna(p_home) else [(f"nba:{game_id}:pick", "home" if p_home >= 0.5 else "away")]
+
+
+def winner(r: dict) -> list[tuple[str, str]]:
+    """The pick of a stored NBA or football prediction (a row of ``terminal.predictions``, as ``glass.prediction_card_html`` shows
+    it), as ``card_list`` takes it. A finished game has none."""
+    if r["status"] == "settled":
+        return []
+    if r["sport"] == "NBA":           # an upcoming game's card shows the combined chance when there is one
+        return nba(r["game_id"], r["p_home"] if pd.isna(r["combined_p_home"]) else r["combined_p_home"])
+    known = [s for s in ("home", "draw", "away") if pd.notna(r[f"p_{s}"])]
+    return [(f"{r['league']}:{r['game_id']}:{side}", side) for side in sorted(known, key=lambda s: -r[f"p_{s}"])[:1]]
+
+
+def spot(picks: list[tuple[str, str]], name: str) -> tuple:
+    """Room for the Add buttons of one card that a page draws itself: a list of these goes to ``add_buttons``."""
+    return picks, name, st.container(horizontal=True)
+
+
 def _more(place: str, shown: int) -> None:
     st.session_state[f"{place}_shown"] = shown
 
 
 def card_list(rows: pd.DataFrame, html: Callable[[dict], str], picks: Callable[[dict], list[tuple[str, str]]], place: str,
-              first: int = 8) -> list:
+              first: int = 8, draw: Callable[[str], object] | None = None) -> list:
     """Draw a card (``html``) per row, the ``first`` ones and more on request, with room for Add buttons under each.
     ``picks`` gives the pool key and the side of each pick the card shows. Pass the result to ``add_buttons``."""
     room, shown = [], st.session_state.get(f"{place}_shown", first)
     with st.container(key=f"edge_grid_{place}"):
         for i, r in enumerate(rows.head(shown).to_dict("records")):
             with st.container(key=f"edge_pick_{place}_{i}"):
-                st.html(html(r))
-                room.append((picks(r), f"{place}_add_{i}", st.container(horizontal=True)))
+                (draw or st.html)(html(r))
+                room.append(spot(picks(r), f"{place}_add_{i}"))
     if len(rows) > shown:
         st.button(f"Show more ({len(rows) - shown:,} left)", key=f"{place}_more", on_click=_more,
                   args=(place, shown + 2 * first), icon=":material/expand_more:")
     return room
 
 
-def add_buttons(room: list, get_pool: Callable[[], pd.DataFrame]) -> None:
+def add_buttons(room: list, get_pool: Callable[[], pd.DataFrame], missing: str = "", say_low: bool = True) -> None:
     """The Add buttons of ``card_list``, drawn last because the pool can take a few seconds. A pick gets one only if the
-    pool has exactly that pick, at ``LOWEST`` or more. If the pool has another side or line for the game, or a lower
-    chance, a short note says so; a game that has started (or is too far away) has neither."""
-    if not room:
+    pool has exactly that pick, at ``LOWEST`` or more. If the pool has another side or line for the game, or (unless not
+    ``say_low``) a lower chance, a short note says so; a game that has started (or is too far away) has neither, or the note
+    ``missing``. A pick of a sport without booking codes says that once it is picked."""
+    if not any(picks for picks, *_ in room):
         return
     try:
         pool = get_pool().set_index("key", drop=False)
@@ -132,14 +191,19 @@ def add_buttons(room: list, get_pool: Callable[[], pd.DataFrame]) -> None:
     for picks, name, place in room:
         for i, (key, side) in enumerate(picks):
             if (r := rows.get(key)) is None:
+                if missing:
+                    place.caption(missing)
                 continue
             with place:
                 if r["side"] != side:         # such as an NBA card with the combined chance: the Builder has the model's
                     st.caption(f"The Builder has {N.row(r)['market']} for this game, so no Add button.")
                 elif not r["prob"] >= LOWEST:
-                    st.caption(f"Under {LOWEST:.0%} in the Builder, so no Add button.")
+                    if say_low:
+                        st.caption(f"Under {LOWEST:.0%} in the Builder, so no Add button.")
                 else:
                     button(r, f"{name}_{i}", blocked(r), name=True)
+                    if key in legs() and (none := no_codes([r["sport"]])):
+                        st.caption(none)
 
 
 # ---------------------------------------------------------------- a whole list of picks with one tap

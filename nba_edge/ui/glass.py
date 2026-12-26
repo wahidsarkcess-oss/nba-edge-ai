@@ -7,7 +7,6 @@ Presentation only. Every number shown comes from the rows passed in; a missing v
 from __future__ import annotations
 
 import html
-import math
 import re
 from collections.abc import Iterable
 
@@ -210,26 +209,6 @@ def prediction_card_html(r) -> str:
         f'<div class="edge-pc-why">{why}</div>{warn_html}'
         f'<div class="edge-card-foot edge-foot">{foot_l}{foot_r}</div>'
         "</div>")
-
-
-def prediction_cards_html(rows: pd.DataFrame) -> str:
-    return '<div class="edge-cards">' + "".join(prediction_card_html(r) for _, r in rows.iterrows()) + "</div>"
-
-
-def prediction_cards(rows: pd.DataFrame, per_page: int = 24, key: str = "pc") -> None:
-    """Cards for the given prediction rows, in their given order, a page at a time. Strong-confidence picks get
-    the gold highlight."""
-    if rows.empty:
-        return
-    pages = max(1, math.ceil(len(rows) / per_page))
-    page = 1
-    if pages > 1:
-        page = st.number_input(f"Page (of {pages})", 1, pages, 1, key=f"{key}_page", width=160)
-    start = (page - 1) * per_page
-    st.html(prediction_cards_html(rows.iloc[start:start + per_page]))
-    if pages > 1:
-        st.caption(f"Cards {start + 1}-{min(start + per_page, len(rows))} of {len(rows)}. "
-                   "The Table view lists every prediction at once.")
 
 
 # ---------------------------------------------------------------- record summary (Performance Centre)

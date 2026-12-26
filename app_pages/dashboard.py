@@ -16,9 +16,10 @@ if s["team_rows"] == 0:
     st.page_link("app_pages/data_center.py", label="Open Data Center", icon=":material/arrow_forward:")
     st.stop()
 
-from nba_edge.ui import daily_panel, spotlight  # noqa: E402
+from nba_edge.ui import daily_panel, slip, spotlight  # noqa: E402
+from nba_edge.ui import terminal_view as V  # noqa: E402
 
-spotlight.render()
+top_pick = spotlight.render()
 daily_panel.render()
 st.subheader("League overview", divider="gray")
 
@@ -142,3 +143,5 @@ with c2:
         st.markdown("**Net rating by team**")
         st.bar_chart(standings.set_index("team")[["net_rtg"]].rename(columns={"net_rtg": "Net rating"}),
                      height=260, sort="-Net rating", alt="Net rating by team")
+
+slip.add_buttons(top_pick, lambda: V.acc_pool(DB, V.POOL_DAYS))
