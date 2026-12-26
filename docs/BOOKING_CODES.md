@@ -1,8 +1,8 @@
 # Booking codes (owner only)
 
 The page **Booking Codes** (menu: View more, Accumulator Lab) turns picks of the Accumulator Builder's pool into one booking
-code, through the Manage Bet Codes API. It has a password of its own, the owner's, and shows nothing without it. The rest of the
-app stays as open as it was, and the Personal and Pro passwords are unchanged.
+code for **SportyBet Ghana** or **1xBet Ghana**, through the Manage Bet Codes API. It has a password of its own, the owner's, and shows
+nothing without it. The rest of the app stays as open as it was, and the Personal and Pro passwords are unchanged.
 
 A code only fills a betslip. The app never signs in to a bookmaker, stakes money or places a bet.
 
@@ -90,13 +90,17 @@ changes, because the protection rests on that.
 
 1. Open **Booking Codes**, enter the owner's password and press **Sign in**. The picks of your Accumulator Builder are chosen already.
 2. Find more matches, or start here without the Builder (see "Find a match" below), and tap **Add** beside them.
-3. **Check selections** finds every pick at the bookmaker. This makes no code; it uses data lookups (see the costs below).
-4. Compare each match, market and price with your pick.
-5. Tick the box and press **Generate Booking Code**. This spends 2 credits. If the same picks already have a code, a second box
-   asks whether you want to pay for another one.
-6. Load the code in the bookmaker's app and compare everything again before you do anything with it.
+3. Choose the bookmaker: **SportyBet Ghana** or **1xBet Ghana**. A code is good for that one only.
+4. **Check selections** finds every pick at that bookmaker. This makes no code; it uses data lookups (see the costs below).
+5. Compare each match, market and price with your pick.
+6. Tick the box and press **Generate Booking Code**. This spends 2 credits. If the same picks already have a code for this bookmaker, a
+   second box asks whether you want to pay for another one.
+7. Load the code in the bookmaker's app and compare everything again before you do anything with it.
 
 If one pick is unclear, no code is made: remove that pick and check again. If any odds move after the check, no code is made.
+
+Everything after the choice belongs to that bookmaker: the matches and prices, the check, your tick, the code, and also a block after a lost
+answer. If you switch, check the selections again. Your picks stay the same. The page remembers the choice until you sign out or reload it.
 
 ### Find a match
 
@@ -198,6 +202,11 @@ None of these can make a wrong code or spend anything by itself: before you pay,
 * **A pick that changed before you opened this page** for the first time gets no mark: the page can't know what it was in the
   Builder.
 * **20 picks and one is not available:** no match can be added until you have removed that one.
+* **SportyBet Ghana, more than a week ahead:** the app has picks for a month, but the provider's list for SportyBet may reach only 7 days
+  ahead. A later match is refused then, and the page says so. Check it again closer to the day, or use the filter **Next 7 days**.
+* **SportyBet Ghana, competitions without a country:** its list says "Premier League" for England as well as for Ghana. The app then goes by
+  the two teams and the kick-off, and refuses the pick if two matches fit. Among the 44 competitions it knows, no two clubs of one could pass
+  for two of another with such a name. It can't rule that out for a league it doesn't know, so compare both names before you make a code.
 * **Many picks with long lists:** a check sends 10 requests at most, because the provider's smallest plan allows no more in a minute.
   That is enough for 16 picks with 100 matches in each list. If it is not enough, the picks that are left over are refused: check them
   in a slip of their own.
@@ -261,13 +270,23 @@ The app's own password box works in the same way: see part 5 of `docs/CLOUD_DEPL
 
 ## What it costs
 
-Read on the provider's website on 2026-12-24. Prices can change: look at `https://managebetcodes.app/docs` before you pay.
+Read on the provider's website on 2026-12-26. Prices can change: look at `https://managebetcodes.app` before you pay.
 
 | Plan | Price | Codes (2 credits each) | Data lookups |
 |---|---|---|---|
 | Free | ₦0 | 5 credits once, so 2 codes | 300 in 14 days, 100 a day at most |
+| Starter | ₦999 a month, or ₦399 a week | 28 credits a day, so 14 codes a day | free: 2,000 a month, 250 a day at most |
+| Pro | ₦2,499 a month, or ₦999 a week | 93 credits a day, so 46 codes a day | free: 4,000 a month, 400 a day at most |
+| Tipster | ₦4,999 a month, or ₦1,999 a week | 190 credits a day, so 95 codes a day | free: 8,000 a month, 750 a day at most |
 | Developer | ₦4,999 a month | 1,000 credits a month, so 500 codes | 1 credit per 50 |
 | Scale | ₦9,999 a month | 3,000 credits a month, so 1,500 codes | 1 credit per 50 |
+
+The free credits are given only once. **Starter** is the smallest plan with which this page can go on after them. The credits of a day are
+new at midnight, Ghana time, and what is left over is gone. The provider's website and its Telegram bot use the same ones. This page has
+only been used with the free plan so far. If it refuses to work with another one, look at **What to do** and **Details for support**.
+
+A code for SportyBet Ghana costs the same as one for 1xBet Ghana. Made here it costs 2 credits. A 1xBet code that the provider converts for
+SportyBet costs 4, 2 for each step, and a pick can get lost on the way.
 
 A check uses 2 lookups per pick: one for the provider's list of matches and one for the odds. It uses another one when a team has to be
 looked for under a second name, and one for every further 50 matches of a long list, three at most. Generating uses 1 more per pick,
@@ -275,12 +294,14 @@ because the odds are checked again first. A slip of 5 picks therefore takes abou
 
 ## What the provider's documentation says, and what it does not
 
-Said there: 1xBet Ghana is listed as `onexbet_gh`, with search, resolve and booking switched on. Strict mode means that every
-pick must resolve or no code is made. With `accept_odds_change: false` a moved price is refused, but only "beyond the
-tolerance", and that tolerance is not given. The provider loads each code back before it calls it verified.
+Said there: SportyBet Ghana is listed as `sportybet_gh` and 1xBet Ghana as `onexbet_gh`, both with search, resolve and booking switched
+on. Strict mode means that every pick must resolve or no code is made. With `accept_odds_change: false` a moved price is refused, but only
+"beyond the tolerance", and that tolerance is not given. The provider loads each code back before it calls it verified. Of SportyBet it
+says: "This is Manage Bet Codes' own API. It is not SportyBet's official or internal API."
 
-Not said there: that codes made for `onexbet_gh` load in the 1xBet **Ghana** app. The guide for 1xBet warns that codes from
-sister sites often fail to load because promotions or regional markets differ. Test the first code before you rely on it.
+Not said there: that the codes load in the bookmaker's **Ghana** app. The guide for 1xBet warns that codes from sister sites often fail to
+load because promotions or regional markets differ. A first code that was made here for 1xBet Ghana loaded in its Ghana app on 2026-12-26.
+For SportyBet Ghana nobody has tried it yet: test the first code before you rely on it.
 
 The app therefore checks the odds itself right before it asks for the code, and refuses any difference at all.
 
@@ -289,12 +310,17 @@ selection is called `X2`. And its example of a search asks for two matches and s
 neither the number nor the order of the results to mean anything. It looks at the teams, the competition and the kick-off of each
 one, and names every pick that got none.
 
+Two things are different with SportyBet there. The matches in its list have the name of the competition without the country, and its list of
+competitions says `"window_days": 7`. See "Known small limits" for what follows from that. The app asks for a match in SportyBet's own
+spelling of the teams first, for example "Man Utd", and in the other one only if that finds nothing. For 1xBet it is the other way round.
+
 No key was available when this was built, so the app follows the documented field names and refuses an answer that looks different. The
 message then names the step and what is different: no code was requested, and the app needs a small change. The first checks with a real
 key were on 2026-12-26. The key was accepted, and the search answered as documented. The app asked for 10 matches per pick then, which was
 too few for three of four picks. When it asked for more, every pick passed with its odds, but the app could not read when the provider's
-plan ends: "expires_at: a text". Most likely that time came without its time zone, which the documentation shows as a Z at the end. Not
-seen yet: the rest of such an answer, a further page of a list, a code, and the look-up of a lost request.
+plan ends: "expires_at: a text". Most likely that time came without its time zone, which the documentation shows as a Z at the end. Since
+the app reads such a time, a check for 1xBet Ghana has passed and a first code was made. Not seen yet: any answer for SportyBet Ghana, a
+further page of a list, and the look-up of a lost request.
 
 So a time without a time zone counts as UTC, which is Ghana time, but only if it lies where it has to lie then:
 
@@ -355,10 +381,10 @@ new one, because the old one may have held an open request.
 `answers.py` (what every answer has to pass first: its size, and that it doesn't repeat the API key), `matching.py` (whether a match of
 the bookmaker is that of a pick), `workflow.py` (the rules), `ledger.py` (the lasting record), `app_pages/booking_codes.py` (the page)
 and `scripts/booking_password_hash.py` (makes the hash). The tests are `tests/test_booking_owner.py`, `test_booking_browser.py`,
-`test_booking_codes.py`, `test_booking_matching.py`, `test_booking_search_results.py`, `test_booking_long_lists.py`,
-`test_booking_plan_end.py`, `test_booking_paid_answers.py`, `test_booking_errors.py`, `test_booking_key_in_answers.py`,
-`test_booking_key_warnings.py`, `test_booking_nested_answers.py`, `test_booking_ledger.py` and `test_booking_page.py`. Every call to the
-provider and to GitHub is mocked there, and the password and the keys are made up.
+`test_booking_codes.py`, `test_booking_sportybet.py`, `test_booking_matching.py`, `test_booking_search_results.py`,
+`test_booking_long_lists.py`, `test_booking_plan_end.py`, `test_booking_paid_answers.py`, `test_booking_errors.py`,
+`test_booking_key_in_answers.py`, `test_booking_key_warnings.py`, `test_booking_nested_answers.py`, `test_booking_ledger.py` and
+`test_booking_page.py`. Every call to the provider and to GitHub is mocked there, and the password and the keys are made up.
 
 `_try()` in the page takes a typed password out of the session, and `_drop_copies()` in `nba_edge/ui/password_gate.py` deletes one
 that was sent twice. `test_booking_page.py` and `test_password_gate.py` check that in Streamlit's own data, where a page can't look.

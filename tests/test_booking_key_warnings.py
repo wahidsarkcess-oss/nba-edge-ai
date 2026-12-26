@@ -695,7 +695,7 @@ def test_no_sentence_of_the_app_itself_gets_lost_whatever_the_key_is(desk, provi
     sentences = _sentences(desk, provider)
     messages = {text for code, text in C.MESSAGES.items() if code not in C._UNDECIDED}       # after those the outcome is unknown
     assert len(sentences) >= 37 and {COMPARE, LEFT_OUT, UNUSED, AFTERWARDS, NOT_SAVED, C.UNKNOWN, *messages} <= sentences
-    for text in sorted(sentences):
+    for text in sorted({*sentences, *C.FORMER}):
         letters = re.sub(r"[\W_]+", "", text)
         for key in (FAKE, f"mbc_test_x7{letters[:12]}Qw9z", f"mbc_test_x7{letters[-12:].upper()}Qw9z", f"mbc_live_{letters[8:40]}"):
             old = replace(GOOD, message=text, warnings=(text, AFTERWARDS), request_id="", operation_id="")

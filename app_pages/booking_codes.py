@@ -45,6 +45,8 @@ LEFT, DOUBLE = "Not in your Builder", "Same match"
 UNKNOWN = "A pick from your Accumulator Builder"      # one that was gone before this page could see it, see _unseen()
 OUTCOMES = {"home": "Home", "draw": "Draw", "away": "Away", "over": "Over", "under": "Under", "yes": "Yes", "no": "No",
             "1X": "1X (home or draw)", "12": "12 (home or away)", "2X": "2X (draw or away)"}
+SEEN = {W.ONEXBET: "A first 1xBet Ghana code made here loaded in the Ghana app on December 26, 2026. Still compare every pick and price "
+                   "before you use one."}                # the bookmakers whose codes the owner has seen loading in their Ghana app
 
 
 def _e(x) -> str:
@@ -493,13 +495,14 @@ def _check(picks: dict[str, str], marked: int, pool: pd.DataFrame, now_print: st
         try:
             with st.spinner("Finding every pick at the bookmaker..."):
                 done = DESK.prepare(picks, pool, bookmaker)
-            st.session_state[PREPARED] = {"print": now_print, "picks": picks, "done": done, "error": ""}
+            st.session_state[PREPARED] = {"print": now_print, "picks": picks, "bookmaker": bookmaker, "done": done, "error": ""}
         except C.ApiError as exc:
-            st.session_state[PREPARED] = {"print": now_print, "picks": picks, "done": None, "error": str(exc), "more": _more(exc)}
+            st.session_state[PREPARED] = {"print": now_print, "picks": picks, "bookmaker": bookmaker, "done": None, "error": str(exc),
+                                          "more": _more(exc)}
     st.caption("Choose at least one pick first." if not picks else
                f"First decide about the {f'{marked} marked picks' if marked > 1 else 'marked pick'} above." if marked else
                f"Checking makes no code. It uses about {units} of the provider's data lookups, and a few more if its lists are long: "
-               "free while your trial lasts, and 1 credit per 50 on a paid plan.")
+               "free up to your plan's limit. Only the Developer and Scale plans charge 1 credit per 50.")
 
 
 def _problems(problems, rows) -> None:
@@ -672,14 +675,19 @@ def page() -> None:
     else:
         picks, marked = _choose(pool)
         st.subheader("2. Bookmaker")
-        bookmaker = st.selectbox("Bookmaker", list(W.BOOKMAKERS), key="bc_bookmaker", format_func=W.BOOKMAKERS.get)
-        st.caption(f"The provider lists {W.BOOKMAKERS[bookmaker]}, but nobody has confirmed here that its codes load in the Ghana "
-                   "app. Test the first code there before you rely on it.")
+        bookmaker = st.segmented_control("Bookmaker", list(W.BOOKMAKERS), default=next(iter(W.BOOKMAKERS)), key="bc_bookmaker",
+                                         format_func=W.BOOKMAKERS.get, required=True, label_visibility="collapsed",
+                                         persist_state="session")
+        st.caption(SEEN.get(bookmaker) or f"The provider lists {W.BOOKMAKERS[bookmaker]}, but nobody has confirmed here yet that its codes "
+                   "load in the Ghana app. Test the first code there before you rely on it.")
         side = dict(zip(pool["key"], pool["side"], strict=True))
         now_print = W.fingerprint(bookmaker, ((k, side.get(k, "")) for k in picks))
         _check(picks, marked, pool, now_print, bookmaker)
         kept = st.session_state.get(PREPARED)
-        if kept and (marked or kept["print"] != now_print or kept.get("picks") != picks):      # also if only a kick-off has changed
+        if kept and (was := kept.get("bookmaker", W.ONEXBET)) != bookmaker:                    # there was no other when it didn't say
+            st.info(f"Your last check was for {W.BOOKMAKERS[was]}. Check the selections again for {W.BOOKMAKERS[bookmaker]}.",
+                    icon=":material/sync:")
+        elif kept and (marked or kept["print"] != now_print or kept.get("picks") != picks):    # also if only a kick-off has changed
             st.info("Your picks have changed since the last check. Check the selections again.", icon=":material/sync:")
         elif kept and kept["error"]:
             _failed(kept["error"], *kept.get("more", ()))
