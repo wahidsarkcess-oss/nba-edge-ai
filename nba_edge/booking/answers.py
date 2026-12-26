@@ -9,9 +9,10 @@ text, a request number or a field for debugging, the page or the lasting record 
 capitals, signs in between, accents and wide letters make no difference, six signs of the key in a row are enough, and the usual
 encodings are known. What was taken out leaves a gap, and a gap must never let anything pass: see ``Incomplete``.
 
-What can't be recognised: a piece of five signs or fewer, as any other text can hold by chance, and a form that somebody thought up. So
-the provider's numbers of a request ("req_...") and of an operation ("op_...") count only in the form that its documentation shows and
-with four signs in a row at most, and an answer in which a part of the key was found has none at all.
+What can't be recognised: a piece of five signs or fewer, as any other text can hold by chance, and a form that somebody thought up. Four
+are enough beside the beginning of a key or beside dots or stars, as in "mbc_live_ab12", "ab12...wxyz" and "****wxyz": that is how a key is
+written that is not to be shown. The provider's numbers of a request ("req_...") and of an operation ("op_...") count only in the form that
+its documentation shows and with four signs in a row at most, and an answer in which a part of the key was found has none at all.
 """
 
 from __future__ import annotations
@@ -25,9 +26,13 @@ from collections.abc import Iterable, Iterator
 from urllib.parse import unquote
 
 MAX_BYTES, MAX_DEPTH = 2_000_000, 50       # the longest answer known has 213,000 bytes, the deepest eleven levels
+TOO_MUCH = TOO_LONG, TOO_DEEP = "too long", "nested too deeply"
 NOTHING, BEGINNING, PART, WHOLE = range(4)      # how much of the key was found
-RUN, RUN_IN_A_NUMBER = 6, 5                     # so many of its signs in a row are a part of it
-_MARK = re.compile("mbc_", re.IGNORECASE)       # how every key begins. That is in the provider's documentation, so it is no secret
+RUN, RUN_IN_A_NUMBER, RUN_IN_A_MASK = 6, 5, 4   # so many of its signs in a row are a part of it
+# How every key begins, which is in the provider's documentation and so no secret, with what stands behind it: "mbc_live_ab12...wxyz".
+_MARK = re.compile("mbc_(?:(?!mbc_).){0,100}", re.IGNORECASE | re.DOTALL)
+# What stands for the signs that nobody is to see: three times the same sign, two stars or bullets, the sign for "and so on", or "xxxx".
+_HIDDEN = re.compile("([^\\w\\s]|_)\\1{2,}|[*\u00b7\u2022\u25cf]{2,}|[\u2026\u22ef]|x{4,}", re.IGNORECASE)
 _NUMBERS = {"request_id": re.compile(r"req_[A-Za-z0-9_-]{1,40}"), "operation_id": re.compile(r"op_[A-Za-z0-9_-]{1,40}")}
 # The names of the fields that the app reads. They are in the provider's documentation and say nothing about a key, so they stay.
 _READ = frozenset((
@@ -58,8 +63,8 @@ class Incomplete(dict):
 def read(response):
     """The JSON value of an answer. ``ValueError``: it is no JSON. ``TooMuch``: it is more than any real answer."""
     if len(getattr(response, "content", None) or b"") > MAX_BYTES:
-        raise TooMuch("too long", f"{MAX_BYTES:,} bytes")
-    deep = TooMuch("nested too deeply", f"{MAX_DEPTH} levels")
+        raise TooMuch(TOO_LONG, f"{MAX_BYTES:,} bytes")
+    deep = TooMuch(TOO_DEEP, f"{MAX_DEPTH} levels")
     try:
         data = response.json()
     except RecursionError:                                    # the reader gives up by itself, at some ten thousand levels
@@ -118,6 +123,7 @@ class KeyFilter:
         secret = secret if len(_plain(secret)) >= 8 else key
         self.__key, self.__secret, self.__words = key, _plain(secret), frozenset(words)
         self.__pieces = {run: _pieces(key, secret, run) for run in (RUN, RUN_IN_A_NUMBER)}
+        self.__few = {self.__secret[i:i + RUN_IN_A_MASK] for i in range(len(self.__secret) - RUN_IN_A_MASK + 1)}
 
     def __repr__(self) -> str:
         return "KeyFilter(key hidden)"
@@ -125,20 +131,31 @@ class KeyFilter:
     def __reduce__(self):
         raise TypeError("The filter can't be stored or copied.")
 
+    def _masked(self, text: str) -> bool:
+        """Whether signs of the key stand right before or behind those that hide the others."""
+        n = RUN_IN_A_MASK
+        beside = ((text[max(0, m.start() - 3 * n):m.start()], text[m.end():m.end() + 3 * n]) for m in _HIDDEN.finditer(text))
+        return any(_plain(before)[-n:] in self.__few or _plain(behind)[:n] in self.__few for before, behind in beside)
+
     def _found(self, text: str, run: int) -> int:
         """How much of the key is in a text: ``NOTHING``, the ``BEGINNING`` of any key, a ``PART``, or the ``WHOLE`` as a reader sees it."""
         if self.__key in text:
             return WHOLE
         found = NOTHING
         for written in _written_out(text):
-            plain = _plain(written)
+            plain, marked = _plain(written), [_plain(x) for x in _MARK.findall(written)]
             if len(self.__secret) >= 8 and self.__secret in plain:
                 return WHOLE
-            if any(plain[i:i + n] in pieces for n, pieces in self.__pieces[run].items() for i in range(len(plain) - n + 1)):
+            if any(plain[i:i + n] in pieces for n, pieces in self.__pieces[run].items() for i in range(len(plain) - n + 1)) \
+                    or any(few in text for text in marked for few in self.__few) or self._masked(written):
                 found = PART
-            elif _MARK.search(written):
+            elif marked:
                 found = max(found, BEGINNING)
         return found
+
+    def look(self, response) -> int:
+        """How much of the key is in an answer that is not read, an error page for example. Nothing of it is used."""
+        return self._found((getattr(response, "content", None) or b"")[:MAX_BYTES].decode("utf-8", "replace"), RUN)
 
     def _judge(self, name, x, known: str) -> tuple[int, bool]:
         """(how much of the key is in a value with this name; whether it can stay)."""
@@ -146,15 +163,17 @@ class KeyFilter:
         if x is None or isinstance(x, bool) or not form and x in self.__words or name in _TIMES and _TIME.fullmatch(str(x)):
             return NOTHING, True
         found = self._found(str(x), RUN_IN_A_NUMBER if form else RUN)
+        if form and found:                                    # no number begins like a key, so this is not an example of one
+            found = max(found, PART)
         return found, not found and (not form or x == known or bool(form.fullmatch(str(x))))
 
     def clean(self, answer, known: str = "") -> tuple:
         """(the answer without anything that resembles the key, however deep in it; how much of the key was there).
 
         What is taken out becomes None, and a field with such a name gets another one. Every object in a list of the answer, a match for
-        example, is ``Incomplete`` if a text in it was taken out, and so is the answer itself for a text beside those lists. If a part of
-        the key was there, the provider's numbers go too, because nobody can tell what else they hold. Only ``known`` stays: the number that
-        the app has asked for."""
+        example, is ``Incomplete`` if a text in it was taken out, and so is the answer itself, wherever in it that was. If a part of the key
+        was there, the provider's numbers go too, because nobody can tell what else they hold. Only ``known`` stays: the number that the app
+        has asked for."""
         box, owners, numbers, gone, most = [answer], [], [], [], NOTHING
         parts = [(box, -1)]                                   # (a list or an object, which of the owners it belongs to)
         for part, owner in parts:                             # it grows on the way: every list and every object in the answer
@@ -183,6 +202,8 @@ class KeyFilter:
         if most >= PART:
             for part, name in numbers:
                 part[name] = part[name] if part[name] == known else None
+        if gone and isinstance(box[0], dict):                 # the answer itself is the first of the owners then
+            gone.append(0)
         for holder, name in (owners[i] for i in set(gone) if i >= 0):
             holder[name] = Incomplete(holder[name])
         return box[0], most

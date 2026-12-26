@@ -51,6 +51,7 @@ BLOCKING = (SENDING, UNKNOWN)            # somebody may have been charged, and n
 # what a record can still become. Only an answer or the owner ends a block; a code that turns up later always counts
 _NEXT = {SENDING: (CREATED, FAILED, UNKNOWN, CLEARED), UNKNOWN: (CREATED, FAILED, UNKNOWN, CLEARED), CLEARED: (CREATED,),
          CREATED: (), FAILED: ()}
+NOT_SAVED = "The record could not be saved for certain, so no code was requested."
 
 
 class LedgerUnavailable(RuntimeError):
@@ -265,18 +266,18 @@ class Ledger:
         return sorted(_load(self._file.read()[0]), key=lambda r: r.at, reverse=True)
 
     def claim(self, booking: str, bookmaker: str, picks: tuple[str, ...], odds: str, now: datetime, after: int,
-              another: bool = False) -> Record:
+              another: bool = False, warnings: tuple[str, ...] = ()) -> Record:
         """Save the right to send ONE paid request for ``booking``, or raise with nothing to pay.
 
         ``after``: the last attempt the owner knew of when confirming (0: none). A second tap, a second tab or another
         process confirmed the same ``after`` and finds it taken. ``another``: the owner wants one more code although
-        there is one. Returns only when the claim is saved for certain."""
+        there is one. ``warnings``: what the owner should know already. Returns only when the claim is saved for certain."""
         self._file.check_private()
         for i in range(TRIES):
             text, version = self._file.read()
             records = _load(text)
             allowed(records, booking, after, another)
-            mine = Record(booking, after + 1, bookmaker, picks, odds, now, uuid.uuid4().hex)
+            mine = Record(booking, after + 1, bookmaker, picks, odds, now, uuid.uuid4().hex, warnings=warnings)
             try:
                 self._file.write(_dump([*_pruned(records, now), mine]), version)
             except _Conflict:                      # somebody wrote since the read: look again
@@ -304,12 +305,13 @@ class Ledger:
     def _give_back(self, mine: Record) -> None:
         """No request was sent for this claim: say so if the record can be reached. If not, it blocks until it is cleared."""
         try:
-            self.finish(mine, FAILED, message="The record could not be saved for certain, so no code was requested.")
+            self.finish(mine, FAILED, message=NOT_SAVED)
         except LedgerUnavailable:
             pass
 
-    def finish(self, record: Record, status: str, **found) -> Record:
-        """Write what became of a request; returns the record as it is saved now. An outcome that is already known stays."""
+    def finish(self, record: Record, status: str, warnings: tuple[str, ...] = (), **found) -> Record:
+        """Write what became of a request; returns the record as it is saved now. An outcome that is already known stays, and so does every
+        warning that is saved already: new ones come behind it. ``UNKNOWN`` is no outcome, so its warnings are added to a known one too."""
         problem = LedgerUnavailable("The booking record could not be saved.")
         for i in range(TRIES):
             try:
@@ -319,9 +321,13 @@ class Ledger:
                            (record.booking, record.attempt, record.nonce)), None)
                 if at is None:
                     raise LedgerUnavailable("This request is not in the booking record.")
-                new = replace(records[at], status=status, **found)
-                if status not in _NEXT[records[at].status] or new == records[at]:
-                    return records[at]
+                old, more = records[at], together(records[at].warnings, warnings)
+                if status in _NEXT[old.status]:
+                    new = replace(old, status=status, warnings=more, **found)
+                else:
+                    new = replace(old, warnings=more) if status == UNKNOWN else old
+                if new == old:
+                    return old
                 records[at] = new
                 self._file.write(_dump(records), version)
                 return new
@@ -331,6 +337,11 @@ class Ledger:
                 problem = e
             self._pause(0.2 * (i + 1))
         raise problem
+
+
+def together(*warnings: tuple[str, ...]) -> tuple[str, ...]:
+    """All these warnings in their order, each of them once."""
+    return tuple(dict.fromkeys(text for some in warnings for text in some))
 
 
 def latest(records: list[Record], booking: str) -> Record | None:

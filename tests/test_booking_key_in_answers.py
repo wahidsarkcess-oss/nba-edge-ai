@@ -427,7 +427,8 @@ def test_a_look_up_by_number_goes_on_beside_a_part_of_the_key(desk, provider, nu
            "key_prefix": FAKE[:17]}
     later = _desk(NOW + timedelta(minutes=30))
     provider.answers = {f"/operations/{number}": Answer(200, {**row, "operation_id": "op_8"})}
-    assert later.look_up(lost) == (lost, "The provider's answer doesn't clearly belong to this request, so it is not used.")
+    assert later.look_up(lost) == (replace(lost, warnings=(W.NOTES["key"],)),
+                                   "The provider's answer doesn't clearly belong to this request, so it is not used.")
     provider.answers = {f"/operations/{number}": Answer(200, row)}
     found, _said = later.look_up(lost)
     assert (found.status, found.code, found.operation_id) == (L.CREATED, "TEST5", number) and _traces(found, provider.github.text) == []

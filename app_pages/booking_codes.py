@@ -585,6 +585,7 @@ def _act(step) -> None:
     try:
         after, said = step()
     except (ValueError, C.ApiError, owner.NotOwner, L.LedgerUnavailable) as exc:
+        _records.clear()                                     # the booking may have got a warning all the same
         _failed(str(exc), *_more(exc))
         return
     if after.status in L.BLOCKING:
@@ -685,6 +686,7 @@ def page() -> None:
             _problems(kept["done"].problems, _more(kept["done"])[1])
         elif kept and (review := kept["done"].review):
             _show_review(review)
+            _facts(_more(kept["done"])[1])                   # only if a part of the API key was left out
             _confirm(review, now_print)
     _history()
 

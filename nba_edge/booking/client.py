@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 
 import requests
 
-from nba_edge.booking.answers import NOTHING, PART, WHOLE, KeyFilter, TooMuch, read
+from nba_edge.booking.answers import NOTHING, PART, WHOLE, Incomplete, KeyFilter, TooMuch, read
 
 API = "https://api.managebetcodes.app/v1"
 CREDITS_PER_CODE = 2              # the documented price of POST /book, per code
@@ -75,6 +75,8 @@ UNKNOWN = ("The provider's answer did not arrive, so a code may or may not have 
            "app has not tried again.")
 UNREAD = ("The provider's answer is {}, so the app did not read it. A code may or may not have been created, and credits may be held. The "
           "app has not tried again.")
+UNUSED = ("The provider's answer holds text that looks like the API key, so the app did not use it. A code may or may not have been "
+          "created, and credits may be held. The app has not tried again.")
 # errors that the owner can only settle on the provider's dashboard, and those that end with the day
 _ACCOUNT = ("account_blocked", "plan_required", "free_trial_exhausted", "regular_data_cap_reached", "email_unverified",
             "api_terms_not_accepted", "api_quota_exhausted")
@@ -94,7 +96,9 @@ class Details:
     others: tuple[str, ...] = ()         # names of the other fields, if one is missing: a renamed one is among them
     note: str = ""                       # in the app's words
     request_id: str = ""
-    withheld: bool = False               # a part of the API key was in the answer: its request number and names of fields are not told
+    withheld: bool = False               # a part of the API key was in the answer: its request number and names of fields are not told,
+                                         # and a booking that it was about gets a lasting warning
+    earlier: bool = False                # it was in an answer before this one, so what this one says can be told
 
     def __post_init__(self):
         if self.withheld:
@@ -107,7 +111,8 @@ class Details:
                 ("Answer", {True: "valid JSON", False: "not valid JSON", None: "not read" if self.status else "none"}[self.valid_json]),
                 ("Error code", self.code), ("Missing", ", ".join(self.missing)), ("Other fields", ", ".join(self.others)),
                 ("Note", self.note), ("Request number", self.request_id),
-                ("Left out", "text that looks like the API key" if self.withheld else ""))
+                ("Left out", "text that looks like the API key" + ("" if self.withheld else ", in an earlier answer")
+                 if self.withheld or self.earlier else ""))
         return tuple((name, value) for name, value in rows if value) if self.stage else ()
 
 
@@ -218,11 +223,11 @@ def _error(status: int, body: dict, withheld: bool) -> ApiError:
     return ApiError(message, code, status, _token(envelope.get("request_id")), _token(details.get("operation_id")))
 
 
-def without_key(client: ManageBetCodes, texts: dict) -> dict:
-    """These texts of the provider, which an earlier version of the app saved, as the client would take them today: None instead of one that
-    resembles the API key."""
-    cleaned = client._filter.clean(dict(texts))[0]
-    return {name: cleaned.get(name) for name in texts}
+def without_key(client: ManageBetCodes, saved: list) -> tuple[list, bool]:
+    """(what an earlier version of the app saved of the provider, as the client would take it today: None instead of a text that resembles
+    the API key; whether there was such a text)."""
+    left, found = client._filter.clean(saved)
+    return left, found > NOTHING
 
 
 class ManageBetCodes:
@@ -246,10 +251,15 @@ class ManageBetCodes:
         try:
             sent = read(response)
         except TooMuch as e:
-            return None, NOTHING, None, e
+            return None, self._filter.look(response), None, e
         except ValueError:
-            return None, NOTHING, False, None
+            return None, self._filter.look(response), False, None
         return *self._filter.clean(sent, asked), True, None
+
+    def _number(self, response) -> tuple[str | None, int]:
+        """(the request number in the header of an answer; how much of the key was in it)."""
+        sent, found = self._filter.clean({"request_id": (getattr(response, "headers", None) or {}).get("X-Request-ID")})
+        return sent["request_id"], found
 
     def _read(self, stage: str, call, asked: str = "") -> Reply:
         """One call that makes no code: its JSON object, or ``ApiError``. ``stage``: what the owner reads as the step that failed.
@@ -268,9 +278,9 @@ class ManageBetCodes:
         envelope = data.get("error") if isinstance(data.get("error"), dict) else {}
         inner = envelope.get("details") if isinstance(envelope.get("details"), dict) else {}
         headers = getattr(response, "headers", None) or {}
-        header, there = self._filter.clean({"request_id": headers.get("X-Request-ID")})
+        number, there = self._number(response)
         withheld = max(found, there) >= PART
-        numbers = (data.get("request_id"), envelope.get("request_id"), header.get("request_id"))
+        numbers = (data.get("request_id"), envelope.get("request_id"), number)
         codes = [x for x in (_code(envelope.get("code"), withheld), _code(inner.get("code"), withheld)) if x]
         known = Details(stage, response.status_code, valid, " / ".join(codes), note=f"{unread}, over {unread.limit}" if unread else "",
                         request_id=next((x for x in map(_token, numbers) if x), ""), withheld=withheld)
@@ -329,7 +339,8 @@ class ManageBetCodes:
     def book(self, bookmaker: str, plan_id: str, idempotency_key: str) -> dict:
         """SPENDS CREDITS: ask once for the booking code of a plan. All or nothing (strict), and no changed odds.
 
-        ``ApiError``: the provider refused, no code was created. ``OutcomeUnknown``: nobody knows."""
+        ``ApiError``: the provider refused, no code was created. ``OutcomeUnknown``: nobody knows. If a part of the API key was in the
+        answer, both and the answer itself say so: see about()."""
         payload = {"bookmaker": bookmaker, "plan_id": plan_id, "strict": True, "accept_odds_change": False}
         headers = self._headers(**{"Idempotency-Key": idempotency_key})
         try:
@@ -338,16 +349,23 @@ class ManageBetCodes:
         except requests.RequestException:
             raise OutcomeUnknown(UNKNOWN, "client_timeout") from None
         sent, found, _, unread = self._take(response)
+        seen = Details(withheld=max(found, self._number(response)[1]) >= PART)
         if unread:                                            # whatever its HTTP status says: nobody knows what is in it
-            raise OutcomeUnknown(UNREAD.format(unread), "bad_response", response.status_code)
+            raise OutcomeUnknown(UNREAD.format(unread), "bad_response", response.status_code, details=seen)
         data = sent if isinstance(sent, dict) else {}
         if 200 <= response.status_code < 300:
             if found < WHOLE and data.get("success") is True and isinstance(data.get("code"), str) and data["code"].strip():
-                return data
-            raise OutcomeUnknown(UNKNOWN, "bad_response", response.status_code, _token(data.get("request_id")))
+                answer = data if isinstance(data, Incomplete) else Reply(data)
+                answer.details = seen
+                return answer
+            lost = isinstance(data, Incomplete) and data.get("code", "") is None            # the text that was taken out was in its place
+            seen = Details(withheld=seen.withheld or lost)
+            raise OutcomeUnknown(UNUSED if seen.withheld else UNKNOWN, "bad_response", response.status_code, _token(data.get("request_id")),
+                                 details=seen)
         e = _error(response.status_code, data, found >= PART)
+        e.details = seen
         # only a refusal (4xx) proves that no code was created: 5xx, a redirect and a time-out do not, and neither does a
         # conflict with an earlier request under the same Idempotency-Key
         if 400 <= response.status_code < 500 and response.status_code != 408 and e.code not in _UNDECIDED:
             raise e
-        raise OutcomeUnknown(UNKNOWN, e.code, e.status, e.request_id, e.operation_id)
+        raise OutcomeUnknown(UNKNOWN, e.code, e.status, e.request_id, e.operation_id, seen)

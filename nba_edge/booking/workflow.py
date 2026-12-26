@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -41,7 +42,7 @@ from nba_edge import sportybet_names as N
 from nba_edge.booking import client as C
 from nba_edge.booking import ledger as L
 from nba_edge.booking import matching as X
-from nba_edge.booking.answers import Incomplete
+from nba_edge.booking.answers import TOO_MUCH, Incomplete
 from nba_edge.booking.ledger import CREATED, FAILED, SENDING, UNKNOWN
 
 # The bookmakers offered, by the provider's own key. The provider lists 1xBet Ghana for search, resolve and book, but
@@ -104,6 +105,22 @@ PICK_STATUS = {      # the provider's documented pick statuses other than "resol
     "odds_changed": "The odds have changed. Check the selections again.",
     "not_bookable": "The bookmaker can't take this pick in a booking code.",
 }
+NOTES = {      # what the app itself writes into the record of a request, beside the messages of nba_edge.booking.client; see saved()
+    "bookmaker": "The provider did not confirm the bookmaker of this code.",
+    "failures": "The provider reports picks that are not in the code. Do not use it before you have compared it.",
+    "picks": "The code does not have the same number of picks as your slip. Compare them before you use it.",
+    "code": "The code does not look like a usual booking code.",
+    "gap": "A text in the provider's answer that looks like the API key was left out, so the app could not compare all of it. "
+           "Compare every pick before you use the code.",
+    "key": "The provider sent text that looks like your API key. The app left it out, so it is neither shown nor saved.",
+    "late": "Saving the record took too long, so no code was requested.",
+    "found": "This code was found afterwards, so the provider's check of it is not known. Compare every pick before you use it.",
+    "none": "The provider says that no code was created.",
+    "ended": "You ended this block yourself. Its outcome was never known.",
+}
+_OWN = frozenset((*NOTES.values(), *C.MESSAGES.values(), C.UNKNOWN, C.UNUSED, *(C.UNREAD.format(x) for x in TOO_MUCH), L.NOT_SAVED))
+IN_THE_RECORD = (f"This record holds text that looks like your API key, so it is not shown. It is still in {L.FILE} in your private "
+                 "repository.")
 
 
 @dataclass(frozen=True)
@@ -187,6 +204,7 @@ class Review:
     found: tuple[Found, ...]
     expires_at: pd.Timestamp
     fingerprint: str
+    warnings: tuple[str, ...] = ()       # what the record of a booking made from it has to say as well
 
     @property
     def combined_odds(self) -> Decimal:
@@ -210,7 +228,7 @@ class Confirmation:
 class Preparation:
     review: Review | None
     problems: tuple[Problem, ...] = ()
-    details: C.Details = C.Details()        # the provider's answer that did not do, if one came
+    details: C.Details = C.Details()        # the provider's answer that did not do, or had a part of the API key in it, if there is one
 
 
 class ConfirmationRequired(ValueError):
@@ -512,14 +530,28 @@ def check_pick(f: Found, item: dict) -> Line | Miss:
 # ---------------------------------------------------------------- the steps
 def saved(desk: BookingDesk) -> list[L.Record]:
     """The booking record for showing it. An earlier version of the app could save a text of the provider with a part of the API key in it:
-    here it is left out. The record itself stays as it is, and every step reads it anew."""
+    here it is left out, and a warning says so. The record itself stays as it is, and every step reads it anew. The app's own sentences
+    always stay, although a key could have some letters of one in it by chance."""
     rows = []
     for r in desk.ledger.records():
-        texts = C.without_key(desk.client, {"message": r.message, "code": r.code, "total_odds": r.total_odds, "request_id": r.request_id,
-                                            "operation_id": r.operation_id, "warnings": list(r.warnings)})
-        warnings = tuple(x for x in texts.pop("warnings") or () if x)
-        rows.append(replace(r, warnings=warnings, **{name: text or "" for name, text in texts.items()}))
+        said = (r.message, *r.warnings)
+        (numbers, code, total, *left), found = C.without_key(desk.client, [
+            {"request_id": r.request_id, "operation_id": r.operation_id}, r.code, r.total_odds, *(None if x in _OWN else x for x in said)])
+        message, *warnings = (x if x in _OWN else y or "" for x, y in zip(said, left, strict=True))
+        warnings = tuple(filter(None, (*warnings, IN_THE_RECORD if found else "")))
+        rows.append(replace(r, message=message, code=code or "", total_odds=total or "", warnings=warnings,
+                            **{name: x or "" for name, x in numbers.items()}))
     return rows
+
+
+def _flag(details: C.Details) -> tuple[str, ...]:
+    """The lasting warning about a request if a part of the API key was in an answer about it."""
+    return (NOTES["key"],) if details.withheld else ()
+
+
+def _and_before(details: C.Details, held: list[C.Details]) -> C.Details:
+    """What a check has to tell, also if a part of the API key was in one of its answers before (``held``)."""
+    return details if details.withheld or not held else replace(details, earlier=True) if details.stage else held[0]
 
 
 def shown_status(record: L.Record, now: datetime) -> str:
@@ -535,7 +567,7 @@ class BookingDesk:
                  now: Callable[[], datetime] = lambda: datetime.now(UTC)):
         self.client, self.guard, self.ledger, self.now = client, guard, ledger, now
 
-    def check_bookmaker(self, bookmaker: str) -> None:
+    def check_bookmaker(self, bookmaker: str) -> C.Details:
         """Raise ``ApiError`` unless the app offers this bookmaker and the provider lists it for search and booking."""
         self.guard()
         if bookmaker not in BOOKMAKERS:
@@ -547,9 +579,11 @@ class BookingDesk:
             raise C.ApiError(f"The provider does not list {BOOKMAKERS[bookmaker]} for booking codes right now. No code was requested.",
                              "book_unsupported", details=replace(C.about(data), note=note),
                              next_step="Try again later. Your picks are kept.")
+        return C.about(data)
 
-    def _fixtures(self, bookmaker: str, legs: list[Leg]) -> tuple[list[Found], list[Problem], C.Details]:
-        """The bookmaker's fixture for every leg, and for every other leg why it has none."""
+    def _fixtures(self, bookmaker: str, legs: list[Leg], held: list[C.Details]) -> tuple[list[Found], list[Problem], C.Details]:
+        """The bookmaker's fixture for every leg, and for every other leg why it has none. ``held`` gets what is known about each answer
+        with a part of the API key in it."""
         found: dict[str, Found] = {}
         why: dict[str, Miss] = {}
         asked, data, anything, gaps = [], {}, False, {}
@@ -561,6 +595,7 @@ class BookingDesk:
                     continue
                 self.guard()
                 data = self.client.search(bookmaker, sport, [_query(x, x.names[spelling]) for x in ask])
+                held += [C.about(data)] if C.about(data).withheld else []
                 results = read_results(data, ask)
                 asked.append(f"{sport}: {len(ask)} asked, {len(results)} answered")
                 anything = anything or bool(results)
@@ -628,7 +663,7 @@ class BookingDesk:
             raise C.ApiError("The combined odds of these picks are too large to be worked out. No code was requested.", "odds_too_large",
                              details=replace(C.about(data), stage=C.VALIDATION, note="combined odds: too large"),
                              next_step="Remove a few picks above, then check again.") from None
-        return Preparation(review)
+        return Preparation(review, details=C.about(data) if C.about(data).withheld else C.Details())
 
     def prepare(self, keys: Iterable[str], pool: pd.DataFrame, bookmaker: str) -> Preparation:
         """Find and check every pick at the bookmaker. A review only if all of them pass. Makes no code."""
@@ -636,8 +671,17 @@ class BookingDesk:
         legs, problems = legs_from_pool(keys, pool, self.now())
         if problems or not legs:
             return Preparation(None, tuple(problems))
-        self.check_bookmaker(bookmaker)
-        found, problems, details = self._fixtures(bookmaker, legs)
+        held = [x for x in (self.check_bookmaker(bookmaker),) if x.withheld]
+        try:
+            done = self._prepared(bookmaker, legs, held)
+        except C.ApiError as e:
+            e.details = _and_before(e.details, held)
+            raise
+        details = _and_before(done.details, held)
+        return replace(done, details=details, review=done.review and replace(done.review, warnings=_flag(details)))
+
+    def _prepared(self, bookmaker: str, legs: list[Leg], held: list[C.Details]) -> Preparation:
+        found, problems, details = self._fixtures(bookmaker, legs, held)
         if problems:
             return Preparation(None, tuple(problems), details)
         for i, f in enumerate(found):
@@ -648,14 +692,14 @@ class BookingDesk:
                                  next_step="Remove one of the two picks above, then check again.")
         return self._plan(bookmaker, found)
 
-    def _still_valid(self, review: Review) -> None:
+    def _still_valid(self, review: Review, details: C.Details | None = None) -> None:
         now = pd.Timestamp(self.now())
         if now + EXPIRY_MARGIN >= review.expires_at:
-            raise ReviewOutdated("This check is more than 10 minutes old. Check the selections again.")
+            raise ReviewOutdated("This check is more than 10 minutes old. Check the selections again.", details)
         if any(min(x.leg.t, x.kickoff) <= now for x in review.lines):
-            raise ReviewOutdated("One of the matches has started. Check the selections again.")
+            raise ReviewOutdated("One of the matches has started. Check the selections again.", details)
 
-    def _look_again(self, review: Review) -> Review:
+    def _look_again(self, review: Review) -> Preparation:
         """A fresh plan for the same slip with exactly the reviewed odds and times, or ``ReviewOutdated``. The provider
         allows small moves of the odds ("tolerance"); the owner's yes does not."""
         try:
@@ -667,9 +711,9 @@ class BookingDesk:
             raise ReviewOutdated(f"No code was requested. {first.title}: {first.message}",
                                  replace(done.details, note=first.facts or done.details.note))
         if [(x.event_id, x.odds, x.kickoff) for x in fresh.lines] != [(x.event_id, x.odds, x.kickoff) for x in review.lines]:
-            raise ReviewOutdated(C.MESSAGES["odds_changed"])
-        self._still_valid(fresh)
-        return fresh
+            raise ReviewOutdated(C.MESSAGES["odds_changed"], done.details)
+        self._still_valid(fresh, done.details)
+        return done
 
     def generate(self, review: Review, confirmation: Confirmation | None, picks: str) -> L.Record:
         """SPENDS CREDITS, once. ``picks``: the fingerprint of the picks on the page now, which must be the reviewed ones.
@@ -685,17 +729,19 @@ class BookingDesk:
         L.allowed(self.ledger.records(), review.fingerprint, confirmation.after_attempt, confirmation.another)
         fresh = self._look_again(review)
         self.guard()
+        known = L.together(getattr(review, "warnings", ()), _flag(fresh.details))      # a review from before an update has none
         # from here on the request counts as sent, whatever happens to this process
         record = self.ledger.claim(review.fingerprint, review.bookmaker, tuple(_words_for(x.leg) for x in review.lines),
-                                   str(review.combined_odds), self.now(), confirmation.after_attempt, confirmation.another)
+                                   str(review.combined_odds), self.now(), confirmation.after_attempt, confirmation.another, known)
         if self.now() - record.at > SEND_WITHIN:
-            return self._settle(record, FAILED, message="Saving the record took too long, so no code was requested.")
+            return self._settle(record, FAILED, message=NOTES["late"])
         try:
-            data = self.client.book(review.bookmaker, fresh.plan_id, record.idempotency_key)
+            data = self.client.book(review.bookmaker, fresh.review.plan_id, record.idempotency_key)
         except C.OutcomeUnknown as e:
-            return self._settle(record, UNKNOWN, message=str(e), request_id=e.request_id, operation_id=e.operation_id)
+            return self._settle(record, UNKNOWN, message=str(e), request_id=e.request_id, operation_id=e.operation_id,
+                                warnings=_flag(e.details))
         except C.ApiError as e:
-            return self._settle(record, FAILED, message=str(e), request_id=e.request_id)
+            return self._settle(record, FAILED, message=str(e), request_id=e.request_id, warnings=_flag(e.details))
         except BaseException:
             self._settle(record, UNKNOWN, message=C.UNKNOWN)
             raise
@@ -704,10 +750,13 @@ class BookingDesk:
     def _settle(self, record: L.Record, status: str, **found) -> L.Record:
         """Save the outcome. If that fails, it is shown now, and the saved claim goes on blocking these picks."""
         try:
-            return self.ledger.finish(record, status, **found)
+            done = self.ledger.finish(record, status, **found)
+            late = tuple(x for x in found.get("warnings", ()) if x not in done.warnings)      # somebody else has settled it before
+            return self.ledger.finish(done, UNKNOWN, late) if late else done
         except L.LedgerUnavailable:
-            found["warnings"] = (*found.get("warnings", ()), "This outcome could not be saved in the booking record. Until you look "
-                                 "it up, these picks stay blocked." + (" Copy the code now." if status == CREATED else ""))
+            found["warnings"] = L.together(record.warnings, found.get("warnings", ()), (
+                "This outcome could not be saved in the booking record. Until you look it up, these picks stay blocked."
+                + (" Copy the code now." if status == CREATED else ""),))
             return replace(record, status=status, **found)
 
     def _created(self, review: Review, data: dict) -> dict:
@@ -715,18 +764,19 @@ class BookingDesk:
         code, total, warnings = data["code"].strip(), _decimal(data.get("total_odds")), []
         verified = data.get("verified") if isinstance(data.get("verified"), bool) else None
         if _dict(data.get("bookmaker")).get("key") != review.bookmaker:
-            warnings.append("The provider did not confirm the bookmaker of this code.")
+            warnings.append(NOTES["bookmaker"])
         if data.get("failures"):
-            warnings.append("The provider reports picks that are not in the code. Do not use it before you have compared it.")
+            warnings.append(NOTES["failures"])
         if isinstance(data.get("picks"), list) and len(data["picks"]) != len(review.lines):
-            warnings.append("The code does not have the same number of picks as your slip. Compare them before you use it.")
+            warnings.append(NOTES["picks"])
         if total is not None and abs(total - review.combined_odds) > Decimal("0.005") * review.combined_odds:
             warnings.append(f"The provider gives combined odds of {total}, not the {review.combined_odds} you confirmed.")
         if not re.fullmatch(r"[A-Za-z0-9]{3,32}", code):
-            warnings.append("The code does not look like a usual booking code.")
+            warnings.append(NOTES["code"])
         if isinstance(data, Incomplete):
-            warnings.append("A text in the provider's answer that looks like the API key was left out, so the app could not compare all "
-                            "of it. Compare every pick before you use the code.")
+            warnings.append(NOTES["gap"])
+        else:                                                 # the provider's numbers are compared with nothing
+            warnings += _flag(C.about(data))
         return {"code": code, "verified": verified, "total_odds": "" if total is None else str(total),
                 "credits": _count(_dict(data.get("billing")).get("price")), "request_id": C._token(data.get("request_id")),
                 "warnings": tuple(warnings)}
@@ -735,7 +785,8 @@ class BookingDesk:
     def look_up(self, record: L.Record) -> tuple[L.Record, str]:
         """Ask the provider what became of a request with an unknown outcome: by its number if there is one, else by its
         Idempotency-Key. Free, and it never makes a code. Returns the record as it is now and what the provider said, in a
-        sentence. Only a clear "succeeded" or "failed" for exactly this request ends the block."""
+        sentence. Only a clear "succeeded" or "failed" for exactly this request ends the block. If a part of the API key was in the
+        answer, the record says so from then on, whatever else the answer comes to."""
         self.guard()
         now = self.now()
         record = L.latest([r for r in self.ledger.records() if r.attempt == record.attempt], record.booking) or record
@@ -744,12 +795,15 @@ class BookingDesk:
         if shown_status(record, now) == SENDING:
             raise TooEarly("This request may still be on its way. Look again in a few minutes.")
         try:
-            row = self.client.operation(record.operation_id) if record.operation_id else \
-                self._only_row(self.client.operations(record.idempotency_key))
+            data = self.client.operation(record.operation_id) if record.operation_id else self.client.operations(record.idempotency_key)
+            row = data if record.operation_id else self._only_row(data)
         except C.ApiError as e:
             if e.status is None and e.code != "bad_response" or e.status in (401, 403, 408, 429) or (e.status or 0) >= 500:
+                with suppress(L.LedgerUnavailable):          # the provider's own error comes first
+                    self._flagged(record, e.details)
                 raise                                        # nobody answered the question
-            return record, "The provider's answer doesn't settle it."
+            return self._flagged(record, e.details), "The provider's answer doesn't settle it."
+        record = self._flagged(record, C.about(data))
         if row is None:
             return record, "The provider has no entry for this request. That does not prove that nothing was charged."
         if not self._is_about(row, record):
@@ -757,15 +811,16 @@ class BookingDesk:
         code, number = row.get("destination_code"), C._token(row.get("operation_id"))
         if row.get("status") == "succeeded" and isinstance(code, str) and code.strip():
             return self.ledger.finish(record, CREATED, code=code.strip(), message="", operation_id=number,
-                                      credits=_count(row.get("credits")), warnings=(
-                "This code was found afterwards, so the provider's check of it is not known. Compare every pick before you use it.",
-            )), "The code had been created."
+                                      credits=_count(row.get("credits")), warnings=(NOTES["found"],)), "The code had been created."
         if row.get("status") == "failed":
-            return self.ledger.finish(record, FAILED, message="The provider says that no code was created.",
-                                      operation_id=number), "No code had been created."
+            return self.ledger.finish(record, FAILED, message=NOTES["none"], operation_id=number), "No code had been created."
         if number and number != record.operation_id:
             record = self.ledger.finish(record, UNKNOWN, operation_id=number)
         return record, "The provider doesn't know the outcome yet either."
+
+    def _flagged(self, record: L.Record, details: C.Details) -> L.Record:
+        """The record of a request with an unknown outcome, with the lasting warning if an answer about it needs one."""
+        return self.ledger.finish(record, UNKNOWN, _flag(details)) if _flag(details) else record
 
     @staticmethod
     def _only_row(data: dict) -> dict | None:
@@ -798,7 +853,7 @@ class BookingDesk:
         now, said = self.look_up(record)
         if now.status not in L.BLOCKING:
             return now, said
-        return self.ledger.finish(now, L.CLEARED, message="You ended this block yourself. Its outcome was never known."), said
+        return self.ledger.finish(now, L.CLEARED, message=NOTES["ended"]), said
 
 
 def _words_for(leg: Leg) -> str:
