@@ -76,6 +76,7 @@ PROVIDER_SPORT = {"Soccer": "football", "NBA": "basketball", "NCAAB": "basketbal
 MAX_LEGS = 20                                   # as in the Accumulator Builder, and the provider's limit of queries
 KICKOFF_TOLERANCE = timedelta(minutes=30)       # the same two teams at another time are another fixture
 MAX_ODDS = 1_000_000                            # of one pick: far above any real price, so what is higher is an error
+LONGEST_NUMBER = 1_000                          # signs. Some builds of Python stop with an error at 4300 digits, others do not
 PLAN_LASTS = timedelta(minutes=11)              # the ten minutes that the provider promises, and one for two clocks that differ
 EXPIRY_MARGIN = timedelta(seconds=60)           # a plan about to expire is not used: the record is written first
 SEND_WITHIN = timedelta(seconds=90)             # a claim older than this is not used any more: the process was held up
@@ -117,6 +118,7 @@ NOTES = {      # what the app itself writes into the record of a request, beside
     "failures": "The provider reports picks that are not in the code. Do not use it before you have compared it.",
     "picks": "The code does not have the same number of picks as your slip. Compare them before you use it.",
     "code": "The code does not look like a usual booking code.",
+    "rest": "The app could not read the rest of the provider's answer. Compare every pick before you use the code.",
     "gap": "A text in the provider's answer that looks like the API key was left out, so the app could not compare all of it. "
            "Compare every pick before you use the code.",
     "key": "The provider sent text that looks like your API key. The app left it out, so it is neither shown nor saved.",
@@ -578,10 +580,11 @@ def _query(leg: Leg, names: tuple[str, str]) -> dict:
 
 # ---------------------------------------------------------------- the provider's plan
 def _decimal(value) -> Decimal | None:
-    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+    """A number of the provider, or None if it is none. A text of thousands of digits is none either, on every build of Python."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)) or len(text := str(value).strip()) > LONGEST_NUMBER:
         return None
     try:
-        x = Decimal(str(value).strip())
+        x = Decimal(text)
     except InvalidOperation:
         return None
     return x if x.is_finite() else None
@@ -620,7 +623,7 @@ def check_pick(f: Found, item: dict) -> Line | Miss:
     if kickoff is None or abs(kickoff - leg.t) > KICKOFF_TOLERANCE:
         return Miss(f"The provider has this match at another time now{f' ({_when(kickoff)})' if _when(kickoff) else ''}. Refused.")
     if wrong := _wrong((("market.key", market.get("key"), leg.market_key, market.get("key") == leg.market_key),
-                        ("market.line", market.get("line"), leg.line, line == wanted),
+                        ("market.line", market.get("line"), leg.line, line == wanted and len(str(market.get("line"))) <= LONGEST_NUMBER),
                         ("outcome.canonical", outcome.get("canonical"), leg.outcome, outcome.get("canonical") == leg.outcome))):
         return Miss("The provider matched this pick to another market, line or selection. Refused.", wrong)
     if item.get("bookable") is not True:
@@ -898,7 +901,11 @@ class BookingDesk:
         except BaseException:
             self._settle(record, UNKNOWN, message=C.UNKNOWN)
             raise
-        return self._settle(record, CREATED, **self._created(review, data))
+        try:
+            found = self._created(review, data)
+        except Exception:  # noqa: BLE001 - the code has been paid for: a surprise in what comes with it must not hide it
+            found = {"code": C.booking_code(data["code"]), "warnings": (NOTES["rest"], *_flag(C.about(data)))}
+        return self._settle(record, CREATED, **found)
 
     def _settle(self, record: L.Record, status: str, **found) -> L.Record:
         """Save the outcome. If that fails, for whatever reason, it is shown now: the owner has paid for it. The saved claim goes on

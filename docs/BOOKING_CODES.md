@@ -319,8 +319,9 @@ device and after every restart, until one of these happens:
 Nothing else ends a block: no waiting, no restart, no new check. Other picks are not blocked.
 
 If an answer came but was not as documented, the entry says what was different. It also tells you a code that such an answer names. Look
-that code up before you use it: the provider has not said that it worked. If the outcome can't be saved in the booking record, the page
-shows it all the same. Copy the code then, because it is gone when you close the page. The picks stay blocked until you look it up.
+that code up before you use it: the provider has not said that it worked. If the app can't read what comes with a code, it shows the code
+and tells you to compare every pick. If the outcome can't be saved in the booking record, the page shows it all the same. Copy the code
+then, because it is gone when you close the page. The picks stay blocked until you look it up.
 
 ## How the record prevents a second charge
 

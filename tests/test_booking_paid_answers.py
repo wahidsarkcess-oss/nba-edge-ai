@@ -9,6 +9,7 @@ Everything here is made up, and the provider and GitHub are the stand-ins of tes
 
 from __future__ import annotations
 
+import _pydecimal
 import json
 from datetime import timedelta
 from decimal import Decimal
@@ -20,8 +21,10 @@ import requests
 from nba_edge.booking import client as C
 from nba_edge.booking import ledger as L
 from nba_edge.booking import workflow as W
-from tests.test_booking_codes import BOOK, KEY, NOW, Answer, _review, _yes, desk, new_desk, new_ledger, provider  # noqa: F401
+from tests.test_booking_codes import (BOOK, EPL, KEY, NBA, NOW, Answer, _review, _yes, desk, new_desk, new_ledger,  # noqa: F401
+                                      provider)
 from tests.test_booking_page import _button, _open, _restart, _started_anew, _text, _tick, fixtures  # noqa: F401
+from tests.test_booking_search_results import _check, _plan, _refused
 
 LATER = NOW + timedelta(minutes=30)
 HALF = "\ud83c"                                               # of an emoji that was cut in two
@@ -50,9 +53,18 @@ def _blocked(provider) -> None:  # noqa: F811
     assert provider.paths().count("/book") == paid
 
 
+@pytest.fixture(params=["as it is", "without the module in C"])
+def python(request, monkeypatch) -> None:
+    """Python's decimal numbers come from a module in C. A build without it takes one in Python: that of GitHub's tests does, and the live
+    app's may. The two differ: only the second one gives up at 4300 digits, with an error that is not a decimal one."""
+    if request.param != "as it is":
+        for name in ("Decimal", "InvalidOperation"):
+            monkeypatch.setattr(W, name, getattr(_pydecimal, name))
+
+
 # ---------------------------------------------------------------- combined odds that nobody can work with
 @pytest.mark.parametrize("total", ["1E+9999999", "-1E+9999999", "1E-9999999", "1E+400", 1e300, 10 ** 30, "0", -3.61, "3.5919", "3.6281"])
-def test_a_code_is_shown_whatever_its_combined_odds_are(desk, provider, total):  # noqa: F811
+def test_a_code_is_shown_whatever_its_combined_odds_are(desk, provider, python, total):  # noqa: F811
     """The first one stopped the page with a program error: the code was paid for, and the record still said "sending"."""
     done = _pay(desk, provider, total_odds=total)
     assert (done.status, done.code, done.total_odds) == (L.CREATED, "TEST5", str(Decimal(str(total))))
@@ -61,27 +73,51 @@ def test_a_code_is_shown_whatever_its_combined_odds_are(desk, provider, total): 
 
 
 @pytest.mark.parametrize("total", ["3.61", 3.61, "3.610", "3.62", "3.62805", "3.59195"])
-def test_combined_odds_that_fit_bring_no_warning(desk, provider, total):  # noqa: F811
+def test_combined_odds_that_fit_bring_no_warning(desk, provider, python, total):  # noqa: F811
     """Half a percent either way, as before: the provider may round in another way."""
     done = _pay(desk, provider, total_odds=total)
     assert (done.status, done.total_odds, done.warnings) == (L.CREATED, str(total), ())
 
 
 @pytest.mark.parametrize("total", ["x", "", " ", None, "NaN", "sNaN", "-Infinity", True, [], {}])
-def test_combined_odds_that_are_no_number_are_left_out(desk, provider, total):  # noqa: F811
+def test_combined_odds_that_are_no_number_are_left_out(desk, provider, python, total):  # noqa: F811
     done = _pay(desk, provider, total_odds=total)
     assert (done.status, done.code, done.total_odds, done.warnings) == (L.CREATED, "TEST5", "", ())
 
 
 @pytest.mark.parametrize(("total", "short"), [
-    ("9" * 41, "1.00E+41"), (f"0.{'1' * 60}", "1.11E-1"), (f"7{'0' * 1_000_000}", "7.00E+1000000"), (f"-3.61{'0' * 60}", "-3.61E+0")])
-def test_combined_odds_with_a_lot_of_digits_are_told_in_short(desk, provider, total, short):  # noqa: F811
+    ("9" * 41, "1.00E+41"), (f"0.{'1' * 60}", "1.11E-1"), (f"7{'0' * 999}", "7.00E+999"), (f"-3.61{'0' * 60}", "-3.61E+0")],
+    ids=["41 signs", "62 signs", "1000 signs", "65 signs"])
+def test_combined_odds_with_a_lot_of_digits_are_told_in_short(desk, provider, python, total, short):  # noqa: F811
     """All of them would only fill the record, which GitHub no longer hands out when it is too long."""
     done = _pay(desk, provider, total_odds=total)
     assert (done.status, done.code, done.total_odds) == (L.CREATED, "TEST5", short) and len(provider.github.text) < 2_000
     assert done.warnings == (f"The provider gives combined odds of {short}, not the 3.61 you confirmed.",)
-    _empty(provider)
-    assert _pay(desk, provider, total_odds=f"3.61{'0' * 60}").warnings == ()
+    for zeros in (60, 996):
+        _empty(provider)
+        done = _pay(desk, provider, total_odds=f"3.61{'0' * zeros}")
+        assert (done.total_odds, done.warnings) == ("3.61E+0", ())
+
+
+@pytest.mark.parametrize("total", [f"3.61{'0' * 997}", "9" * 4300, "9" * 4301, f"7{'0' * 1_000_000}", f"1E+{'9' * 4301}"],
+                         ids=["1001 signs", "4300 digits", "4301 digits", "a million digits", "an exponent of 4301 digits"])
+def test_a_total_of_more_than_a_thousand_signs_is_no_number(desk, provider, python, total):  # noqa: F811
+    """The three last ones stopped the page with a program error on GitHub's build of Python, and the code that was paid for was gone."""
+    done = _pay(desk, provider, total_odds=total)
+    assert (done.status, done.code, done.total_odds, done.warnings) == (L.CREATED, "TEST5", "", ())
+    assert new_ledger().records() == [done] and len(provider.github.text) < 2_000
+
+
+@pytest.mark.parametrize("zeros", [998, 4299, 4300, 100_000])
+def test_a_price_or_a_line_of_more_than_a_thousand_signs_refuses_the_pick(desk, provider, python, zeros):  # noqa: F811
+    """In a check. A line is refused as well where the market has none (NBA): it must not count as "no line" because it can't be read."""
+    for field, value in (("outcome", {"odds": f"1.9{'0' * zeros}"}), ("market", {"line": f"2.5{'0' * zeros}"})):
+        _plan(provider, lambda data, field=field, value=value: [x[field].update(value) for x in data["picks"]])
+        says = _refused(_check(desk, EPL, NBA))
+        assert set(says) == {EPL["key"], NBA["key"]}
+        assert all(("no usable odds" if field == "outcome" else "another market, line or selection") in x for x in says.values()), says
+    _plan(provider, lambda data: data["picks"][0]["market"].update(line="2.5000"))                       # a normal one still counts
+    assert _check(desk, EPL, NBA).problems == () and "/book" not in provider.paths()
 
 
 # ---------------------------------------------------------------- a code that nobody can use
@@ -222,6 +258,22 @@ def test_whatever_goes_wrong_while_saving_the_code_is_shown(desk, provider, monk
         [saved] = new_ledger().records()
         assert saved.status == L.SENDING                      # and it blocks these picks until the look-up
         _blocked(provider)
+
+
+@pytest.mark.parametrize("problem", [ValueError("x"), TypeError("x"), OverflowError("x"), RecursionError("x"), MemoryError("x")], ids=repr)
+def test_whatever_goes_wrong_with_the_rest_of_the_answer_the_code_is_shown(desk, provider, monkeypatch, problem):  # noqa: F811
+    """There is always one more surprise. It costs what is told beside the code, never the code: that is shown, saved, and counts."""
+    monkeypatch.setattr(W, "_count", Mock(side_effect=problem))
+    done = _pay(desk, provider)
+    assert (done.status, done.code, done.verified, done.warnings) == (L.CREATED, "TEST5", None, (W.NOTES["rest"],))
+    assert new_ledger().records() == [done] == W.saved(new_desk())
+    review = _review(desk)
+    with pytest.raises(L.AlreadyRequested, match="already"):
+        desk.generate(review, _yes(review, after_attempt=1), review.fingerprint)
+    assert provider.paths().count("/book") == 1
+    _empty(provider)
+    done = _pay(desk, provider, code=" TEST5 ", note=f"for {KEY[9:20]}")            # a part of the API key keeps its own warning
+    assert (done.code, done.warnings) == ("TEST5", (W.NOTES["rest"], W.NOTES["key"])) and KEY[9:15] not in provider.github.text
 
 
 def test_a_failure_that_can_not_be_saved_is_told_too(desk, provider, monkeypatch):  # noqa: F811
