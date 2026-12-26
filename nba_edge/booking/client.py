@@ -68,6 +68,7 @@ MESSAGES = {
     "operation_not_found": "The provider has no record of this request.",
     "invalid_request": "Manage Bet Codes did not accept the app's request.",
     "too_many_queries": "The app asked for more matches than Manage Bet Codes allows at once.",
+    "page_expired": "The provider's list of matches changed during the check.",
     "internal_error": "Manage Bet Codes had a problem of its own.",
     "timeout": "Manage Bet Codes ran out of time.",
 }
@@ -313,9 +314,10 @@ class ManageBetCodes:
         return self._read(LOOKUP, lambda: requests.get(f"{API}/bookmakers", headers={"Accept": "application/json"},
                                                        timeout=TIMEOUT, allow_redirects=False))
 
-    def search(self, bookmaker: str, sport: str, queries: list[dict]) -> dict:
+    def search(self, bookmaker: str, sport: str, queries: list[dict], start: int = 0) -> dict:
+        """The matches for each question. ``start``: where in their lists, for a further page of them."""
         payload = {"bookmaker": bookmaker, "sport": sport, "queries": queries, "include_markets": False,
-                   "include_unbookable": False, "detail": "agent"}
+                   "include_unbookable": False, "detail": "agent", **({"offset": start} if start else {})}
         return self._read(SEARCH, lambda: requests.post(f"{API}/events/search", json=payload, headers=self._headers(),
                                                         timeout=TIMEOUT, allow_redirects=False))
 

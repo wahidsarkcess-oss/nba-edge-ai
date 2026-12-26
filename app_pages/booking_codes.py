@@ -498,8 +498,8 @@ def _check(picks: dict[str, str], marked: int, pool: pd.DataFrame, now_print: st
             st.session_state[PREPARED] = {"print": now_print, "picks": picks, "done": None, "error": str(exc), "more": _more(exc)}
     st.caption("Choose at least one pick first." if not picks else
                f"First decide about the {f'{marked} marked picks' if marked > 1 else 'marked pick'} above." if marked else
-               f"Checking makes no code. It uses about {units} of the provider's data lookups: free while your trial lasts, "
-               "and 1 credit per 50 on a paid plan.")
+               f"Checking makes no code. It uses about {units} of the provider's data lookups, and a few more if its lists are long: "
+               "free while your trial lasts, and 1 credit per 50 on a paid plan.")
 
 
 def _problems(problems, rows) -> None:

@@ -149,7 +149,11 @@ Then no code was asked for. The page says one of two things:
 * **"No code can be made yet"** names every pick that did not pass, and why. The app takes a match of the bookmaker only if it has both
   teams of your pick and the same kick-off (30 minutes either way), if its competition is no other one, and if the provider is sure
   of it too. It never takes a near miss, one of two that look alike, or the match of another pick. Remove the pick, or check again
-  later.
+  later. The small print under a refused pick says how many matches the provider listed for it and how many of them have both teams. If
+  there are several, it says what tells them apart.
+  **"Too many matches for these teams"** is about the length of that list: beside your match the provider lists others with similar names,
+  for example of more clubs called City. The app reads a list to its end before it takes a match from it, up to 200 matches. If it can't
+  see all of it, it refuses the pick, because the right match could be missing or be there twice.
 * **A message about a step**, for example "Event search failed", means that the provider refused the request, could not be reached,
   or did not answer as documented. **What to do** below it says whether waiting helps, or whether you have to settle something on your
   Manage Bet Codes dashboard or in Secrets.
@@ -193,6 +197,9 @@ None of these can make a wrong code or spend anything by itself: before you pay,
 * **A pick that changed before you opened this page** for the first time gets no mark: the page can't know what it was in the
   Builder.
 * **20 picks and one is not available:** no match can be added until you have removed that one.
+* **Many picks with long lists:** a check sends 10 requests at most, because the provider's smallest plan allows no more in a minute.
+  That is enough for 16 picks with 100 matches in each list. If it is not enough, the picks that are left over are refused: check them
+  in a slip of their own.
 * **A match that the app's data have twice** is listed once, with the picks of its first entry. If it has other names in the second
   one that the app can't connect, it counts as two matches; the check at the bookmaker then names the two picks, and makes no code.
   And if you get a code with a pick of the first entry and later with the same pick of the second, the app doesn't notice that you
@@ -261,7 +268,8 @@ Read on the provider's website on 2026-12-24. Prices can change: look at `https:
 | Developer | ₦4,999 a month | 1,000 credits a month, so 500 codes | 1 credit per 50 |
 | Scale | ₦9,999 a month | 3,000 credits a month, so 1,500 codes | 1 credit per 50 |
 
-A check uses 2 lookups per pick, or 3 when a team has to be looked for under a second name. Generating uses 1 more per pick,
+A check uses 2 lookups per pick: one for the provider's list of matches and one for the odds. It uses another one when a team has to be
+looked for under a second name, and one for every further 50 matches of a long list, three at most. Generating uses 1 more per pick,
 because the odds are checked again first. A slip of 5 picks therefore takes about 15 lookups from check to code.
 
 ## What the provider's documentation says, and what it does not
@@ -280,9 +288,10 @@ selection is called `X2`. And its example of a search asks for two matches and s
 neither the number nor the order of the results to mean anything. It looks at the teams, the competition and the kick-off of each
 one, and names every pick that got none.
 
-No key was available when this was built, so nothing was tried against the live API. The app follows the documented field names
-and refuses an answer that looks different. The message then names the step and the missing fields: no code was requested, and the
-app needs a small change.
+No key was available when this was built, so the app follows the documented field names and refuses an answer that looks different. The
+message then names the step and the missing fields: no code was requested, and the app needs a small change. The first check with a real
+key was on 2026-12-26: the key was accepted, and the search answered as documented. Until then the app asked for 10 matches per pick, which
+was too few for three of four picks. Not seen yet: a real answer with odds, a further page of a list, and a code.
 
 ## If the answer gets lost
 
@@ -330,9 +339,10 @@ new one, because the old one may have held an open request.
 `answers.py` (what every answer has to pass first: its size, and that it doesn't repeat the API key), `matching.py` (whether a match of
 the bookmaker is that of a pick), `workflow.py` (the rules), `ledger.py` (the lasting record), `app_pages/booking_codes.py` (the page)
 and `scripts/booking_password_hash.py` (makes the hash). The tests are `tests/test_booking_owner.py`, `test_booking_browser.py`,
-`test_booking_codes.py`, `test_booking_matching.py`, `test_booking_search_results.py`, `test_booking_errors.py`,
-`test_booking_key_in_answers.py`, `test_booking_key_warnings.py`, `test_booking_nested_answers.py`, `test_booking_ledger.py` and
-`test_booking_page.py`. Every call to the provider and to GitHub is mocked there, and the password and the keys are made up.
+`test_booking_codes.py`, `test_booking_matching.py`, `test_booking_search_results.py`, `test_booking_long_lists.py`,
+`test_booking_errors.py`, `test_booking_key_in_answers.py`, `test_booking_key_warnings.py`, `test_booking_nested_answers.py`,
+`test_booking_ledger.py` and `test_booking_page.py`. Every call to the provider and to GitHub is mocked there, and the password and the
+keys are made up.
 
 `_try()` in the page takes a typed password out of the session, and `_drop_copies()` in `nba_edge/ui/password_gate.py` deletes one
 that was sent twice. `test_booking_page.py` and `test_password_gate.py` check that in Streamlit's own data, where a page can't look.

@@ -13,7 +13,8 @@ it too.
 
 A fixture is found by what it is: its two teams, competition and kick-off (``nba_edge.booking.matching``). How many results a
 search brings and in which order means nothing: an answer can have fewer than were asked for. A pick without a result of its
-own is named and refused, and never gets the one of another pick.
+own is named and refused, and never gets the one of another pick. A long list comes in pages. No match is taken from a list
+that was not read to its end, because the right one could be missing or be there twice.
 
 The provider's field names and values are those of its documentation (https://managebetcodes.app/docs, read
 2026-12-24). An answer that looks different is refused, never interpreted, and the error says what was missing.
@@ -28,9 +29,10 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -78,7 +80,11 @@ EXPIRY_MARGIN = timedelta(seconds=60)           # a plan about to expire is not 
 SEND_WITHIN = timedelta(seconds=90)             # a claim older than this is not used any more: the process was held up
 STUCK_AFTER = timedelta(minutes=4)              # a request "being sent" for longer was interrupted: outcome unknown
 CLEAR_AFTER = timedelta(minutes=10)             # no request can still be on its way when the owner may end a block
-SEARCH_LIMIT = 10
+SEARCH_LIMIT = 50                               # matches on one page of a list, the most the provider sends for one question
+SEARCH_PAGES = 4                                # pages of one list at most: each is one of the owner's data lookups
+SEARCH_AT_ONCE = 4                              # questions in one request: it sends 200 matches at most for all of them together
+SEARCH_CALLS = 9                                # requests of one check: its smallest plan allows 10 a minute, and one is for the odds
+PAGE_REFUSED = (400, 404, 409, 422)             # the provider refuses this page of a list, for example because the list has changed
 EVENT = ("event_id", "home", "away", "league", "kickoff", "confidence", "bookable")      # what the app needs of a found event
 PICK = ("event", "market", "outcome", "confidence", "bookable")                         # and of a pick in the provider's plan
 # a second team, a women's or youth side, a simulated or a small-sided game under the same two names
@@ -178,6 +184,24 @@ class Result:
     more: bool                    # there are more events than it holds
     legs: frozenset[str]
     incomplete: bool = False      # a text in it looked like the API key and was taken out
+    asked: str = ""               # the key of the leg whose question it answers, if that is certain
+    question: object = None       # the question as it repeats it
+    goes_on: int = 0              # where its next page begins, if it says so
+    mark: str = ""                # the provider's mark for this list, for asking for the next page
+    changed: bool = False         # the provider has another list by now, so the next page is not to be had
+
+    def and_then(self, page: Result) -> Result:
+        """The list with its next page."""
+        return replace(page, events=self.events + page.events, legs=self.legs | page.legs, incomplete=self.incomplete or page.incomplete)
+
+
+@dataclass
+class _SoFar:
+    """What a check has asked for and what is known about the answers."""
+    spare: int                    # requests that are left for the further pages of long lists and for other spellings
+    data: dict = field(default_factory=dict)             # the last answer
+    notes: list[str] = field(default_factory=list)
+    gaps: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -356,6 +380,8 @@ def _when(t: pd.Timestamp | None) -> str:
 
 NO_MATCH = "The provider can't find this match at the bookmaker."
 NO_RESULT = "The provider sent no search result for this match, so nothing is known about it. Refused."
+TOO_MANY = "Ambiguous: the provider has too many matches for these teams, so none is chosen."
+LIST_CHANGED = "The provider's list of matches changed while the app was reading it, so none is chosen. Check again."
 LOOSE = "Ambiguous: the provider only found similar names, not both teams. Refused."
 OTHER_SIDE = "Ambiguous: the bookmaker only has another side or another kind of game under these names: {}. Refused."
 OTHER_ORDER = "The bookmaker lists the two teams the other way round, so home and away can't be trusted. Refused."
@@ -382,8 +408,9 @@ def _dict(x) -> dict:
     return x if isinstance(x, dict) else {}
 
 
-def read_results(data: dict, legs: list[Leg]) -> list[Result]:
-    """The results of a search for these legs, each with those it is about. Their number and order are not taken to mean anything."""
+def read_results(data: dict, legs: list[Leg], every: list[Leg]) -> list[Result]:
+    """The results of a request for these legs, each with those it is about. Their number and order are not taken to mean anything.
+    ``every``: the legs of all requests. A match of one of them counts for it in any list."""
     sent = _list(data, "results")
     usable = [x for x in sent if isinstance(_dict(x).get("events"), list)]
     if sent and not usable:
@@ -392,11 +419,54 @@ def read_results(data: dict, legs: list[Leg]) -> list[Result]:
     out = []
     for x in usable:
         events = tuple(e for e in x["events"] if isinstance(e, dict))
-        about = {leg.key for leg in legs if len(legs) == 1 or _asked_for(leg, x.get("query")) or any(_order(leg, e) for e in events)}
+        own = [leg.key for leg in legs if len(legs) == 1 or _asked_for(leg, x.get("query"))]
+        about = {leg.key for leg in every if leg.key in own or any(_order(leg, e) for e in events)}
         if (incomplete := isinstance(x, Incomplete)) and not (about and all(e.get("home") and e.get("away") for e in events)):
-            about = {leg.key for leg in legs}                             # without the names it can be about any of them
-        out.append(Result(events, x.get("has_more") is True, frozenset(about), incomplete))
+            about = {leg.key for leg in every}                            # without the names it can be about any of them
+        said, goes_on, mark = x.get("has_more"), x.get("next_offset"), x.get("snapshot") or data.get("snapshot")
+        more = said is not False and (said is not None or len(x["events"]) >= SEARCH_LIMIT)      # only a clear no is one
+        out.append(Result(events, more, frozenset(about), incomplete, own[0] if len(own) == 1 else "", x.get("query"),
+                          goes_on if type(goes_on) is int else 0, mark if isinstance(mark, str) and len(mark) <= 64 else ""))
     return out
+
+
+def _gaps(data: dict, results: list[Result], start: int) -> dict:
+    """The fields that a page of the lists lacks, for support. ``start``: where in the lists it begins."""
+    ends = [{**x, "snapshot": start or x.get("snapshot") or data.get("snapshot")} for x in map(_dict, data["results"]) if x.get("has_more")]
+    return C.gaps(data["results"], ["events"], "results[].") or C.gaps(ends, ("next_offset", "snapshot"), "results[].") \
+        or C.gaps([e for r in results for e in r.events], EVENT, "events[].")
+
+
+def _about(leg: Leg, results: list[Result]) -> list[Result]:
+    """The results that are about a leg, or else those that name no leg at all."""
+    return [r for r in results if leg.key in r.legs] or [r for r in results if not r.legs]
+
+
+def _own(leg: Leg, mine: list[Result]) -> list[Result]:
+    """Of the results about a leg those that answer its own question. The provider lists every match of its two teams there. If it is not
+    certain which ones do, all of them."""
+    return [r for r in mine if r.asked == leg.key] or mine
+
+
+def _size(leg: Leg, results: list[Result]) -> str:
+    """How long the provider's list for a leg is, and what tells the matches of its two teams apart if there are several, for support."""
+    def different(lists: list[Result]) -> list[dict]:
+        return list({str([e.get(k) for k in EVENT if k != "confidence"]): e for r in lists for e in r.events}.values())
+
+    def told(e: dict) -> str:
+        at = _utc(e.get("kickoff"))
+        return (f"{C.name(e.get('home'))} vs {C.name(e.get('away'))}, {C.name(e.get('league'))}, "
+                f"{M.kickoff_gh(at) if _possible(at) else 'no time'}, {C.word(e.get('event_id'))}")
+    mine = _about(leg, results)
+    own = _own(leg, mine)
+    listed, both = different(own), [e for e in different(mine) if _order(leg, e)]
+    if not listed:
+        return "The provider's list: empty" if mine else ""
+    size = (f"The provider's list: {'more than ' if any(r.more for r in own) else ''}{len(listed)} match{'es' if len(listed) > 1 else ''}, "
+            f"{len(both) or 'none'} with both teams")
+    if len(both) < 2:
+        return size
+    return f"{size}: {'; '.join(map(told, both[:3]))}{f'; and {len(both) - 3} more' if len(both) > 3 else ''}"
 
 
 def _near_miss(leg: Leg, mine: list[Result], named: list[dict], both: list[dict]) -> Miss:
@@ -417,13 +487,13 @@ def match_fixture(leg: Leg, results: list[Result]) -> Found | Miss:
     """The one event of a search that is this leg's fixture, or why there is none. An event counts by what it is itself, wherever it
     stands: both teams, "exact" for the provider as well, not started, at the leg's kick-off, in its competition and in its order of the
     teams. A near miss is never taken."""
-    mine = [r for r in results if leg.key in r.legs] or [r for r in results if not r.legs]      # else those that name no leg at all
+    mine = _about(leg, results)
     if not mine:
         return Miss(NO_RESULT, respell=True)
     if any(r.incomplete for r in mine):
         return Miss(LEFT_OUT)
-    if any(r.more for r in mine):
-        return Miss("Ambiguous: the provider has too many matches for these teams, so none is chosen.")
+    if cut_off := [r for r in _own(leg, mine) if r.more]:
+        return Miss(LIST_CHANGED if any(r.changed for r in cut_off) else TOO_MANY)
     events = [e for r in mine for e in r.events]
     if not events:
         return Miss(NO_MATCH, respell=True)
@@ -581,39 +651,79 @@ class BookingDesk:
                              next_step="Try again later. Your picks are kept.")
         return C.about(data)
 
+    def _lists(self, bookmaker: str, sport: str, ask: list[Leg], spelling: int, so_far: _SoFar, held: list[C.Details]) -> list[Result]:
+        """What the provider has for these legs by this spelling of their teams, every list read to its end, page by page. A list keeps
+        ``more`` if its next page is not to be had, so that nothing is taken from it: the provider doesn't say where it goes on or refuses
+        the page, the list is too long, or no request is left."""
+        results, asked, pages, refused = [], 0, 0, ""
+        todo = [(0, x, _query(x, x.names[spelling])) for x in ask]        # (where in its list, for which leg, the question)
+        for _ in range(SEARCH_CALLS):
+            if not todo or (todo[0][0] or spelling) and so_far.spare < 1:
+                break
+            start = todo[0][0]
+            now = [x for x in todo if x[0] == start][:SEARCH_AT_ONCE]
+            todo = [x for x in todo if x not in now]
+            so_far.spare -= 1 if start or spelling else 0
+            asked += 0 if start else len(now)
+            self.guard()
+            try:
+                data = self.client.search(bookmaker, sport, [question for *_, question in now], start)
+            except C.ApiError as e:
+                if not start or e.status not in PAGE_REFUSED:
+                    raise
+                held += [e.details] if e.details.withheld else []
+                refused = f", next page refused ({e.code or e.status})"
+                if e.code == "page_expired":
+                    results = [replace(x, changed=x.changed or x.asked in [leg.key for _, leg, _ in now]) for x in results]
+                continue
+            pages += 1 if start else 0
+            held += [C.about(data)] if C.about(data).withheld else []
+            page = read_results(data, [leg for _, leg, _ in now], ask)
+            so_far.data, so_far.gaps = data, so_far.gaps or _gaps(data, page, start)
+            for r in page:
+                here = [i for i, x in enumerate(results)                  # the list of this question whose next page begins here
+                        if start and r.asked and (x.asked, x.question, x.goes_on) == (r.asked, r.question, start)]
+                if here:
+                    r = results[here[0]] = results[here[0]].and_then(r)
+                else:
+                    results.append(r)
+                for _, leg, question in now if r.more and not r.incomplete and start < r.goes_on < SEARCH_LIMIT * SEARCH_PAGES else ():
+                    mark = question.get("snapshot") or r.mark             # that of the first page: the others need not repeat it
+                    if mark and leg.key == r.asked and leg not in [x for _, x, _ in todo]:
+                        todo.append((r.goes_on, leg, {**question, "snapshot": mark}))
+        more = f", {pages} more page{'s' if pages > 1 else ''}" if pages else ""
+        so_far.notes.append(f"{sport}: {asked} asked, {len(results)} answered{more}{refused}")
+        return results
+
     def _fixtures(self, bookmaker: str, legs: list[Leg], held: list[C.Details]) -> tuple[list[Found], list[Problem], C.Details]:
         """The bookmaker's fixture for every leg, and for every other leg why it has none. ``held`` gets what is known about each answer
         with a part of the API key in it."""
         found: dict[str, Found] = {}
         why: dict[str, Miss] = {}
-        asked, data, anything, gaps = [], {}, False, {}
-        for sport in dict.fromkeys(x.sport for x in legs):
-            for spelling in range(max(len(x.names) for x in legs)):       # another spelling only where no match had both teams
+        first = sum(-(-n // SEARCH_AT_ONCE) for n in Counter(x.sport for x in legs).values())      # requests for the first pages
+        so_far, anything = _SoFar(SEARCH_CALLS - first), False
+        for spelling in range(max(len(x.names) for x in legs)):           # another spelling only where no match had both teams
+            for sport in dict.fromkeys(x.sport for x in legs):
                 ask = [x for x in legs if x.sport == sport and x.key not in found and spelling < len(x.names)
                        and (spelling == 0 or why[x.key].respell)]
-                if not ask:
+                if not ask or spelling and so_far.spare < 1:
                     continue
-                self.guard()
-                data = self.client.search(bookmaker, sport, [_query(x, x.names[spelling]) for x in ask])
-                held += [C.about(data)] if C.about(data).withheld else []
-                results = read_results(data, ask)
-                asked.append(f"{sport}: {len(ask)} asked, {len(results)} answered")
+                results = self._lists(bookmaker, sport, ask, spelling, so_far, held)
                 anything = anything or bool(results)
-                gaps = gaps or C.gaps(data["results"], ["events"], "results[].") \
-                    or C.gaps([e for r in results for e in r.events], EVENT, "events[].")
                 for leg in ask:
                     match = match_fixture(leg, results)
                     if isinstance(match, Found):
                         found[leg.key] = match
                     elif spelling == 0 or match.reason not in (NO_MATCH, NO_RESULT):
-                        why[leg.key] = match
+                        why[leg.key] = replace(match, facts=match.facts or _size(leg, results))
+        note = "; ".join(so_far.notes)
         if not anything:
             n = len(legs)
-            raise C.unusable(data, f"Manage Bet Codes sent no result for {f'any of your {n} picks' if n > 1 else 'your pick'}.",
-                             note="; ".join(asked))
+            raise C.unusable(so_far.data, f"Manage Bet Codes sent no result for {f'any of your {n} picks' if n > 1 else 'your pick'}.",
+                             note=note)
         return ([found[x.key] for x in legs if x.key in found],
                 [Problem(x.key, x.match, why[x.key].reason, why[x.key].facts) for x in legs if x.key not in found],
-                replace(C.about(data), note="; ".join(asked), **gaps))
+                replace(C.about(so_far.data), note=note, **so_far.gaps))
 
     def _plan(self, bookmaker: str, found: list[Found], odds: list[Decimal] | None = None) -> Preparation:
         """The provider's plan for these fixtures as a review, or what is wrong with it. Each answer belongs to the pick with its number,
