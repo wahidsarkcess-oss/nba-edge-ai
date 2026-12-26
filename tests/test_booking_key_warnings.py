@@ -180,6 +180,7 @@ def test_an_answer_that_is_no_text_is_looked_through_as_well(desk, provider):  #
                                   f"mbc_...{SECRET[-4:]}", f"MBC_TEST_{SECRET[:5].upper()}", f"mbc_test_xxxxxxxx{SECRET[-4:].lower()}",
                                   f"mbc%5Ftest%5F{SECRET[:4]}", f"a key mbc_test_*** that ends with {SECRET[-4:]}",
                                   f"mbc_test_\n{SECRET[:4]}", f"{'mbc_live_your_key ':-<95}{MASKED}",
+                                  f"{'mbc_live_your_key ':-<95}mbc_test_{SECRET[:4]}",
                                   f"{SECRET[:4]}...{SECRET[-4:]}", f"{SECRET[:4]}********", f"****{SECRET[-4:]}",
                                   f"** {SECRET[-4:].upper()}", f"\u2026{SECRET[-4:]}", f"{SECRET[:4].lower()}\u2026",
                                   f"\u2022\u2022 {SECRET[-4:]}", f"XXXXXXXX{SECRET[-4:]}", f"ends in *****{SECRET[-4:]}.",
