@@ -11,14 +11,21 @@ The key goes only into the ``X-API-Key`` header of requests to ``API``. Redirect
 carried to another address, and it never appears in an error, a log or a repr. Every call is made once: nothing here
 retries. For ``/book`` every answer that does not prove what happened is ``OutcomeUnknown``: a code may exist and
 credits may be held, so the request must not be repeated blindly (the provider's documentation says the same).
+
+What goes wrong is told in the app's own words (``ApiError``), with what to do about it and with ``Details``: the step, the HTTP status,
+the provider's error code, names of fields and its request number. The provider's own sentences are never shown, and every answer goes
+through ``nba_edge.booking.answers`` first: one that is absurdly long or deep is not read, and what resembles the key is taken out.
 """
 
 from __future__ import annotations
 
-import json
 import re
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 
 import requests
+
+from nba_edge.booking.answers import NOTHING, PART, WHOLE, Incomplete, KeyFilter, TooMuch, read
 
 API = "https://api.managebetcodes.app/v1"
 CREDITS_PER_CODE = 2              # the documented price of POST /book, per code
@@ -27,6 +34,13 @@ BOOK_TIMEOUT = (10, 100)          # longer, so that the provider's own time-out,
 _UNDECIDED = ("outcome_unknown", "timeout", "idempotency_conflict")
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _CODE = re.compile(r"[a-z_]{1,40}")      # an error code: plain words, so that nothing else can be shown in its place
+_FIELD = re.compile(r"[A-Za-z_]{1,40}")  # the name of a field: no digits, so that no number or key can be shown in its place
+_WORD = re.compile(r"[A-Za-z0-9_:+.-]{1,60}")        # a status, a market or a selection: no spaces, so no sentence
+_KINDS = {type(None): "nothing", dict: "an object", list: "a list", str: "a text", bool: "yes or no"}
+
+# the steps of a check, and the look-up of a request whose outcome is not known
+LOOKUP, SEARCH, RESOLVE, VALIDATION = "Bookmaker lookup", "Event search", "Resolve", "Validation"
+EARLIER = "Look-up of an earlier request"
 
 # the provider's documented error codes, in the app's words
 MESSAGES = {
@@ -52,18 +66,70 @@ MESSAGES = {
     "search_quota_exhausted": "Today's Manage Bet Codes data limit is reached.",
     "rate_limited": "Too many requests in a short time. Wait a minute.",
     "operation_not_found": "The provider has no record of this request.",
+    "invalid_request": "Manage Bet Codes did not accept the app's request.",
+    "too_many_queries": "The app asked for more matches than Manage Bet Codes allows at once.",
+    "internal_error": "Manage Bet Codes had a problem of its own.",
+    "timeout": "Manage Bet Codes ran out of time.",
 }
 UNKNOWN = ("The provider's answer did not arrive, so a code may or may not have been created, and credits may be held. The "
            "app has not tried again.")
+UNREAD = ("The provider's answer is {}, so the app did not read it. A code may or may not have been created, and credits may be held. The "
+          "app has not tried again.")
+UNUSED = ("The provider's answer holds text that looks like the API key, so the app did not use it. A code may or may not have been "
+          "created, and credits may be held. The app has not tried again.")
+# errors that the owner can only settle on the provider's dashboard, and those that end with the day
+_ACCOUNT = ("account_blocked", "plan_required", "free_trial_exhausted", "regular_data_cap_reached", "email_unverified",
+            "api_terms_not_accepted", "api_quota_exhausted")
+_DAILY = ("plan_quota_exhausted", "search_quota_exhausted")
+_SCREENSHOT = "take a screenshot of the details below. They hold no key, no password and no picks."
+
+
+@dataclass(frozen=True)
+class Details:
+    """What is known about a call, for the owner and for support. All of it can be shown: the key, the picks and the provider's own
+    sentences have no place in it. Of an answer there are only the names of fields, its error code and its request number."""
+    stage: str = ""
+    status: int | None = None
+    valid_json: bool | None = None       # None: no answer came, or the app did not read it
+    code: str = ""                       # the provider's
+    missing: tuple[str, ...] = ()        # names of fields that the app needs
+    others: tuple[str, ...] = ()         # names of the other fields, if one is missing: a renamed one is among them
+    note: str = ""                       # in the app's words
+    request_id: str = ""
+    withheld: bool = False               # a part of the API key was in the answer: its request number and names of fields are not told,
+                                         # and a booking that it was about gets a lasting warning
+    earlier: bool = False                # it was in an answer before this one, so what this one says can be told
+
+    def __post_init__(self):
+        if self.withheld:
+            object.__setattr__(self, "others", ())
+            object.__setattr__(self, "request_id", "")
+
+    def rows(self) -> tuple[tuple[str, str], ...]:
+        """(name, value) of all that is known; nothing without a step."""
+        rows = (("Step", self.stage), ("HTTP status", str(self.status or "")),
+                ("Answer", {True: "valid JSON", False: "not valid JSON", None: "not read" if self.status else "none"}[self.valid_json]),
+                ("Error code", self.code), ("Missing", ", ".join(self.missing)), ("Other fields", ", ".join(self.others)),
+                ("Note", self.note), ("Request number", self.request_id),
+                ("Left out", "text that looks like the API key" + ("" if self.withheld else ", in an earlier answer")
+                 if self.withheld or self.earlier else ""))
+        return tuple((name, value) for name, value in rows if value) if self.stage else ()
+
+
+class Reply(dict):
+    """The JSON object of a successful answer, with what is known about the call."""
+    details = Details()
 
 
 class ApiError(Exception):
-    """A call that failed. ``str()`` is safe to show: it never holds the key or the provider's raw text."""
+    """A call that failed, or an answer that can't be used. ``str()``, ``details`` and ``next_step`` (what the owner can do) are safe to
+    show: they never hold the key or the provider's raw text."""
 
     def __init__(self, message: str, code: str = "", status: int | None = None, request_id: str = "",
-                 operation_id: str = ""):
+                 operation_id: str = "", details: Details | None = None, next_step: str = ""):
         super().__init__(message)
         self.code, self.status, self.request_id, self.operation_id = code, status, request_id, operation_id
+        self.details, self.next_step = details or Details(), next_step
 
 
 class OutcomeUnknown(ApiError):
@@ -72,34 +138,103 @@ class OutcomeUnknown(ApiError):
 
 def _token(value, pattern=_ID) -> str:
     """An id or error code from the provider if it looks like one, else an empty text."""
-    return value if isinstance(value, str) and pattern.fullmatch(value) and "mbc_" not in value else ""      # no API key
+    return value if isinstance(value, str) and pattern.fullmatch(value) and "mbc_" not in value.lower() else ""      # no API key
 
 
-def _body(response) -> dict:
-    try:
-        data = response.json()
-    except ValueError:
+def _code(value, withheld: bool) -> str:
+    """An error code from the provider, but only a documented one if a part of the API key was in the answer."""
+    code = _token(value, _CODE)
+    return code if not withheld or code in MESSAGES or code in _UNDECIDED else ""
+
+
+def kind(value) -> str:
+    """What sort of JSON value it is."""
+    return next((text for sort, text in _KINDS.items() if isinstance(value, sort)), "a number")
+
+
+def word(value) -> str:
+    """A status, a market or a selection of an answer for a message. Of a text that doesn't look like one only that it is a text."""
+    return (_token(value, _WORD) if isinstance(value, str) else str(value)[:20] if isinstance(value, (int, float)) else "") or kind(value)
+
+
+def name(value) -> str:
+    """The name of a team or competition in an answer for a message: letters, digits and what names have between them."""
+    if not isinstance(value, str):
+        return kind(value)
+    text = " ".join(re.sub(r"[^\w .&'()-]+", " ", value).split())[:60]
+    return text if text and "mbc_" not in text.lower() else "a text"
+
+
+def gaps(parts: Iterable, needed: Iterable[str], prefix: str = "") -> dict:
+    """``missing`` and ``others`` for ``Details`` if one of these parts of an answer lacks a field that the app needs, else nothing. Only
+    names, never what the fields hold: at most twelve, and those that don't look like a name are counted."""
+    parts, needed = [x if isinstance(x, dict) else {} for x in parts], tuple(needed)
+    missing = tuple(f"{prefix}{name}" for name in needed if any(x.get(name) is None for x in parts))
+    if not missing:
         return {}
-    return data if isinstance(data, dict) else {}
+    others = dict.fromkeys(k for x in parts for k in x if k not in needed)
+    told = [f"{prefix}{k}" for k in others if _token(k, _FIELD)][:12]
+    return {"missing": missing, "others": (*told, *([f"{len(others) - len(told)} more"] if len(others) > len(told) else []))}
 
 
-def _error(response) -> ApiError:
+def about(answer) -> Details:
+    """What is known about the call that brought an answer."""
+    return getattr(answer, "details", None) or Details()
+
+
+def _end(stage: str) -> str:
+    return "This look-up changed nothing." if stage == EARLIER else "No code was requested."
+
+
+def unusable(answer, what: str, stage: str = "", **more) -> ApiError:
+    """The error for an answer that the provider reported as a success and that the app can't use. ``what``: in plain words. ``more``:
+    what else ``Details`` should say."""
+    seen = about(answer)
+    seen = replace(seen, **{"stage": stage or seen.stage, **more})
+    return ApiError(f"{seen.stage or 'A step'} failed: {what} {_end(seen.stage)}", "bad_response", seen.status, seen.request_id,
+                    details=seen, next_step=f"Try once more in a few minutes. If it stays like this, {_SCREENSHOT}")
+
+
+def _next_step(code: str, status: int, wait: str) -> str:
+    """What the owner can do about an answer that is an error. ``wait``: for how long, if the provider says so. Nothing here tells them to
+    go on asking."""
+    if code in _ACCOUNT:
+        return "Open your Manage Bet Codes dashboard and settle it there. Checking again before that changes nothing."
+    if code in _DAILY:
+        return "This is a limit per day: try again tomorrow. Checking again before that changes nothing."
+    if code in ("invalid_key", "keys_revoked") or status == 401:
+        return ("Copy the key on your Manage Bet Codes dashboard into MBC_API_KEY in Streamlit Secrets again. Never send it to "
+                "anyone.")
+    if code == "rate_limited" or status == 429:
+        return f"Wait {wait or 'a minute'}, then try once more."
+    if status >= 500 or code in ("bookmaker_unavailable", "timeout"):
+        return f"Try again in a few minutes. If it stays like this, {_SCREENSHOT}"
+    return f"Checking again will most likely bring the same answer. To find the cause, {_SCREENSHOT}"
+
+
+def _error(status: int, body: dict, withheld: bool) -> ApiError:
     """The documented envelope {"error": {"code", "message", "request_id", "details"}} as an ``ApiError``."""
-    envelope = _body(response).get("error")
+    envelope = body.get("error")
     envelope = envelope if isinstance(envelope, dict) else {}
     details = envelope.get("details")
     details = details if isinstance(details, dict) else {}
-    code = _token(envelope.get("code"), _CODE)
-    message = MESSAGES.get(code) or f"Manage Bet Codes answered with an error ({code or f'HTTP {response.status_code}'})."
-    return ApiError(message, code, response.status_code, _token(envelope.get("request_id")),
-                    _token(details.get("operation_id")))
+    code = _code(envelope.get("code"), withheld)
+    message = MESSAGES.get(code) or f"Manage Bet Codes answered with an error ({code or f'HTTP {status}'})."
+    return ApiError(message, code, status, _token(envelope.get("request_id")), _token(details.get("operation_id")))
+
+
+def without_key(client: ManageBetCodes, saved: list) -> tuple[list, bool]:
+    """(what an earlier version of the app saved of the provider, as the client would take it today: None instead of a text that resembles
+    the API key; whether there was such a text)."""
+    left, found = client._filter.clean(saved)
+    return left, found > NOTHING
 
 
 class ManageBetCodes:
     def __init__(self, api_key: str):
         if not isinstance(api_key, str) or not re.fullmatch(r"[\x21-\x7e]{8,512}", api_key):
             raise ValueError("The Manage Bet Codes API key is missing or unreadable.")     # never with the value
-        self.__key = api_key
+        self.__key, self._filter = api_key, KeyFilter(api_key, (*MESSAGES, *_UNDECIDED))
 
     def __repr__(self) -> str:
         return "ManageBetCodes(key hidden)"
@@ -110,57 +245,102 @@ class ManageBetCodes:
     def _headers(self, **more) -> dict:
         return {"X-API-Key": self.__key, "Accept": "application/json", **more}
 
-    def _clean(self, data: dict) -> dict:
-        """The answer, or nothing if it repeats the key: what the app shows and records can't hold it then."""
-        return {} if self.__key in json.dumps(data) else data
+    def _take(self, response, asked: str = "") -> tuple:
+        """(the JSON value of an answer without anything that resembles the key; how much of the key was in it; whether it was JSON;
+        ``TooMuch`` if the app did not read it). ``asked``: the number of the operation that the answer should be about."""
+        try:
+            sent = read(response)
+        except TooMuch as e:
+            return None, self._filter.look(response), None, e
+        except ValueError:
+            return None, self._filter.look(response), False, None
+        return *self._filter.clean(sent, asked), True, None
 
-    def _read(self, call) -> dict:
-        """One call that makes no code: its JSON object, or ``ApiError``."""
+    def _number(self, response) -> tuple[str | None, int]:
+        """(the request number in the header of an answer; how much of the key was in it)."""
+        sent, found = self._filter.clean({"request_id": (getattr(response, "headers", None) or {}).get("X-Request-ID")})
+        return sent["request_id"], found
+
+    def _read(self, stage: str, call, asked: str = "") -> Reply:
+        """One call that makes no code: its JSON object, or ``ApiError``. ``stage``: what the owner reads as the step that failed.
+        ``asked``: as for _take()."""
+        later = "Try again in a few minutes."
         try:
             response = call()
         except requests.Timeout:
-            raise ApiError("Manage Bet Codes took too long to answer. No code was requested.", "client_timeout") from None
+            raise ApiError(f"Manage Bet Codes took too long to answer. {_end(stage)}", "client_timeout", next_step=later,
+                           details=Details(stage, note="no answer in time")) from None
         except requests.RequestException:
-            raise ApiError("Manage Bet Codes can't be reached right now. No code was requested.", "client_network") from None
+            raise ApiError(f"Manage Bet Codes can't be reached right now. {_end(stage)}", "client_network", next_step=later,
+                           details=Details(stage, note="no connection")) from None
+        sent, found, valid, unread = self._take(response, asked)
+        data = sent if isinstance(sent, dict) else {}
+        envelope = data.get("error") if isinstance(data.get("error"), dict) else {}
+        inner = envelope.get("details") if isinstance(envelope.get("details"), dict) else {}
+        headers = getattr(response, "headers", None) or {}
+        number, there = self._number(response)
+        withheld = max(found, there) >= PART
+        numbers = (data.get("request_id"), envelope.get("request_id"), number)
+        codes = [x for x in (_code(envelope.get("code"), withheld), _code(inner.get("code"), withheld)) if x]
+        known = Details(stage, response.status_code, valid, " / ".join(codes), note=f"{unread}, over {unread.limit}" if unread else "",
+                        request_id=next((x for x in map(_token, numbers) if x), ""), withheld=withheld)
         if not 200 <= response.status_code < 300:
-            raise _error(response)
-        if not (data := self._clean(_body(response))):
-            raise ApiError("Manage Bet Codes sent an answer the app can't read. No code was requested.", "bad_response",
-                           response.status_code)
-        return data
+            e = _error(response.status_code, data, withheld)
+            known = replace(known, **gaps([data], ["error"])) if data else known
+            wait = re.fullmatch("[1-9][0-9]{0,3}", str(headers.get("Retry-After")))
+            wait = f"{wait[0]} seconds" if wait else ""
+            said = str(e).removesuffix(" Wait a minute.") if wait else e          # the next step says how long
+            raise ApiError(f"{said} {_end(stage)}", e.code, e.status, known.request_id, e.operation_id, known,
+                           _next_step(e.code, response.status_code, wait))
+        reply = Reply(data)
+        reply.details = known
+        if unread:
+            raise unusable(reply, "Manage Bet Codes did not answer in the agreed format. "
+                                  f"Its answer is {unread}, so the app did not read it.")
+        if not valid:
+            raise unusable(reply, "Manage Bet Codes did not answer in the agreed format.")
+        if not isinstance(sent, dict):
+            raise unusable(reply, "the answer of Manage Bet Codes is built differently than documented.",
+                           note=f"{kind(sent)} instead of an object")
+        if found == WHOLE:
+            raise unusable(reply, "the answer of Manage Bet Codes repeats the API key, so nothing of it is used.")
+        if not data:
+            raise unusable(reply, "the answer of Manage Bet Codes is empty.")
+        return reply
 
     def bookmakers(self) -> dict:
         """The provider's public list. The key is not sent: it is not needed."""
-        return self._read(lambda: requests.get(f"{API}/bookmakers", headers={"Accept": "application/json"}, timeout=TIMEOUT,
-                                               allow_redirects=False))
+        return self._read(LOOKUP, lambda: requests.get(f"{API}/bookmakers", headers={"Accept": "application/json"},
+                                                       timeout=TIMEOUT, allow_redirects=False))
 
     def search(self, bookmaker: str, sport: str, queries: list[dict]) -> dict:
         payload = {"bookmaker": bookmaker, "sport": sport, "queries": queries, "include_markets": False,
                    "include_unbookable": False, "detail": "agent"}
-        return self._read(lambda: requests.post(f"{API}/events/search", json=payload, headers=self._headers(),
-                                                timeout=TIMEOUT, allow_redirects=False))
+        return self._read(SEARCH, lambda: requests.post(f"{API}/events/search", json=payload, headers=self._headers(),
+                                                        timeout=TIMEOUT, allow_redirects=False))
 
     def resolve(self, bookmaker: str, picks: list[dict]) -> dict:
         payload = {"bookmaker": bookmaker, "picks": picks, "strict": True, "accept_odds_change": False, "detail": "agent"}
-        return self._read(lambda: requests.post(f"{API}/resolve", json=payload, headers=self._headers(), timeout=TIMEOUT,
-                                                allow_redirects=False))
+        return self._read(RESOLVE, lambda: requests.post(f"{API}/resolve", json=payload, headers=self._headers(),
+                                                         timeout=TIMEOUT, allow_redirects=False))
 
     def operation(self, operation_id: str) -> dict:
         if not _token(operation_id):
             raise ApiError("The provider gave no number for this request, so it can't be looked up here.", "no_operation")
-        return self._read(lambda: requests.get(f"{API}/operations/{operation_id}", headers=self._headers(), timeout=TIMEOUT,
-                                               allow_redirects=False))
+        return self._read(EARLIER, lambda: requests.get(f"{API}/operations/{operation_id}", headers=self._headers(),
+                                                        timeout=TIMEOUT, allow_redirects=False), operation_id)
 
     def operations(self, idempotency_key: str) -> dict:
         """The provider's entries for the booking request that was sent with this key."""
         asked = {"idempotency_key": idempotency_key, "action": "book", "limit": 10}
-        return self._read(lambda: requests.get(f"{API}/operations", params=asked, headers=self._headers(), timeout=TIMEOUT,
-                                               allow_redirects=False))
+        return self._read(EARLIER, lambda: requests.get(f"{API}/operations", params=asked, headers=self._headers(),
+                                                        timeout=TIMEOUT, allow_redirects=False))
 
     def book(self, bookmaker: str, plan_id: str, idempotency_key: str) -> dict:
         """SPENDS CREDITS: ask once for the booking code of a plan. All or nothing (strict), and no changed odds.
 
-        ``ApiError``: the provider refused, no code was created. ``OutcomeUnknown``: nobody knows."""
+        ``ApiError``: the provider refused, no code was created. ``OutcomeUnknown``: nobody knows. If a part of the API key was in the
+        answer, both and the answer itself say so: see about()."""
         payload = {"bookmaker": bookmaker, "plan_id": plan_id, "strict": True, "accept_odds_change": False}
         headers = self._headers(**{"Idempotency-Key": idempotency_key})
         try:
@@ -168,14 +348,24 @@ class ManageBetCodes:
                                      allow_redirects=False)
         except requests.RequestException:
             raise OutcomeUnknown(UNKNOWN, "client_timeout") from None
+        sent, found, _, unread = self._take(response)
+        seen = Details(withheld=max(found, self._number(response)[1]) >= PART)
+        if unread:                                            # whatever its HTTP status says: nobody knows what is in it
+            raise OutcomeUnknown(UNREAD.format(unread), "bad_response", response.status_code, details=seen)
+        data = sent if isinstance(sent, dict) else {}
         if 200 <= response.status_code < 300:
-            data = self._clean(_body(response))
-            if data.get("success") is True and isinstance(data.get("code"), str) and data["code"].strip():
-                return data
-            raise OutcomeUnknown(UNKNOWN, "bad_response", response.status_code, _token(data.get("request_id")))
-        e = _error(response)
+            if found < WHOLE and data.get("success") is True and isinstance(data.get("code"), str) and data["code"].strip():
+                answer = data if isinstance(data, Incomplete) else Reply(data)
+                answer.details = seen
+                return answer
+            lost = isinstance(data, Incomplete) and data.get("code", "") is None            # the text that was taken out was in its place
+            seen = Details(withheld=seen.withheld or lost)
+            raise OutcomeUnknown(UNUSED if seen.withheld else UNKNOWN, "bad_response", response.status_code, _token(data.get("request_id")),
+                                 details=seen)
+        e = _error(response.status_code, data, found >= PART)
+        e.details = seen
         # only a refusal (4xx) proves that no code was created: 5xx, a redirect and a time-out do not, and neither does a
         # conflict with an earlier request under the same Idempotency-Key
         if 400 <= response.status_code < 500 and response.status_code != 408 and e.code not in _UNDECIDED:
             raise e
-        raise OutcomeUnknown(UNKNOWN, e.code, e.status, e.request_id, e.operation_id)
+        raise OutcomeUnknown(UNKNOWN, e.code, e.status, e.request_id, e.operation_id, seen)

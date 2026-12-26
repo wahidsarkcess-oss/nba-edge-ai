@@ -44,7 +44,7 @@ GONE, LOW, CHANGED = "Not available", f"Under {slip.LOWEST:.0%}", "Changed"     
 LEFT, DOUBLE = "Not in your Builder", "Same match"
 UNKNOWN = "A pick from your Accumulator Builder"      # one that was gone before this page could see it, see _unseen()
 OUTCOMES = {"home": "Home", "draw": "Draw", "away": "Away", "over": "Over", "under": "Under", "yes": "Yes", "no": "No",
-            "1X": "1X (home or draw)", "12": "12 (home or away)", "X2": "X2 (draw or away)"}
+            "1X": "1X (home or draw)", "12": "12 (home or away)", "2X": "2X (draw or away)"}
 
 
 def _e(x) -> str:
@@ -114,15 +114,34 @@ def _head(who: owner.Access) -> None:
 # ---------------------------------------------------------------- the key and the private record
 @st.cache_data(ttl=30, show_spinner="Reading your booking record...")
 def _records(_desk: W.BookingDesk) -> list[L.Record]:
-    return _desk.ledger.records()             # for showing only: a paid request always reads the record itself
+    return W.saved(_desk)                     # for showing only: a paid request always reads the record itself
 
 
-def _reload(kind: str = "", text: str = "") -> None:
-    """Start again with a fresh look at the record, and say what the last tap came to."""
+def _reload(kind: str = "", text: str = "", *more) -> None:
+    """Start again with a fresh look at the record, and say what the last tap came to. ``more``: see _failed()."""
     _records.clear()
     if text:
-        st.session_state[NOTICE] = (kind, text)
+        st.session_state[NOTICE] = (kind, text, *more)
     st.rerun()
+
+
+# ---------------------------------------------------------------- when something went wrong
+def _more(told) -> tuple[str, tuple]:
+    """What an error or a result of the booking steps says beside its text: what the owner can do, and the facts about the provider's
+    answer. Both can be missing: a result from before an update of the app may still be on the page."""
+    details = getattr(told, "details", None)
+    return getattr(told, "next_step", ""), details.rows() if details else ()
+
+
+def _facts(rows) -> None:
+    """The facts for support, small but always in sight: a screenshot has to show them."""
+    if rows:
+        st.html(f'<div class="edge-meta">Details for support · {" · ".join(f"{_e(name)}: {_e(value)}" for name, value in rows)}</div>')
+
+
+def _failed(text: str, todo: str = "", rows=()) -> None:
+    st.error(text + (f"  \n**What to do:** {todo}" if todo else ""), icon=":material/error:")
+    _facts(rows)
 
 
 def _set_up() -> tuple[W.BookingDesk, list[L.Record]] | None:
@@ -476,21 +495,24 @@ def _check(picks: dict[str, str], marked: int, pool: pd.DataFrame, now_print: st
                 done = DESK.prepare(picks, pool, bookmaker)
             st.session_state[PREPARED] = {"print": now_print, "picks": picks, "done": done, "error": ""}
         except C.ApiError as exc:
-            st.session_state[PREPARED] = {"print": now_print, "picks": picks, "done": None, "error": str(exc)}
+            st.session_state[PREPARED] = {"print": now_print, "picks": picks, "done": None, "error": str(exc), "more": _more(exc)}
     st.caption("Choose at least one pick first." if not picks else
                f"First decide about the {f'{marked} marked picks' if marked > 1 else 'marked pick'} above." if marked else
                f"Checking makes no code. It uses about {units} of the provider's data lookups: free while your trial lasts, "
                "and 1 credit per 50 on a paid plan.")
 
 
-def _problems(problems) -> None:
+def _problems(problems, rows) -> None:
     n = len(problems)
     st.error(f"No code can be made yet: {n} pick{'s' if n > 1 else ''} did not pass. Remove {'them' if n > 1 else 'it'} above and "
              "check again.", icon=":material/block:")
     with glass.panel("bc_problems"):
         for p in problems:
+            facts = getattr(p, "facts", "")                   # a result from before an update of the app has none
+            below = f'<div class="edge-meta">{_e(facts)}</div>' if facts else ""
             st.html(f'<div class="edge-leg"><div class="edge-leg-pick">{_e(p.title)}</div>'
-                    f'<div class="edge-leg-game">{_e(p.message)}</div></div>')
+                    f'<div class="edge-leg-game">{_e(p.message)}</div>{below}</div>')
+        _facts(rows)
 
 
 # ---------------------------------------------------------------- 3. the review
@@ -546,7 +568,7 @@ def _confirm(r: W.Review, now_print: str) -> None:
             return
         except (ValueError, owner.NotOwner, L.LedgerUnavailable, C.ApiError) as exc:
             st.session_state.pop(PREPARED, None)
-            _reload("error", str(exc))
+            _reload("error", str(exc), *_more(exc))
         st.session_state.pop(PREPARED, None)            # a review is good for one request
         st.session_state[LAST] = done
         _reload()
@@ -563,7 +585,8 @@ def _act(step) -> None:
     try:
         after, said = step()
     except (ValueError, C.ApiError, owner.NotOwner, L.LedgerUnavailable) as exc:
-        st.error(str(exc), icon=":material/error:")
+        _records.clear()                                     # the booking may have got a warning all the same
+        _failed(str(exc), *_more(exc))
         return
     if after.status in L.BLOCKING:
         _reload("warning", f"{said} These picks stay blocked.")
@@ -630,10 +653,12 @@ def _history() -> None:
 
 
 def page() -> None:
-    kind, text = st.session_state.pop(NOTICE, ("", ""))
+    kind, text, *more = st.session_state.pop(NOTICE, ("", ""))
     with st.container():                                      # always there, so that the list of matches below keeps its place
-        if text:
-            {"error": st.error, "warning": st.warning, "success": st.success}.get(kind, st.info)(text)
+        if text and kind == "error":
+            _failed(text, *more)
+        elif text:
+            {"warning": st.warning, "success": st.success}.get(kind, st.info)(text)
     try:
         pool = V.acc_pool(V.key(), V.POOL_DAYS)              # the one cached pool of every page that shows selections
     except Exception as exc:  # noqa: BLE001 - earlier codes are still shown
@@ -656,11 +681,12 @@ def page() -> None:
         if kept and (marked or kept["print"] != now_print or kept.get("picks") != picks):      # also if only a kick-off has changed
             st.info("Your picks have changed since the last check. Check the selections again.", icon=":material/sync:")
         elif kept and kept["error"]:
-            st.error(kept["error"], icon=":material/error:")
+            _failed(kept["error"], *kept.get("more", ()))
         elif kept and kept["done"].problems:
-            _problems(kept["done"].problems)
+            _problems(kept["done"].problems, _more(kept["done"])[1])
         elif kept and (review := kept["done"].review):
             _show_review(review)
+            _facts(_more(kept["done"])[1])                   # only if a part of the API key was left out
             _confirm(review, now_print)
     _history()
 

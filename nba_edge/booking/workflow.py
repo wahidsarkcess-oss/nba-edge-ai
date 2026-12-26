@@ -11,8 +11,12 @@ both teams at that time, and the provider's answer names the same fixture, marke
 stops the whole slip, so a code never holds fewer legs than were picked. Any change of the odds after the review stops
 it too.
 
+A fixture is found by what it is: its two teams, competition and kick-off (``nba_edge.booking.matching``). How many results a
+search brings and in which order means nothing: an answer can have fewer than were asked for. A pick without a result of its
+own is named and refused, and never gets the one of another pick.
+
 The provider's field names and values are those of its documentation (https://managebetcodes.app/docs, read
-2026-12-24). An answer that looks different is refused, never interpreted.
+2026-12-24). An answer that looks different is refused, never interpreted, and the error says what was missing.
 
 A paid request is written down in a lasting record (``nba_edge.booking.ledger``) before it leaves the app, under the picks
 themselves and not under the review. Without that record nothing is paid. A second tap, a second tab, another process or a
@@ -25,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -36,6 +41,8 @@ from nba_edge import mixed_slip as M
 from nba_edge import sportybet_names as N
 from nba_edge.booking import client as C
 from nba_edge.booking import ledger as L
+from nba_edge.booking import matching as X
+from nba_edge.booking.answers import TOO_MUCH, Incomplete
 from nba_edge.booking.ledger import CREATED, FAILED, SENDING, UNKNOWN
 
 # The bookmakers offered, by the provider's own key. The provider lists 1xBet Ghana for search, resolve and book, but
@@ -53,7 +60,7 @@ MARKETS = {
     ("Soccer", "home"): (_RESULT, "home", None), ("Soccer", "draw"): (_RESULT, "draw", None),
     ("Soccer", "away"): (_RESULT, "away", None),
     ("Soccer", "dc1x"): (_DOUBLE, "1X", None), ("Soccer", "dc12"): (_DOUBLE, "12", None),
-    ("Soccer", "dcx2"): (_DOUBLE, "X2", None),
+    ("Soccer", "dcx2"): (_DOUBLE, "2X", None),                       # draw or away: the catalogue has no "X2"
     ("Soccer", "o05"): (_GOALS, "over", "0.5"), ("Soccer", "o15"): (_GOALS, "over", "1.5"),
     ("Soccer", "o25"): (_GOALS, "over", "2.5"), ("Soccer", "u35"): (_GOALS, "under", "3.5"),
     ("Soccer", "u45"): (_GOALS, "under", "4.5"), ("Soccer", "u55"): (_GOALS, "under", "5.5"),
@@ -66,14 +73,21 @@ PROVIDER_SPORT = {"Soccer": "football", "NBA": "basketball", "NCAAB": "basketbal
 
 MAX_LEGS = 20                                   # as in the Accumulator Builder, and the provider's limit of queries
 KICKOFF_TOLERANCE = timedelta(minutes=30)       # the same two teams at another time are another fixture
+MAX_ODDS = 1_000_000                            # of one pick: far above any real price, so what is higher is an error
 EXPIRY_MARGIN = timedelta(seconds=60)           # a plan about to expire is not used: the record is written first
 SEND_WITHIN = timedelta(seconds=90)             # a claim older than this is not used any more: the process was held up
 STUCK_AFTER = timedelta(minutes=4)              # a request "being sent" for longer was interrupted: outcome unknown
 CLEAR_AFTER = timedelta(minutes=10)             # no request can still be on its way when the owner may end a block
 SEARCH_LIMIT = 10
-# a second team, a women's or youth side, or a simulated game under the same two names
+EVENT = ("event_id", "home", "away", "league", "kickoff", "confidence", "bookable")      # what the app needs of a found event
+PICK = ("event", "market", "outcome", "confidence", "bookable")                         # and of a pick in the provider's plan
+# a second team, a women's or youth side, a simulated or a small-sided game under the same two names
 _OTHER_SIDE = re.compile(r"\b(women|woman|ladies|femin\w*|frauen|reserves?|youth|u-?\d{2}|under-?\d{2}|srl|simulated|cyber\w*|"
-                         r"e-?soccer|e-?football|e-?basketball|esports?|virtual|2k\d*)\b|\((w|r|res)\)", re.IGNORECASE)
+                         r"e-?soccer|e-?football|e-?basketball|esports?|virtual|2k\d*|short football|mini-?football|futsal|\d+x\d+)\b"
+                         r"|\((w|r|res)\)", re.IGNORECASE)
+# half of a character (a lone surrogate), as an emoji that was cut in two leaves it: JSON lets it pass, but it can't be written
+_HALF = re.compile("[\ud800-\udfff]")
+_HALVED = "a text with a broken character"
 
 REASONS = {      # statuses of mixed_slip.validate -> what to tell the owner
     "malformed_leg": "This pick is incomplete. Remove it and pick it again.",
@@ -91,6 +105,22 @@ PICK_STATUS = {      # the provider's documented pick statuses other than "resol
     "odds_changed": "The odds have changed. Check the selections again.",
     "not_bookable": "The bookmaker can't take this pick in a booking code.",
 }
+NOTES = {      # what the app itself writes into the record of a request, beside the messages of nba_edge.booking.client; see saved()
+    "bookmaker": "The provider did not confirm the bookmaker of this code.",
+    "failures": "The provider reports picks that are not in the code. Do not use it before you have compared it.",
+    "picks": "The code does not have the same number of picks as your slip. Compare them before you use it.",
+    "code": "The code does not look like a usual booking code.",
+    "gap": "A text in the provider's answer that looks like the API key was left out, so the app could not compare all of it. "
+           "Compare every pick before you use the code.",
+    "key": "The provider sent text that looks like your API key. The app left it out, so it is neither shown nor saved.",
+    "late": "Saving the record took too long, so no code was requested.",
+    "found": "This code was found afterwards, so the provider's check of it is not known. Compare every pick before you use it.",
+    "none": "The provider says that no code was created.",
+    "ended": "You ended this block yourself. Its outcome was never known.",
+}
+_OWN = frozenset((*NOTES.values(), *C.MESSAGES.values(), C.UNKNOWN, C.UNUSED, *(C.UNREAD.format(x) for x in TOO_MUCH), L.NOT_SAVED))
+IN_THE_RECORD = (f"This record holds text that looks like your API key, so it is not shown. It is still in {L.FILE} in your private "
+                 "repository.")
 
 
 @dataclass(frozen=True)
@@ -113,9 +143,11 @@ class Leg:
 
 @dataclass(frozen=True)
 class Problem:
+    """A pick that did not pass. ``facts``: what the provider's answer says, by the names of its fields, for support."""
     key: str
     title: str
     message: str
+    facts: str = ""
 
 
 @dataclass(frozen=True)
@@ -127,6 +159,25 @@ class Found:
     away: str
     league: str
     kickoff: str
+
+
+@dataclass(frozen=True)
+class Miss:
+    """Why a leg has no fixture, or the provider's plan no line for it. ``facts``: see Problem. ``respell``: another spelling of the teams
+    may find it."""
+    reason: str
+    facts: str = ""
+    respell: bool = False
+
+
+@dataclass(frozen=True)
+class Result:
+    """One result of a search. ``legs``: the keys of the legs it is about, going by its events and by the question it repeats; empty if
+    neither tells."""
+    events: tuple[dict, ...]
+    more: bool                    # there are more events than it holds
+    legs: frozenset[str]
+    incomplete: bool = False      # a text in it looked like the API key and was taken out
 
 
 @dataclass(frozen=True)
@@ -153,6 +204,7 @@ class Review:
     found: tuple[Found, ...]
     expires_at: pd.Timestamp
     fingerprint: str
+    warnings: tuple[str, ...] = ()       # what the record of a booking made from it has to say as well
 
     @property
     def combined_odds(self) -> Decimal:
@@ -176,6 +228,7 @@ class Confirmation:
 class Preparation:
     review: Review | None
     problems: tuple[Problem, ...] = ()
+    details: C.Details = C.Details()        # the provider's answer that did not do, or had a part of the API key in it, if there is one
 
 
 class ConfirmationRequired(ValueError):
@@ -184,6 +237,10 @@ class ConfirmationRequired(ValueError):
 
 class ReviewOutdated(ValueError):
     """The review can't be used any more: check the selections again. No code was requested."""
+
+    def __init__(self, message: str, details: C.Details | None = None, next_step: str = ""):
+        super().__init__(message)
+        self.details, self.next_step = details or C.Details(), next_step
 
 
 class TooEarly(ValueError):
@@ -242,12 +299,13 @@ def legs_from_pool(keys: Iterable[str], pool: pd.DataFrame, now: datetime | None
 
 # ---------------------------------------------------------------- the bookmaker's fixtures
 def _utc(value) -> pd.Timestamp | None:
-    """A time from the provider. One without a time zone is not trusted."""
+    """A time from the provider, to the microsecond as the app's own: a finer one of long ago can't be compared with those. One without a
+    time zone is not trusted."""
     try:
         t = pd.Timestamp(value) if isinstance(value, str) and value else None
     except (ValueError, OverflowError):
         return None
-    return t.tz_convert("UTC") if t is not None and not pd.isna(t) and t.tzinfo is not None else None
+    return t.tz_convert("UTC").as_unit("us") if t is not None and not pd.isna(t) and t.tzinfo is not None else None
 
 
 def _words(name) -> set[str]:
@@ -262,9 +320,17 @@ def _swapped(names: tuple[tuple[str, str], ...], home, away) -> bool:
     return crossed > straight
 
 
-def _recognised(names: tuple[tuple[str, str], ...], home, away) -> bool:
-    """At least one of the two teams shares a word with the name the app has for it."""
-    return any(_words(x) & _words(home) or _words(y) & _words(away) for x, y in names)
+def _league(leg: Leg) -> str:
+    """The app's key for the competition of a leg."""
+    return leg.key.partition(":")[0]
+
+
+def _order(leg: Leg, event: dict) -> int:
+    """How an event has the leg's two teams: 1 as the leg does, -1 the other way round, 0 if it doesn't have both."""
+    (homes, aways), home, away, league = zip(*leg.names, strict=True), event.get("home"), event.get("away"), _league(leg)
+    if X.same_team(homes, home, league) and X.same_team(aways, away, league):
+        return -1 if _swapped(leg.names, home, away) else 1
+    return -1 if X.same_team(homes, away, league) and X.same_team(aways, home, league) else 0
 
 
 def _another_side(leg: Leg, *texts) -> bool:
@@ -272,42 +338,129 @@ def _another_side(leg: Leg, *texts) -> bool:
     return bool(_OTHER_SIDE.search(" ".join(map(str, texts)))) and not _OTHER_SIDE.search(ours)
 
 
+def _at_its_time(leg: Leg, event: dict) -> bool:
+    t = _utc(event.get("kickoff"))
+    return t is not None and abs(t - leg.t) <= KICKOFF_TOLERANCE
+
+
+def _possible(t: pd.Timestamp | None) -> bool:
+    """Whether a time of the provider can be the kick-off of a match or the end of a check. Some systems write the start of the year 1 for a
+    time they don't know, and in Ghana time that falls before the first year that can be written."""
+    return t is not None and 2000 <= t.year < 2100
+
+
+def _when(t: pd.Timestamp | None) -> str:
+    """A kick-off of the provider in Ghana time, for a message; empty without a possible one."""
+    return f"{M.kickoff_gh(t)}, Ghana time" if _possible(t) else ""
+
+
 NO_MATCH = "The provider can't find this match at the bookmaker."
+NO_RESULT = "The provider sent no search result for this match, so nothing is known about it. Refused."
 LOOSE = "Ambiguous: the provider only found similar names, not both teams. Refused."
+OTHER_SIDE = "Ambiguous: the bookmaker only has another side or another kind of game under these names: {}. Refused."
 OTHER_ORDER = "The bookmaker lists the two teams the other way round, so home and away can't be trusted. Refused."
+UNREADABLE = "The provider's answer for this pick can't be read, so it is refused."
+LEFT_OUT = "The provider's answer for this pick has text that looks like the API key, so it is refused."
 
 
-def match_fixture(leg: Leg, result: dict) -> tuple[Found | None, str]:
-    """The one event of a search result that is this leg's fixture, or why there is none. Only an event with both teams
-    ("exact"), not started and at the leg's kick-off time counts; a near miss is never taken."""
-    events = result.get("events")
-    if not isinstance(events, list):
-        return None, "The provider's answer can't be read, so this pick is refused."
-    if result.get("has_more") is True:
-        return None, "Ambiguous: the provider has too many matches for these teams, so none is chosen."
-    exact = [e for e in events if isinstance(e, dict) and e.get("confidence") == "exact" and e.get("live") is not True
-             and not _another_side(leg, e.get("home"), e.get("away"), e.get("league"))]
-    near = {}
-    for e in exact:
-        t = _utc(e.get("kickoff"))
-        if t is not None and abs(t - leg.t) <= KICKOFF_TOLERANCE and isinstance(e.get("event_id"), (str, int)):
-            near.setdefault(str(e["event_id"]), e)
+def _asked_for(leg: Leg, question) -> bool:
+    """Whether a result repeats the question for this leg. The provider writes it in its own way ("Arsenal Everton")."""
+    asked = set(X.words(question)) - {"vs", "v"}
+    return any(asked & x and asked & y and asked <= x | y for x, y in ((set(X.words(h)), set(X.words(a))) for h, a in leg.names))
+
+
+def _list(data: dict, name: str) -> list:
+    """The list that an answer must have under this name, or ``ApiError``."""
+    value = data.get(name)
+    if not isinstance(value, list):
+        raise C.unusable(data, f"the answer of Manage Bet Codes has no list of {name}.", **C.gaps([data], [name]),
+                         note=f"{name}: {C.kind(value)} instead of a list")
+    return value
+
+
+def _dict(x) -> dict:
+    return x if isinstance(x, dict) else {}
+
+
+def read_results(data: dict, legs: list[Leg]) -> list[Result]:
+    """The results of a search for these legs, each with those it is about. Their number and order are not taken to mean anything."""
+    sent = _list(data, "results")
+    usable = [x for x in sent if isinstance(_dict(x).get("events"), list)]
+    if sent and not usable:
+        raise C.unusable(data, "the results in the answer of Manage Bet Codes have no list of matches.",
+                         **C.gaps(sent, ["events"], "results[]."), note=f"events: {C.kind(_dict(sent[0]).get('events'))} instead of a list")
+    out = []
+    for x in usable:
+        events = tuple(e for e in x["events"] if isinstance(e, dict))
+        about = {leg.key for leg in legs if len(legs) == 1 or _asked_for(leg, x.get("query")) or any(_order(leg, e) for e in events)}
+        if (incomplete := isinstance(x, Incomplete)) and not (about and all(e.get("home") and e.get("away") for e in events)):
+            about = {leg.key for leg in legs}                             # without the names it can be about any of them
+        out.append(Result(events, x.get("has_more") is True, frozenset(about), incomplete))
+    return out
+
+
+def _near_miss(leg: Leg, mine: list[Result], named: list[dict], both: list[dict]) -> Miss:
+    """Why no event is the leg's, with what the bookmaker has instead. ``named``: the events with the leg's two teams, ``both``: those of
+    them that are no other side."""
+    def teams(e: dict) -> str:
+        return f"{C.name(e.get('home'))} vs {C.name(e.get('away'))}"
+    if both:
+        return Miss(LOOSE, _wrong([("confidence", both[0].get("confidence"), "exact", False)]), respell=True)
+    if named:
+        return Miss(OTHER_SIDE.format(f"{teams(named[0])}, {C.name(named[0].get('league'))}"), respell=True)
+    alone = [e for r in mine if len(r.legs) == 1 for e in r.events]                    # certain to be about this leg
+    like = next((e for e in alone if e.get("confidence") == "exact" and _at_its_time(leg, e)), None)
+    return Miss(f"{LOOSE} It has {teams(like)} at that time." if like else LOOSE, respell=True)
+
+
+def match_fixture(leg: Leg, results: list[Result]) -> Found | Miss:
+    """The one event of a search that is this leg's fixture, or why there is none. An event counts by what it is itself, wherever it
+    stands: both teams, "exact" for the provider as well, not started, at the leg's kick-off, in its competition and in its order of the
+    teams. A near miss is never taken."""
+    mine = [r for r in results if leg.key in r.legs] or [r for r in results if not r.legs]      # else those that name no leg at all
+    if not mine:
+        return Miss(NO_RESULT, respell=True)
+    if any(r.incomplete for r in mine):
+        return Miss(LEFT_OUT)
+    if any(r.more for r in mine):
+        return Miss("Ambiguous: the provider has too many matches for these teams, so none is chosen.")
+    events = [e for r in mine for e in r.events]
+    if not events:
+        return Miss(NO_MATCH, respell=True)
+    named = [e for e in events if _order(leg, e)]
+    both = [e for e in named if not _another_side(leg, e.get("home"), e.get("away"), e.get("league"))]
+    exact = [e for e in both if e.get("confidence") in ("exact", "swapped" if _order(leg, e) < 0 else "exact")]
+    if not exact:
+        return _near_miss(leg, mine, named, both)
+    if not (waiting := [e for e in exact if e.get("live") is not True]):
+        return Miss("Ambiguous: the bookmaker has this match as already started. Refused.")
+    if not (now := [e for e in waiting if _at_its_time(leg, e)]):
+        times = {t for e in waiting if _when(t := _utc(e.get("kickoff")))}
+        if not times:
+            return Miss("The provider has this match without a kick-off the app can read, so it may be at another time. Refused.")
+        return Miss(f"The bookmaker has these teams at another time{f' ({_when(times.pop())})' if len(times) == 1 else ''}, so it may be "
+                    "another match. Refused.")
+    near = {(str(e["event_id"]), e["home"], e["away"], e["kickoff"], e.get("bookable") is True): e for e in now
+            if type(e.get("event_id")) in (str, int) and e["event_id"] != ""}
     if len(near) > 1:
-        return None, f"Ambiguous: the bookmaker lists this match {len(near)} times, so none is chosen."
+        return Miss(f"Ambiguous: the bookmaker lists this match {len(near)} times, so none is chosen.")
     if not near:
-        if exact:
-            return None, "The bookmaker has these teams at another time, so it may be another match. Refused."
-        if events:
-            return None, LOOSE
-        return None, NO_MATCH
+        return Miss("The provider sent this match without its number, so it can't be told from one at another time. Refused.")
     [e] = near.values()
+    if X.another_competition(_league(leg), e.get("league")):
+        return Miss(f"The bookmaker has these teams in another competition ({C.name(e['league'])}), so it may be another match. Refused.")
     if e.get("bookable") is not True:
-        return None, PICK_STATUS["not_bookable"]
-    if _swapped(leg.names, e.get("home"), e.get("away")):
-        return None, OTHER_ORDER
-    if not _recognised(leg.names, e.get("home"), e.get("away")):
-        return None, LOOSE
-    return Found(leg, e["event_id"], str(e.get("home")), str(e.get("away")), str(e.get("league") or ""), e["kickoff"]), ""
+        return Miss(PICK_STATUS["not_bookable"])
+    if _order(leg, e) < 0:
+        return Miss(OTHER_ORDER)
+    return Found(leg, e["event_id"], e["home"], e["away"], str(e.get("league") or ""), e["kickoff"])
+
+
+def _wrong(facts: Iterable[tuple]) -> str:
+    """What an answer says that was not asked for, from (field, what it says, what was asked for, whether that fits); empty if all fits."""
+    def shown(field, x) -> str:
+        return C.name(x) if field in ("event.home", "event.away", "event.league") else C.word(x)
+    return "; ".join(f"{field}: {shown(field, got)} instead of {shown(field, asked)}" for field, got, asked, fits in facts if not fits)
 
 
 def _query(leg: Leg, names: tuple[str, str]) -> dict:
@@ -337,36 +490,70 @@ def _pick(f: Found, odds: Decimal | None = None) -> dict:
     return pick
 
 
-def _dict(x) -> dict:
-    return x if isinstance(x, dict) else {}
-
-
-def check_pick(f: Found, item: dict) -> tuple[Line | None, str]:
-    """The provider's answer for one pick as a line of the review, if it is exactly the pick that was asked for."""
+def check_pick(f: Found, item: dict) -> Line | Miss:
+    """The provider's answer for one pick as a line of the review, if it is exactly the pick that was asked for, else why it is none."""
     leg, status = f.leg, item.get("status")
+    if isinstance(item, Incomplete):
+        return Miss(LEFT_OUT)
     if status != "resolved":
-        return None, PICK_STATUS.get(str(status), "The provider's answer for this pick can't be read, so it is refused.")
+        return Miss(PICK_STATUS.get(str(status), UNREADABLE),
+                    _wrong([("status", status, "resolved", str(status) in PICK_STATUS)]))
     event, market, outcome = _dict(item.get("event")), _dict(item.get("market")), _dict(item.get("outcome"))
     line, wanted = _decimal(market.get("line")), _decimal(leg.line)
     odds, kickoff = _decimal(outcome.get("odds")), _utc(event.get("kickoff")) or _utc(f.kickoff)
-    if item.get("confidence") != "exact" or str(event.get("id")) != str(f.event_id) \
-            or _swapped(leg.names, event.get("home"), event.get("away")):
-        return None, "Ambiguous: the provider matched this pick to another fixture, or not exactly. Refused."
-    if market.get("key") != leg.market_key or line != wanted or outcome.get("canonical") != leg.outcome:
-        return None, "The provider matched this pick to another market, line or selection. Refused."
+    same_teams = _order(leg, event) == 1
+    wrong = _wrong((("confidence", item.get("confidence"), "exact", item.get("confidence") == "exact"),
+                    ("event.id", event.get("id"), f.event_id, str(event.get("id")) == str(f.event_id)),
+                    ("event.home", event.get("home"), f.home, same_teams or event.get("home") == f.home),
+                    ("event.away", event.get("away"), f.away, same_teams or event.get("away") == f.away),
+                    ("event.league", event.get("league"), f.league, not X.another_competition(_league(leg), event.get("league")))))
+    if wrong:
+        return Miss("Ambiguous: the provider matched this pick to another fixture, or not exactly. Refused.", wrong)
+    if kickoff is None or abs(kickoff - leg.t) > KICKOFF_TOLERANCE:
+        return Miss(f"The provider has this match at another time now{f' ({_when(kickoff)})' if _when(kickoff) else ''}. Refused.")
+    if wrong := _wrong((("market.key", market.get("key"), leg.market_key, market.get("key") == leg.market_key),
+                        ("market.line", market.get("line"), leg.line, line == wanted),
+                        ("outcome.canonical", outcome.get("canonical"), leg.outcome, outcome.get("canonical") == leg.outcome))):
+        return Miss("The provider matched this pick to another market, line or selection. Refused.", wrong)
     if item.get("bookable") is not True:
-        return None, PICK_STATUS["not_bookable"]
-    if odds is None or odds <= 1:
-        return None, "The bookmaker shows no usable odds for this pick. Refused."
-    return Line(leg, str(f.event_id), str(event.get("home")), str(event.get("away")), str(event.get("league") or f.league),
-                kickoff, str(market.get("display") or leg.market_key), leg.outcome, leg.line, odds), ""
-
-
-def _unreadable() -> C.ApiError:
-    return C.ApiError("Manage Bet Codes sent an answer the app can't read. No code was requested.", "bad_response")
+        return Miss(PICK_STATUS["not_bookable"])
+    if odds is None or not 1 < odds <= MAX_ODDS:
+        return Miss("The bookmaker shows no usable odds for this pick. Refused.", f"outcome.odds: {C.word(outcome.get('odds'))}")
+    passed = Line(leg, str(f.event_id), event["home"], event["away"], str(event.get("league") or f.league),
+                  kickoff, str(market.get("display") or leg.market_key), leg.outcome, leg.line, odds)
+    shown = {"event.home": passed.home, "event.away": passed.away, "event.league": passed.league, "market.display": passed.market}
+    if halved := [f"{name}: {_HALVED}" for name, text in shown.items() if _HALF.search(text)]:
+        return Miss(UNREADABLE, "; ".join(halved))
+    return passed
 
 
 # ---------------------------------------------------------------- the steps
+def saved(desk: BookingDesk) -> list[L.Record]:
+    """The booking record for showing it. An earlier version of the app could save a text of the provider with a part of the API key in it:
+    here it is left out, and a warning says so. The record itself stays as it is, and every step reads it anew. The app's own sentences
+    always stay, although a key could have some letters of one in it by chance."""
+    rows = []
+    for r in desk.ledger.records():
+        said = (r.message, *r.warnings)
+        (numbers, code, total, *left), found = C.without_key(desk.client, [
+            {"request_id": r.request_id, "operation_id": r.operation_id}, r.code, r.total_odds, *(None if x in _OWN else x for x in said)])
+        message, *warnings = (x if x in _OWN else y or "" for x, y in zip(said, left, strict=True))
+        warnings = tuple(filter(None, (*warnings, IN_THE_RECORD if found else "")))
+        rows.append(replace(r, message=message, code=code or "", total_odds=total or "", warnings=warnings,
+                            **{name: x or "" for name, x in numbers.items()}))
+    return rows
+
+
+def _flag(details: C.Details) -> tuple[str, ...]:
+    """The lasting warning about a request if a part of the API key was in an answer about it."""
+    return (NOTES["key"],) if details.withheld else ()
+
+
+def _and_before(details: C.Details, held: list[C.Details]) -> C.Details:
+    """What a check has to tell, also if a part of the API key was in one of its answers before (``held``)."""
+    return details if details.withheld or not held else replace(details, earlier=True) if details.stage else held[0]
+
+
 def shown_status(record: L.Record, now: datetime) -> str:
     """The status to show: a request that has been "sending" for long was interrupted, so its outcome is unknown."""
     return UNKNOWN if record.status == SENDING and now - record.at > STUCK_AFTER else record.status
@@ -380,65 +567,103 @@ class BookingDesk:
                  now: Callable[[], datetime] = lambda: datetime.now(UTC)):
         self.client, self.guard, self.ledger, self.now = client, guard, ledger, now
 
-    def check_bookmaker(self, bookmaker: str) -> None:
+    def check_bookmaker(self, bookmaker: str) -> C.Details:
         """Raise ``ApiError`` unless the app offers this bookmaker and the provider lists it for search and booking."""
         self.guard()
         if bookmaker not in BOOKMAKERS:
             raise C.ApiError("This bookmaker is not offered here.", "unsupported_bookmaker")
-        listed = self.client.bookmakers().get("bookmakers")
-        row = next((x for x in listed if isinstance(x, dict) and x.get("key") == bookmaker), None) \
-            if isinstance(listed, list) else None
-        if row is None or any(row.get(flag) is not True for flag in NEEDS):
-            raise C.ApiError(f"The provider does not list {BOOKMAKERS[bookmaker]} for booking codes right now.",
-                             "book_unsupported")
+        data = self.client.bookmakers()
+        row = next((x for x in _list(data, "bookmakers") if isinstance(x, dict) and x.get("key") == bookmaker), None)
+        if lacks := [flag for flag in NEEDS if _dict(row).get(flag) is not True]:
+            note = f"{bookmaker} is not in the list" if row is None else f"not offered for {bookmaker}: {', '.join(lacks)}"
+            raise C.ApiError(f"The provider does not list {BOOKMAKERS[bookmaker]} for booking codes right now. No code was requested.",
+                             "book_unsupported", details=replace(C.about(data), note=note),
+                             next_step="Try again later. Your picks are kept.")
+        return C.about(data)
 
-    def _fixtures(self, bookmaker: str, legs: list[Leg]) -> tuple[list[Found], list[Problem]]:
+    def _fixtures(self, bookmaker: str, legs: list[Leg], held: list[C.Details]) -> tuple[list[Found], list[Problem], C.Details]:
+        """The bookmaker's fixture for every leg, and for every other leg why it has none. ``held`` gets what is known about each answer
+        with a part of the API key in it."""
         found: dict[str, Found] = {}
-        why: dict[str, str] = {}
+        why: dict[str, Miss] = {}
+        asked, data, anything, gaps = [], {}, False, {}
         for sport in dict.fromkeys(x.sport for x in legs):
             for spelling in range(max(len(x.names) for x in legs)):       # another spelling only where no match had both teams
                 ask = [x for x in legs if x.sport == sport and x.key not in found and spelling < len(x.names)
-                       and why.get(x.key, NO_MATCH) in (NO_MATCH, LOOSE)]
+                       and (spelling == 0 or why[x.key].respell)]
                 if not ask:
                     continue
                 self.guard()
-                results = self.client.search(bookmaker, sport, [_query(x, x.names[spelling]) for x in ask]).get("results")
-                if not isinstance(results, list) or len(results) != len(ask):
-                    raise _unreadable()
-                for leg, result in zip(ask, results, strict=True):
-                    f, reason = match_fixture(leg, _dict(result))
-                    if f:
-                        found[leg.key] = f
-                    elif spelling == 0 or reason != NO_MATCH:
-                        why[leg.key] = reason
+                data = self.client.search(bookmaker, sport, [_query(x, x.names[spelling]) for x in ask])
+                held += [C.about(data)] if C.about(data).withheld else []
+                results = read_results(data, ask)
+                asked.append(f"{sport}: {len(ask)} asked, {len(results)} answered")
+                anything = anything or bool(results)
+                gaps = gaps or C.gaps(data["results"], ["events"], "results[].") \
+                    or C.gaps([e for r in results for e in r.events], EVENT, "events[].")
+                for leg in ask:
+                    match = match_fixture(leg, results)
+                    if isinstance(match, Found):
+                        found[leg.key] = match
+                    elif spelling == 0 or match.reason not in (NO_MATCH, NO_RESULT):
+                        why[leg.key] = match
+        if not anything:
+            n = len(legs)
+            raise C.unusable(data, f"Manage Bet Codes sent no result for {f'any of your {n} picks' if n > 1 else 'your pick'}.",
+                             note="; ".join(asked))
         return ([found[x.key] for x in legs if x.key in found],
-                [Problem(x.key, x.match, why[x.key]) for x in legs if x.key not in found])
+                [Problem(x.key, x.match, why[x.key].reason, why[x.key].facts) for x in legs if x.key not in found],
+                replace(C.about(data), note="; ".join(asked), **gaps))
 
-    def _plan(self, bookmaker: str, found: list[Found], odds: list[Decimal] | None = None,
-              ) -> tuple[Review | None, list[Problem]]:
+    def _plan(self, bookmaker: str, found: list[Found], odds: list[Decimal] | None = None) -> Preparation:
+        """The provider's plan for these fixtures as a review, or what is wrong with it. Each answer belongs to the pick with its number,
+        and counts only if it names that pick's own fixture."""
         self.guard()
         prices = odds or [None] * len(found)
         data = self.client.resolve(bookmaker, [_pick(f, o) for f, o in zip(found, prices, strict=True)])
-        items = data.get("picks")
-        items = [x for x in items if isinstance(x, dict) and type(x.get("index")) is int] if isinstance(items, list) else []
-        by_index = {x["index"]: x for x in items}
-        if len(items) != len(found) or set(by_index) != set(range(len(found))):
-            raise _unreadable()
-        lines, problems = [], []
+        items = _list(data, "picks")
+        numbers = [_dict(x).get("index") for x in items]
+        by_index = {n: x for n, x in zip(numbers, items, strict=True) if type(n) is int}
+        if not items or len(by_index) != len(items) or not set(by_index) <= set(range(len(found))):
+            raise C.unusable(data, "it is not clear which answer belongs to which pick.", **C.gaps(items, ["index"], "picks[]."),
+                             note=f"{len(found)} asked, {len(items)} answered; index: {', '.join(map(C.word, numbers[:20])) or 'nothing'}")
+        lines, problems, stage = [], [], C.RESOLVE
         for i, f in enumerate(found):
-            line, reason = check_pick(f, by_index[i])
-            if line:
+            line = check_pick(f, by_index[i]) if i in by_index else Miss("The provider sent no answer for this pick. Refused.")
+            if isinstance(line, Line):
                 lines.append(line)
             else:
-                problems.append(Problem(f.leg.key, f.leg.match, reason))
+                problems.append(Problem(f.leg.key, f.leg.match, line.reason, line.facts))
+                stage = C.VALIDATION if i in by_index and by_index[i].get("status") == "resolved" else stage
         if problems:
-            return None, problems
+            done = [x for x in items if x.get("status") == "resolved"]
+            gaps = C.gaps(items, ["status"], "picks[].") or C.gaps(done, PICK, "picks[].") \
+                or C.gaps([x["event"] for x in done], ("id", "home", "away"), "event.") \
+                or C.gaps([x["market"] for x in done], ["key"], "market.") \
+                or C.gaps([x["outcome"] for x in done], ("canonical", "odds"), "outcome.")
+            return Preparation(None, tuple(problems), replace(C.about(data), stage=stage, note=f"{len(lines)} of {len(found)} picks passed",
+                                                              **gaps))
         plan, expires = data.get("plan_id"), _utc(data.get("expires_at"))
-        if data.get("status") != "ready" or not isinstance(plan, str) or not 0 < len(plan) <= 128 or expires is None \
-                or _dict(data.get("bookmaker")).get("key") != bookmaker:
-            raise _unreadable()
-        return Review(hashlib.sha256(plan.encode("utf-8")).hexdigest()[:32], bookmaker, plan, tuple(lines), tuple(found),
-                      expires, fingerprint(bookmaker, ((f.leg.key, f.leg.side) for f in found))), []
+        if not isinstance(plan, str) or not 0 < len(plan) <= 128 or _HALF.search(plan) or not _possible(expires):
+            number = _HALVED if isinstance(plan, str) and _HALF.search(plan) else C.kind(plan)
+            end = "a time" if _possible(expires) else f"a time in the year {expires.year}" if expires else C.kind(data.get("expires_at"))
+            raise C.unusable(data, "the answer of Manage Bet Codes has no usable plan for a code.",
+                             **C.gaps([data], ("plan_id", "expires_at")), note=f"plan_id: {number}, expires_at: {end}")
+        if data.get("status") != "ready":
+            raise C.unusable(data, "the plan of Manage Bet Codes is not ready for a code.", C.VALIDATION, **C.gaps([data], ["status"]),
+                             note=f"status: {C.word(data.get('status'))} instead of ready")
+        if (got := _dict(data.get("bookmaker")).get("key")) != bookmaker:
+            raise C.unusable(data, f"the plan of Manage Bet Codes is not for {BOOKMAKERS[bookmaker]}.", C.VALIDATION,
+                             **C.gaps([data], ["bookmaker"]), note=f"bookmaker.key: {C.word(got)} instead of {bookmaker}")
+        review = Review(hashlib.sha256(plan.encode("utf-8")).hexdigest()[:32], bookmaker, plan, tuple(lines), tuple(found), expires,
+                        fingerprint(bookmaker, ((f.leg.key, f.leg.side) for f in found)))
+        try:
+            str(review.combined_odds)                                     # as the page shows it next and the record keeps it
+        except ArithmeticError:                                           # it has more digits than the calculation holds
+            raise C.ApiError("The combined odds of these picks are too large to be worked out. No code was requested.", "odds_too_large",
+                             details=replace(C.about(data), stage=C.VALIDATION, note="combined odds: too large"),
+                             next_step="Remove a few picks above, then check again.") from None
+        return Preparation(review, details=C.about(data) if C.about(data).withheld else C.Details())
 
     def prepare(self, keys: Iterable[str], pool: pd.DataFrame, bookmaker: str) -> Preparation:
         """Find and check every pick at the bookmaker. A review only if all of them pass. Makes no code."""
@@ -446,36 +671,49 @@ class BookingDesk:
         legs, problems = legs_from_pool(keys, pool, self.now())
         if problems or not legs:
             return Preparation(None, tuple(problems))
-        self.check_bookmaker(bookmaker)
-        found, problems = self._fixtures(bookmaker, legs)
-        if problems:
-            return Preparation(None, tuple(problems))
-        events = [str(f.event_id) for f in found]
-        if len(set(events)) != len(events):
-            raise _unreadable()
-        review, problems = self._plan(bookmaker, found)
-        return Preparation(review, tuple(problems))
+        held = [x for x in (self.check_bookmaker(bookmaker),) if x.withheld]
+        try:
+            done = self._prepared(bookmaker, legs, held)
+        except C.ApiError as e:
+            e.details = _and_before(e.details, held)
+            raise
+        details = _and_before(done.details, held)
+        return replace(done, details=details, review=done.review and replace(done.review, warnings=_flag(details)))
 
-    def _still_valid(self, review: Review) -> None:
+    def _prepared(self, bookmaker: str, legs: list[Leg], held: list[C.Details]) -> Preparation:
+        found, problems, details = self._fixtures(bookmaker, legs, held)
+        if problems:
+            return Preparation(None, tuple(problems), details)
+        for i, f in enumerate(found):
+            if twin := next((x for x in found[:i] if str(x.event_id) == str(f.event_id)), None):
+                raise C.ApiError(f"Two of your picks are one match at the bookmaker: {twin.leg.match} and {f.leg.match}. Keep only one "
+                                 "of them. No code was requested.", "same_match",
+                                 details=replace(details, stage=C.VALIDATION, note="one match for two picks"),
+                                 next_step="Remove one of the two picks above, then check again.")
+        return self._plan(bookmaker, found)
+
+    def _still_valid(self, review: Review, details: C.Details | None = None) -> None:
         now = pd.Timestamp(self.now())
         if now + EXPIRY_MARGIN >= review.expires_at:
-            raise ReviewOutdated("This check is more than 10 minutes old. Check the selections again.")
+            raise ReviewOutdated("This check is more than 10 minutes old. Check the selections again.", details)
         if any(min(x.leg.t, x.kickoff) <= now for x in review.lines):
-            raise ReviewOutdated("One of the matches has started. Check the selections again.")
+            raise ReviewOutdated("One of the matches has started. Check the selections again.", details)
 
-    def _look_again(self, review: Review) -> Review:
+    def _look_again(self, review: Review) -> Preparation:
         """A fresh plan for the same slip with exactly the reviewed odds and times, or ``ReviewOutdated``. The provider
         allows small moves of the odds ("tolerance"); the owner's yes does not."""
         try:
-            fresh, problems = self._plan(review.bookmaker, list(review.found), [x.odds for x in review.lines])
+            done = self._plan(review.bookmaker, list(review.found), [x.odds for x in review.lines])
         except C.ApiError as e:
-            raise ReviewOutdated(str(e)) from None
-        if fresh is None:
-            raise ReviewOutdated(f"No code was requested. {problems[0].title}: {problems[0].message}")
+            raise ReviewOutdated(str(e), e.details, e.next_step) from None
+        if (fresh := done.review) is None:
+            first = done.problems[0]
+            raise ReviewOutdated(f"No code was requested. {first.title}: {first.message}",
+                                 replace(done.details, note=first.facts or done.details.note))
         if [(x.event_id, x.odds, x.kickoff) for x in fresh.lines] != [(x.event_id, x.odds, x.kickoff) for x in review.lines]:
-            raise ReviewOutdated(C.MESSAGES["odds_changed"])
-        self._still_valid(fresh)
-        return fresh
+            raise ReviewOutdated(C.MESSAGES["odds_changed"], done.details)
+        self._still_valid(fresh, done.details)
+        return done
 
     def generate(self, review: Review, confirmation: Confirmation | None, picks: str) -> L.Record:
         """SPENDS CREDITS, once. ``picks``: the fingerprint of the picks on the page now, which must be the reviewed ones.
@@ -491,17 +729,19 @@ class BookingDesk:
         L.allowed(self.ledger.records(), review.fingerprint, confirmation.after_attempt, confirmation.another)
         fresh = self._look_again(review)
         self.guard()
+        known = L.together(getattr(review, "warnings", ()), _flag(fresh.details))      # a review from before an update has none
         # from here on the request counts as sent, whatever happens to this process
         record = self.ledger.claim(review.fingerprint, review.bookmaker, tuple(_words_for(x.leg) for x in review.lines),
-                                   str(review.combined_odds), self.now(), confirmation.after_attempt, confirmation.another)
+                                   str(review.combined_odds), self.now(), confirmation.after_attempt, confirmation.another, known)
         if self.now() - record.at > SEND_WITHIN:
-            return self._settle(record, FAILED, message="Saving the record took too long, so no code was requested.")
+            return self._settle(record, FAILED, message=NOTES["late"])
         try:
-            data = self.client.book(review.bookmaker, fresh.plan_id, record.idempotency_key)
+            data = self.client.book(review.bookmaker, fresh.review.plan_id, record.idempotency_key)
         except C.OutcomeUnknown as e:
-            return self._settle(record, UNKNOWN, message=str(e), request_id=e.request_id, operation_id=e.operation_id)
+            return self._settle(record, UNKNOWN, message=str(e), request_id=e.request_id, operation_id=e.operation_id,
+                                warnings=_flag(e.details))
         except C.ApiError as e:
-            return self._settle(record, FAILED, message=str(e), request_id=e.request_id)
+            return self._settle(record, FAILED, message=str(e), request_id=e.request_id, warnings=_flag(e.details))
         except BaseException:
             self._settle(record, UNKNOWN, message=C.UNKNOWN)
             raise
@@ -510,10 +750,13 @@ class BookingDesk:
     def _settle(self, record: L.Record, status: str, **found) -> L.Record:
         """Save the outcome. If that fails, it is shown now, and the saved claim goes on blocking these picks."""
         try:
-            return self.ledger.finish(record, status, **found)
+            done = self.ledger.finish(record, status, **found)
+            late = tuple(x for x in found.get("warnings", ()) if x not in done.warnings)      # somebody else has settled it before
+            return self.ledger.finish(done, UNKNOWN, late) if late else done
         except L.LedgerUnavailable:
-            found["warnings"] = (*found.get("warnings", ()), "This outcome could not be saved in the booking record. Until you look "
-                                 "it up, these picks stay blocked." + (" Copy the code now." if status == CREATED else ""))
+            found["warnings"] = L.together(record.warnings, found.get("warnings", ()), (
+                "This outcome could not be saved in the booking record. Until you look it up, these picks stay blocked."
+                + (" Copy the code now." if status == CREATED else ""),))
             return replace(record, status=status, **found)
 
     def _created(self, review: Review, data: dict) -> dict:
@@ -521,15 +764,19 @@ class BookingDesk:
         code, total, warnings = data["code"].strip(), _decimal(data.get("total_odds")), []
         verified = data.get("verified") if isinstance(data.get("verified"), bool) else None
         if _dict(data.get("bookmaker")).get("key") != review.bookmaker:
-            warnings.append("The provider did not confirm the bookmaker of this code.")
+            warnings.append(NOTES["bookmaker"])
         if data.get("failures"):
-            warnings.append("The provider reports picks that are not in the code. Do not use it before you have compared it.")
+            warnings.append(NOTES["failures"])
         if isinstance(data.get("picks"), list) and len(data["picks"]) != len(review.lines):
-            warnings.append("The code does not have the same number of picks as your slip. Compare them before you use it.")
+            warnings.append(NOTES["picks"])
         if total is not None and abs(total - review.combined_odds) > Decimal("0.005") * review.combined_odds:
             warnings.append(f"The provider gives combined odds of {total}, not the {review.combined_odds} you confirmed.")
         if not re.fullmatch(r"[A-Za-z0-9]{3,32}", code):
-            warnings.append("The code does not look like a usual booking code.")
+            warnings.append(NOTES["code"])
+        if isinstance(data, Incomplete):
+            warnings.append(NOTES["gap"])
+        else:                                                 # the provider's numbers are compared with nothing
+            warnings += _flag(C.about(data))
         return {"code": code, "verified": verified, "total_odds": "" if total is None else str(total),
                 "credits": _count(_dict(data.get("billing")).get("price")), "request_id": C._token(data.get("request_id")),
                 "warnings": tuple(warnings)}
@@ -538,7 +785,8 @@ class BookingDesk:
     def look_up(self, record: L.Record) -> tuple[L.Record, str]:
         """Ask the provider what became of a request with an unknown outcome: by its number if there is one, else by its
         Idempotency-Key. Free, and it never makes a code. Returns the record as it is now and what the provider said, in a
-        sentence. Only a clear "succeeded" or "failed" for exactly this request ends the block."""
+        sentence. Only a clear "succeeded" or "failed" for exactly this request ends the block. If a part of the API key was in the
+        answer, the record says so from then on, whatever else the answer comes to."""
         self.guard()
         now = self.now()
         record = L.latest([r for r in self.ledger.records() if r.attempt == record.attempt], record.booking) or record
@@ -547,12 +795,15 @@ class BookingDesk:
         if shown_status(record, now) == SENDING:
             raise TooEarly("This request may still be on its way. Look again in a few minutes.")
         try:
-            row = self.client.operation(record.operation_id) if record.operation_id else \
-                self._only_row(self.client.operations(record.idempotency_key))
+            data = self.client.operation(record.operation_id) if record.operation_id else self.client.operations(record.idempotency_key)
+            row = data if record.operation_id else self._only_row(data)
         except C.ApiError as e:
             if e.status is None and e.code != "bad_response" or e.status in (401, 403, 408, 429) or (e.status or 0) >= 500:
+                with suppress(L.LedgerUnavailable):          # the provider's own error comes first
+                    self._flagged(record, e.details)
                 raise                                        # nobody answered the question
-            return record, "The provider's answer doesn't settle it."
+            return self._flagged(record, e.details), "The provider's answer doesn't settle it."
+        record = self._flagged(record, C.about(data))
         if row is None:
             return record, "The provider has no entry for this request. That does not prove that nothing was charged."
         if not self._is_about(row, record):
@@ -560,15 +811,16 @@ class BookingDesk:
         code, number = row.get("destination_code"), C._token(row.get("operation_id"))
         if row.get("status") == "succeeded" and isinstance(code, str) and code.strip():
             return self.ledger.finish(record, CREATED, code=code.strip(), message="", operation_id=number,
-                                      credits=_count(row.get("credits")), warnings=(
-                "This code was found afterwards, so the provider's check of it is not known. Compare every pick before you use it.",
-            )), "The code had been created."
+                                      credits=_count(row.get("credits")), warnings=(NOTES["found"],)), "The code had been created."
         if row.get("status") == "failed":
-            return self.ledger.finish(record, FAILED, message="The provider says that no code was created.",
-                                      operation_id=number), "No code had been created."
+            return self.ledger.finish(record, FAILED, message=NOTES["none"], operation_id=number), "No code had been created."
         if number and number != record.operation_id:
             record = self.ledger.finish(record, UNKNOWN, operation_id=number)
         return record, "The provider doesn't know the outcome yet either."
+
+    def _flagged(self, record: L.Record, details: C.Details) -> L.Record:
+        """The record of a request with an unknown outcome, with the lasting warning if an answer about it needs one."""
+        return self.ledger.finish(record, UNKNOWN, _flag(details)) if _flag(details) else record
 
     @staticmethod
     def _only_row(data: dict) -> dict | None:
@@ -576,7 +828,7 @@ class BookingDesk:
         of the list that holds them, so it is the answer's only list. Anything else can't be read."""
         lists = [x for x in data.values() if isinstance(x, list)]
         if len(lists) != 1 or len(lists[0]) > 1 or not all(isinstance(x, dict) for x in lists[0]):
-            raise _unreadable()
+            raise C.unusable(data, "the answer of Manage Bet Codes is not one entry.", C.EARLIER)
         return lists[0][0] if lists[0] else None
 
     @staticmethod
@@ -601,7 +853,7 @@ class BookingDesk:
         now, said = self.look_up(record)
         if now.status not in L.BLOCKING:
             return now, said
-        return self.ledger.finish(now, L.CLEARED, message="You ended this block yourself. Its outcome was never known."), said
+        return self.ledger.finish(now, L.CLEARED, message=NOTES["ended"]), said
 
 
 def _words_for(leg: Leg) -> str:

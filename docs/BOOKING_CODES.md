@@ -142,6 +142,47 @@ is and gets a mark, and **Check selections** waits until you have decided about 
 * **Same match:** two of your picks are from one match, for example one you chose here and one that came from the Builder. Remove
   one of them.
 
+### If a check says no
+
+Then no code was asked for. The page says one of two things:
+
+* **"No code can be made yet"** names every pick that did not pass, and why. The app takes a match of the bookmaker only if it has both
+  teams of your pick and the same kick-off (30 minutes either way), if its competition is no other one, and if the provider is sure
+  of it too. It never takes a near miss, one of two that look alike, or the match of another pick. Remove the pick, or check again
+  later.
+* **A message about a step**, for example "Event search failed", means that the provider refused the request, could not be reached,
+  or did not answer as documented. **What to do** below it says whether waiting helps, or whether you have to settle something on your
+  Manage Bet Codes dashboard or in Secrets.
+
+The small print under it, **Details for support**, has the step, the HTTP status, the provider's error code, whether the answer was
+valid JSON, the names of missing fields and the provider's number of the request. If you need help, send a screenshot of it. It
+never holds the key, a password or the provider's own text.
+
+An answer that is absurdly long (over 2 MB) or nested more than 50 levels deep is not read at all. A check then fails with a message, and
+a paid request counts as one whose answer got lost: see "If the answer gets lost" below.
+
+### If the provider sends your API key back
+
+The app looks for your API key in every answer of the provider before it shows or saves anything of it. Capitals and signs in between
+make no difference. A piece of six signs or more is found too, also in the usual encodings, and so are four signs of it in a key that is
+only hinted at, such as `mbc_live_ab12`, `ab12...wxyz` or `****wxyz`. Such a text is left out, and so are the provider's numbers in that
+answer. The app tells you about it:
+
+* **At a check:** the small print says **Left out: text that looks like the API key**, also if the check passed. If the text was in the
+  answer for one of your picks, that pick is refused, because the text could have said that it is another match. Remove the pick, or
+  check again later. If an answer holds the whole key, nothing of it is used.
+* **At a booking:** it gets a warning that is saved with it, also if the text was in the check before or comes with a look-up later. You
+  find it under **Your codes** whenever you open the page, also after a restart, a look-up or the end of a block, and also if the request
+  failed or its outcome is unknown. A code that came with a part of the key counts. If the app could not compare all of the answer, the
+  warning asks you to compare every pick. A code that came with the whole key is not used: the outcome is unknown then.
+* **At an older booking:** "This record holds text that looks like your API key" means that an earlier version of the app saved such a
+  text. Nothing is wrong with the booking. The app does not show the text and changes nothing in the file, so it is still in
+  `booking-ledger.json` in your private repository. If somebody else can open that repository, make a new key on your Manage Bet Codes
+  dashboard and put it in `MBC_API_KEY` in Secrets.
+
+What the app can't recognise is a piece of five signs or fewer (in a number: four; beside the beginning of a key, dots or stars: three),
+and a disguise that somebody invented. Of an answer that is too long to be read it looks through the first 2 MB.
+
 ### Known small limits
 
 None of these can make a wrong code or spend anything by itself: before you pay, you compare every match, market and price.
@@ -153,7 +194,7 @@ None of these can make a wrong code or spend anything by itself: before you pay,
   Builder.
 * **20 picks and one is not available:** no match can be added until you have removed that one.
 * **A match that the app's data have twice** is listed once, with the picks of its first entry. If it has other names in the second
-  one that the app can't connect, it counts as two matches; the check at the bookmaker then ends with a message and without a code.
+  one that the app can't connect, it counts as two matches; the check at the bookmaker then names the two picks, and makes no code.
   And if you get a code with a pick of the first entry and later with the same pick of the second, the app doesn't notice that you
   have that code already. In 731 matches looked through in December 2026, none was there twice.
 
@@ -234,15 +275,20 @@ sister sites often fail to load because promotions or regional markets differ. T
 
 The app therefore checks the odds itself right before it asks for the code, and refuses any difference at all.
 
+Two things there are easy to get wrong (read on 2026-12-25). Draw or Away is called `2X`: in the provider's list of 906 markets no
+selection is called `X2`. And its example of a search asks for two matches and shows an answer with one result. So the app takes
+neither the number nor the order of the results to mean anything. It looks at the teams, the competition and the kick-off of each
+one, and names every pick that got none.
+
 No key was available when this was built, so nothing was tried against the live API. The app follows the documented field names
-and refuses an answer that looks different. If the first check says "an answer the app can't read", the provider's real answers
-differ from its documentation: no code was requested, and the app needs a small change.
+and refuses an answer that looks different. The message then names the step and the missing fields: no code was requested, and the
+app needs a small change.
 
 ## If the answer gets lost
 
-If the provider does not answer in time, a code may or may not exist, and you may or may not have been charged. The app never
-takes that for a failure. It marks the request as **Outcome unknown** and blocks those picks, on every device and after every
-restart, until one of these happens:
+If the provider does not answer in time, or with something the app can't read, a code may or may not exist, and you may or may not have
+been charged. The app never takes that for a failure. It marks the request as **Outcome unknown** and blocks those picks, on every
+device and after every restart, until one of these happens:
 
 * **Look up what happened** (free) finds the request at the provider, by its number or by the key it was sent with. If there is a
   code, the page shows it. If the provider says it failed, you can ask again.
@@ -265,10 +311,11 @@ Nothing else ends a block: no waiting, no restart, no new check. Other picks are
   is the same from any process. The provider documents that it keeps such a key for 24 hours and does not run it twice.
 
 The file holds, for each paid request: a fingerprint of the booking, the attempt's number, the bookmaker, the picks as text, the
-odds, the time, the outcome, the code, the credits and the provider's numbers. It never holds the API key, a token, the
-password, its hash or anything about bets. You can read it, and so can anyone you add to the repository and anyone who has the
-token. It is not encrypted. Every version stays in the repository's history. Once the file holds 300 requests, settled ones
-older than 30 days leave it; an open one never does.
+odds, the time, the outcome, the code, the credits, the provider's numbers and the app's warnings. It never holds a token, the
+password, its hash or anything about bets, and nothing in which the app recognises your API key or a part of it. Only an earlier
+version of the app could save a changed copy of the key: see "If the provider sends your API key back". You can read the file, and
+so can anyone you add to the repository and anyone who has the token. It is not encrypted. Every version stays in the repository's
+history. Once the file holds 300 requests, settled ones older than 30 days leave it; an open one never does.
 
 The app refuses a repository that is public, or that is the one with the app's own data. Streamlit's documentation says that
 Community Cloud apps "do not guarantee the persistence of local file storage", so a file beside the app would not have worked.
@@ -279,10 +326,13 @@ new one, because the old one may have held an open request.
 
 ## Where it is in the code
 
-`nba_edge/booking/owner.py` (the owner's password), `browse.py` (finding a match), `client.py` (the six API calls), `workflow.py`
-(the rules), `ledger.py` (the lasting record), `app_pages/booking_codes.py` (the page) and `scripts/booking_password_hash.py` (makes
-the hash). The tests are `tests/test_booking_owner.py`, `test_booking_browser.py`, `test_booking_codes.py`, `test_booking_ledger.py`
-and `test_booking_page.py`. Every call to the provider and to GitHub is mocked there, and the password is made up.
+`nba_edge/booking/owner.py` (the owner's password), `browse.py` (finding a match), `client.py` (the six API calls and their errors),
+`answers.py` (what every answer has to pass first: its size, and that it doesn't repeat the API key), `matching.py` (whether a match of
+the bookmaker is that of a pick), `workflow.py` (the rules), `ledger.py` (the lasting record), `app_pages/booking_codes.py` (the page)
+and `scripts/booking_password_hash.py` (makes the hash). The tests are `tests/test_booking_owner.py`, `test_booking_browser.py`,
+`test_booking_codes.py`, `test_booking_matching.py`, `test_booking_search_results.py`, `test_booking_errors.py`,
+`test_booking_key_in_answers.py`, `test_booking_key_warnings.py`, `test_booking_nested_answers.py`, `test_booking_ledger.py` and
+`test_booking_page.py`. Every call to the provider and to GitHub is mocked there, and the password and the keys are made up.
 
 `_try()` in the page takes a typed password out of the session, and `_drop_copies()` in `nba_edge/ui/password_gate.py` deletes one
 that was sent twice. `test_booking_page.py` and `test_password_gate.py` check that in Streamlit's own data, where a page can't look.
