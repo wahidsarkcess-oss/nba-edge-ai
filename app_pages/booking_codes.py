@@ -589,7 +589,7 @@ def _act(step) -> None:
         _failed(str(exc), *_more(exc))
         return
     if after.status in L.BLOCKING:
-        _reload("warning", f"{said} These picks stay blocked.")
+        _reload("warning", f"{said} These picks stay blocked.", *_more(said))
     _reload("info", said)
 
 
@@ -659,6 +659,7 @@ def page() -> None:
             _failed(text, *more)
         elif text:
             {"warning": st.warning, "success": st.success}.get(kind, st.info)(text)
+            _facts(more[1] if more else ())
     try:
         pool = V.acc_pool(V.key(), V.POOL_DAYS)              # the one cached pool of every page that shows selections
     except Exception as exc:  # noqa: BLE001 - earlier codes are still shown

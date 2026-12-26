@@ -159,8 +159,9 @@ Then no code was asked for. The page says one of two things:
   Manage Bet Codes dashboard or in Secrets.
 
 The small print under it, **Details for support**, has the step, the HTTP status, the provider's error code, whether the answer was
-valid JSON, the names of missing fields and the provider's number of the request. If you need help, send a screenshot of it. It
-never holds the key, a password or the provider's own text.
+valid JSON, the names of missing fields and the provider's number of the request. If the app can't read a time, it shows how that is
+written, with 0 for every figure and x for a letter: "a text like 0000-00-00T00:00:00, in UTC +70 minutes from now". If you need help,
+send a screenshot of it. It never holds the key, a password or the provider's own text.
 
 An answer that is absurdly long (over 2 MB) or nested more than 50 levels deep is not read at all. A check then fails with a message, and
 a paid request counts as one whose answer got lost: see "If the answer gets lost" below.
@@ -289,9 +290,19 @@ neither the number nor the order of the results to mean anything. It looks at th
 one, and names every pick that got none.
 
 No key was available when this was built, so the app follows the documented field names and refuses an answer that looks different. The
-message then names the step and the missing fields: no code was requested, and the app needs a small change. The first check with a real
-key was on 2026-12-26: the key was accepted, and the search answered as documented. Until then the app asked for 10 matches per pick, which
-was too few for three of four picks. Not seen yet: a real answer with odds, a further page of a list, and a code.
+message then names the step and what is different: no code was requested, and the app needs a small change. The first checks with a real
+key were on 2026-12-26. The key was accepted, and the search answered as documented. The app asked for 10 matches per pick then, which was
+too few for three of four picks. When it asked for more, every pick passed with its odds, but the app could not read when the provider's
+plan ends: "expires_at: a text". Most likely that time came without its time zone, which the documentation shows as a Z at the end. Not
+seen yet: the rest of such an answer, a further page of a list, a code, and the look-up of a lost request.
+
+So a time without a time zone counts as UTC, which is Ghana time, but only if it lies where it has to lie then:
+
+* **The end of a plan:** within the next 11 minutes. The provider promises 10, and two clocks can differ a little.
+* **The start of a lost request:** from 2 minutes before to 10 minutes after the app sent it.
+
+Every other time zone is a quarter of an hour off at least, so such a time can't be meant in another way. If it lies elsewhere, the app
+refuses it as before. A kick-off always needs its time zone, because an hour off can be another match.
 
 ## If the answer gets lost
 
@@ -306,6 +317,10 @@ device and after every restart, until one of these happens:
   did make a code, asking again pays a second time.
 
 Nothing else ends a block: no waiting, no restart, no new check. Other picks are not blocked.
+
+If an answer came but was not as documented, the entry says what was different. It also tells you a code that such an answer names. Look
+that code up before you use it: the provider has not said that it worked. If the outcome can't be saved in the booking record, the page
+shows it all the same. Copy the code then, because it is gone when you close the page. The picks stay blocked until you look it up.
 
 ## How the record prevents a second charge
 
@@ -340,9 +355,9 @@ new one, because the old one may have held an open request.
 the bookmaker is that of a pick), `workflow.py` (the rules), `ledger.py` (the lasting record), `app_pages/booking_codes.py` (the page)
 and `scripts/booking_password_hash.py` (makes the hash). The tests are `tests/test_booking_owner.py`, `test_booking_browser.py`,
 `test_booking_codes.py`, `test_booking_matching.py`, `test_booking_search_results.py`, `test_booking_long_lists.py`,
-`test_booking_errors.py`, `test_booking_key_in_answers.py`, `test_booking_key_warnings.py`, `test_booking_nested_answers.py`,
-`test_booking_ledger.py` and `test_booking_page.py`. Every call to the provider and to GitHub is mocked there, and the password and the
-keys are made up.
+`test_booking_plan_end.py`, `test_booking_paid_answers.py`, `test_booking_errors.py`, `test_booking_key_in_answers.py`,
+`test_booking_key_warnings.py`, `test_booking_nested_answers.py`, `test_booking_ledger.py` and `test_booking_page.py`. Every call to the
+provider and to GitHub is mocked there, and the password and the keys are made up.
 
 `_try()` in the page takes a typed password out of the session, and `_drop_copies()` in `nba_edge/ui/password_gate.py` deletes one
 that was sent twice. `test_booking_page.py` and `test_password_gate.py` check that in Streamlit's own data, where a page can't look.

@@ -41,9 +41,9 @@ _READ = frozenset((
     "operation_id", "outcome", "plan_id", "request_id", "results", "snapshot", "status", "success", "supports_book", "supports_resolve",
     "supports_search", "target", "total_odds", "verified"))
 # The app never shows or saves a time as the provider wrote it, only what it stands for. So the figures of one are not looked through: a
-# key with 200000 in it would else end every check of a match at 20:00:00.
+# key with 200000 in it would else end every check of a match at 20:00:00. Some times come without their zone, or with two.
 _TIMES = ("kickoff", "expires_at", "created_at")
-_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})")
+_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2}Z?)?")
 _ESCAPE = re.compile(r"&#([0-9]{1,7});?|(?:&#[xX]([0-9a-fA-F]{1,6});?|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2}))")
 
 

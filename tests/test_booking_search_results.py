@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import itertools
 import random
+import re
 
 import pandas as pd
 import pytest
@@ -499,10 +500,12 @@ def test_an_end_in_a_year_that_no_check_can_have_is_no_end(desk, provider, end):
     assert note == "plan_id: a text, expires_at: a time in the year" and not 2000 <= int(year) < 2100
 
 
-@pytest.mark.parametrize("end", [*INVALID, "2030-01-05T12:10:00", "10000-01-01T00:00:00Z", 1893845400, {"at": "2030-01-05T12:10:00Z"}])
+@pytest.mark.parametrize("end", [*INVALID, "2030-01-05T13:10:00", "10000-01-01T00:00:00Z", 1893845400, {"at": "2030-01-05T12:10:00Z"}])
 def test_an_end_that_is_missing_or_invalid_is_never_taken_for_another_time(desk, provider, end):  # noqa: F811
+    """One without a time zone is read only if it fits (test_booking_plan_end.py). This one would be an hour too late."""
     note = _no_plan(desk, provider, lambda data: data.update(expires_at=end))
-    assert note == f"plan_id: a text, expires_at: {C.kind(end)}"
+    written = f"a text like {re.sub('[0-9]', '0', end)}" if isinstance(end, str) and re.search("[0-9]", end) else C.kind(end)
+    assert note == f"plan_id: a text, expires_at: {written}{', in UTC +70 minutes from now' if end == '2030-01-05T13:10:00' else ''}"
 
 
 @pytest.mark.parametrize(("end", "utc"), [
