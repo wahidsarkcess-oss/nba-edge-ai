@@ -319,7 +319,7 @@ def test_the_picks_of_the_pool_are_used_as_they_are(desk, provider):
     football, basketball = provider.sent("/events/search")[:2]
     assert football == {"bookmaker": BOOK, "sport": "football", "include_markets": False, "include_unbookable": False,
                         "detail": "agent", "queries": [{"q": "Arsenal vs Everton", "from": "2030-01-04", "to": "2030-01-06",
-                                                        "limit": 10}]}
+                                                        "limit": 50}]}
     assert basketball["sport"] == "basketball"
     assert "/book" not in provider.paths()
 

@@ -37,9 +37,9 @@ _NUMBERS = {"request_id": re.compile(r"req_[A-Za-z0-9_-]{1,40}"), "operation_id"
 # The names of the fields that the app reads. They are in the provider's documentation and say nothing about a key, so they stay.
 _READ = frozenset((
     "action", "billing", "bookable", "bookmaker", "bookmakers", "canonical", "confidence", "created_at", "credits", "destination_code",
-    "details", "display", "event_id", "events", "expires_at", "failures", "has_more", "kickoff", "league", "market", "operation_id",
-    "outcome", "plan_id", "request_id", "results", "status", "success", "supports_book", "supports_resolve", "supports_search", "target",
-    "total_odds", "verified"))
+    "details", "display", "event_id", "events", "expires_at", "failures", "has_more", "kickoff", "league", "market", "next_offset",
+    "operation_id", "outcome", "plan_id", "request_id", "results", "snapshot", "status", "success", "supports_book", "supports_resolve",
+    "supports_search", "target", "total_odds", "verified"))
 # The app never shows or saves a time as the provider wrote it, only what it stands for. So the figures of one are not looked through: a
 # key with 200000 in it would else end every check of a match at 20:00:00.
 _TIMES = ("kickoff", "expires_at", "created_at")
