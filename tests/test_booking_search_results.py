@@ -17,6 +17,7 @@ import pytest
 from nba_edge.booking import client as C
 from nba_edge.booking import workflow as W
 from nba_edge.leagues import goals
+from nba_edge.mixed_slip import kickoff_gh
 from tests.test_booking_codes import BOOK, EPL, KEY, NBA, NOW, Answer, T, _pool, _row, _yes, desk, provider  # noqa: F401
 
 
@@ -568,6 +569,91 @@ def test_odds_that_are_too_large_together_are_refused_in_words(desk, provider): 
             _check(desk, *rows)
         assert str(e.value) == "The combined odds of these picks are too large to be worked out. No code was requested."
         assert "Remove" in e.value.next_step and e.value.details.stage == C.VALIDATION
+    assert "/book" not in provider.paths()
+
+
+# ---------------------------------------------------------------- texts with half of a character
+HALF = "\ud83c"                                                           # of an emoji that was cut in two
+NOT_READ = "The provider's answer for this pick can't be read, so it is refused."
+WHOLE = "Premier League \U0001f1ec\U0001f1ed Łódź Bodø 東京 \ud7ff\ue000"      # the last two stand right beside the halves
+
+
+@pytest.mark.parametrize("half", [HALF, chr(0xD800), chr(0xDFFF)], ids=ascii)      # the first and the last there is
+@pytest.mark.parametrize("part", ["event.home", "event.away", "event.league", "market.display"])
+def test_a_text_that_can_not_be_written_refuses_its_pick(desk, provider, part, half):  # noqa: F811
+    """It passed, because the names are compared by their letters, and the page stopped with a program error when it showed the review."""
+    review, (where, name) = _check(desk, EPL, NBA).review, part.split(".")
+    _plan(provider, lambda data: data["picks"][0][where].update({name: f"{data['picks'][0][where][name]} {half}"}))
+    done = _check(desk, EPL, NBA)
+    assert _refused(done) == {EPL["key"]: NOT_READ} and _facts(done) == f"{part}: a text with a broken character"
+    with pytest.raises(W.ReviewOutdated) as e:
+        desk.generate(review, _yes(review), review.fingerprint)
+    assert str(e.value) == f"No code was requested. Arsenal vs Everton: {NOT_READ}"
+    assert "/book" not in provider.paths() and desk.ledger.records() == []
+
+
+@pytest.mark.parametrize("plan", [HALF, f"plan_1{HALF}", "\udde9plan_1", f"\udde9{HALF}"], ids=ascii)
+def test_the_number_of_a_plan_that_can_not_be_written_is_no_plan(desk, provider, plan):  # noqa: F811
+    note = _no_plan(desk, provider, lambda data: data.update(plan_id=plan))
+    assert note == "plan_id: a text with a broken character, expires_at: a time"
+
+
+def test_a_broken_competition_in_the_search_counts_only_if_it_would_be_shown(desk, provider):  # noqa: F811
+    _event(provider, league=f"Premier League {HALF}")
+    done = _check(desk, EPL)                                              # the plan repeats it
+    assert _refused(done) == {EPL["key"]: NOT_READ} and _facts(done) == "event.league: a text with a broken character"
+    _plan(provider, lambda data: data["picks"][0]["event"].pop("league"))
+    assert _refused(_check(desk, EPL)) == {EPL["key"]: NOT_READ}          # the plan has none, so that of the search would be shown
+    _plan(provider, lambda data: data["picks"][0]["event"].update(league="Premier League"))
+    assert [x.league for x in _check(desk, EPL).review.lines] == ["Premier League"]
+
+
+def test_half_of_a_character_where_the_app_reads_nothing_changes_nothing(desk, provider):  # noqa: F811
+    def change(data):
+        data["bookmaker"]["name"] = data["summary"][HALF] = data["picks"][0]["requested"] = data["picks"][1]["next_action"] = HALF
+    _event(provider, score=HALF)
+    _plan(provider, change)
+    _each_has_its_own(_check(desk, EPL, NBA), (EPL, NBA))
+
+
+def test_whole_characters_of_any_language_are_shown_as_they_are(desk, provider):  # noqa: F811
+    _plan(provider, lambda data: (data["picks"][0]["event"].update(league=WHOLE), data["picks"][0]["market"].update(display=WHOLE)))
+    [line] = _check(desk, EPL).review.lines
+    assert line.league == line.market == WHOLE
+
+
+# ---------------------------------------------------------------- whatever passes can be shown
+ODD = (None, True, 0, -1, 10 ** 30, 1e300, "", "x", "NaN", "1E+9999999", HALF, f"Arsenal {HALF}", "0001-01-01T00:00:00Z",
+       "9999-12-31T23:59:59-12:00", [], {}, {"a": HALF})
+
+
+def _as_on_the_page(review: W.Review) -> None:
+    """Writes all that the page shows of a review. What can't be written is a program error there."""
+    texts = [f"{x.market} {x.outcome} {x.line} {x.home} {x.away} {x.league} {x.odds} {kickoff_gh(x.kickoff)}" for x in review.lines]
+    texts.append(f"{review.combined_odds} {review.expires_at.tz_convert('Africa/Accra'):%H:%M:%S}")
+    assert "\n".join(texts).encode("utf-8")
+
+
+@pytest.mark.parametrize("odd", ODD, ids=ascii)
+def test_an_odd_value_in_any_field_is_refused_or_can_be_shown(desk, provider, odd):  # noqa: F811
+    """One field of the three answers of a check after the other holds it."""
+    _check(desk, EPL)
+    asked = {path: body for _, path, body, _ in provider.calls}
+    for path, normal in (("/bookmakers", provider.bookmakers), ("/events/search", provider.search), ("/resolve", provider.resolve)):
+        for i in range(len(_spots(normal(asked[path])))):
+            def answer(body, normal=normal, i=i):
+                where, k = _spots(data := normal(body))[i]
+                where[k] = copy.deepcopy(odd)
+                return Answer(200, data)
+            provider.answers = {path: answer}
+            try:
+                done = _check(desk, EPL)
+            except C.ApiError as e:
+                assert "No code was requested" in str(e)
+            else:
+                assert (done.review is None) == bool(done.problems)
+                if done.review:
+                    _as_on_the_page(done.review)
     assert "/book" not in provider.paths()
 
 

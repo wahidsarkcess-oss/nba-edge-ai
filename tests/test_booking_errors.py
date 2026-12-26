@@ -433,6 +433,17 @@ def test_odds_that_are_too_large_together_are_no_program_error_on_the_page(monke
                    rows=rows, legs=[r["key"] for r in rows])
 
 
+@pytest.mark.parametrize("part", ["plan_id", "event.home", "event.away", "event.league", "market.display"])
+def test_half_of_a_character_is_no_program_error_on_the_page(monkeypatch, fixtures, part):  # noqa: F811
+    """An emoji that was cut in two: the reader of the answers lets it pass, but it can't be written on a page."""
+    def change(data):
+        where, _, name = part.rpartition(".")
+        spot = data["picks"][0][where] if where else data
+        spot[name] = f"{spot[name]} \ud83c"
+    says = ("has no usable plan for a code.",) if part == "plan_id" else ("1 pick did not pass", "be read, so it is refused.")
+    _told_in_words(monkeypatch, fixtures, change, *says, f"{part}: a text with a broken character")
+
+
 def test_a_failed_look_up_is_on_the_page_with_its_details(monkeypatch, fixtures):  # noqa: F811
     _lost(monkeypatch, fixtures)
     _long_ago(monkeypatch, fixtures)

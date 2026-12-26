@@ -83,6 +83,9 @@ PICK = ("event", "market", "outcome", "confidence", "bookable")                 
 _OTHER_SIDE = re.compile(r"\b(women|woman|ladies|femin\w*|frauen|reserves?|youth|u-?\d{2}|under-?\d{2}|srl|simulated|cyber\w*|"
                          r"e-?soccer|e-?football|e-?basketball|esports?|virtual|2k\d*|short football|mini-?football|futsal|\d+x\d+)\b"
                          r"|\((w|r|res)\)", re.IGNORECASE)
+# half of a character (a lone surrogate), as an emoji that was cut in two leaves it: JSON lets it pass, but it can't be written
+_HALF = re.compile("[\ud800-\udfff]")
+_HALVED = "a text with a broken character"
 
 REASONS = {      # statuses of mixed_slip.validate -> what to tell the owner
     "malformed_leg": "This pick is incomplete. Remove it and pick it again.",
@@ -336,6 +339,7 @@ NO_RESULT = "The provider sent no search result for this match, so nothing is kn
 LOOSE = "Ambiguous: the provider only found similar names, not both teams. Refused."
 OTHER_SIDE = "Ambiguous: the bookmaker only has another side or another kind of game under these names: {}. Refused."
 OTHER_ORDER = "The bookmaker lists the two teams the other way round, so home and away can't be trusted. Refused."
+UNREADABLE = "The provider's answer for this pick can't be read, so it is refused."
 
 
 def _asked_for(leg: Leg, question) -> bool:
@@ -465,7 +469,7 @@ def check_pick(f: Found, item: dict) -> Line | Miss:
     """The provider's answer for one pick as a line of the review, if it is exactly the pick that was asked for, else why it is none."""
     leg, status = f.leg, item.get("status")
     if status != "resolved":
-        return Miss(PICK_STATUS.get(str(status), "The provider's answer for this pick can't be read, so it is refused."),
+        return Miss(PICK_STATUS.get(str(status), UNREADABLE),
                     _wrong([("status", status, "resolved", str(status) in PICK_STATUS)]))
     event, market, outcome = _dict(item.get("event")), _dict(item.get("market")), _dict(item.get("outcome"))
     line, wanted = _decimal(market.get("line")), _decimal(leg.line)
@@ -488,8 +492,12 @@ def check_pick(f: Found, item: dict) -> Line | Miss:
         return Miss(PICK_STATUS["not_bookable"])
     if odds is None or not 1 < odds <= MAX_ODDS:
         return Miss("The bookmaker shows no usable odds for this pick. Refused.", f"outcome.odds: {C.word(outcome.get('odds'))}")
-    return Line(leg, str(f.event_id), event["home"], event["away"], str(event.get("league") or f.league),
-                kickoff, str(market.get("display") or leg.market_key), leg.outcome, leg.line, odds)
+    passed = Line(leg, str(f.event_id), event["home"], event["away"], str(event.get("league") or f.league),
+                  kickoff, str(market.get("display") or leg.market_key), leg.outcome, leg.line, odds)
+    shown = {"event.home": passed.home, "event.away": passed.away, "event.league": passed.league, "market.display": passed.market}
+    if halved := [f"{name}: {_HALVED}" for name, text in shown.items() if _HALF.search(text)]:
+        return Miss(UNREADABLE, "; ".join(halved))
+    return passed
 
 
 # ---------------------------------------------------------------- the steps
@@ -580,10 +588,11 @@ class BookingDesk:
             return Preparation(None, tuple(problems), replace(C.about(data), stage=stage, note=f"{len(lines)} of {len(found)} picks passed",
                                                               **gaps))
         plan, expires = data.get("plan_id"), _utc(data.get("expires_at"))
-        if not isinstance(plan, str) or not 0 < len(plan) <= 128 or not _possible(expires):
+        if not isinstance(plan, str) or not 0 < len(plan) <= 128 or _HALF.search(plan) or not _possible(expires):
+            number = _HALVED if isinstance(plan, str) and _HALF.search(plan) else C.kind(plan)
             end = "a time" if _possible(expires) else f"a time in the year {expires.year}" if expires else C.kind(data.get("expires_at"))
             raise C.unusable(data, "the answer of Manage Bet Codes has no usable plan for a code.",
-                             **C.gaps([data], ("plan_id", "expires_at")), note=f"plan_id: {C.kind(plan)}, expires_at: {end}")
+                             **C.gaps([data], ("plan_id", "expires_at")), note=f"plan_id: {number}, expires_at: {end}")
         if data.get("status") != "ready":
             raise C.unusable(data, "the plan of Manage Bet Codes is not ready for a code.", C.VALIDATION, **C.gaps([data], ["status"]),
                              note=f"status: {C.word(data.get('status'))} instead of ready")
