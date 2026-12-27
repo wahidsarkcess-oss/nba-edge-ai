@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import access, saved_requests
+from nba_edge import accumulator as A
 from nba_edge import sportybet_names as N
 from nba_edge.system_operator import freshness
 from nba_edge.ui import cards, fresh, slip
@@ -245,7 +246,9 @@ if len(p.selected):
         if len(p.selected) > show:
             st.button(f"Show more ({len(p.selected) - show:,} left)", key="op_show_more", on_click=_more,
                       args=(request, show), icon=":material/expand_more:")
-    st.caption("In the system's own order, most likely first. Start times are Ghana time."
+    strong = A.strong(p.selected).any()
+    st.caption(("Strong football favourites to win come first, then the most likely." if strong else
+                "In the system's own order, most likely first.") + " Start times are Ghana time."
                + (" The number after @ is a stored bookmaker price, not SportyBet's."
                   if p.selected["price"].notna().any() else ""))
     if len(p.selected) > slip.MAX_LEGS:
@@ -254,8 +257,9 @@ if len(p.selected):
         slip.put_all(p.selected, lambda: _pool(V.POOL_DAYS), "op")
     with st.expander("All details as a table", expanded=len(p.selected) > PAGE, icon=":material/table_rows:"):
         _picks_table(E.selected_table(p))
-        st.caption("Pool rank is each selection's place in the Accumulator Builder's own order (highest system "
-                   "probability first). Nothing is re-ranked or re-scored.")
+        st.caption("Pool rank is each selection's place in the Accumulator Builder's own order ("
+                   + ("strong football favourites to win, then the highest system probability" if strong else
+                      "highest system probability first") + "). Nothing is re-ranked or re-scored.")
 
 with st.expander("Validation", expanded=p.status == "failed", icon=":material/fact_check:"):
     if p.checks:

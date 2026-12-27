@@ -45,6 +45,9 @@ COLS = ["key", "match_key", "sport", "competition", "match", "t", "market", "sid
 NBA_EXTRA = ["value", "beats_market"]
 # whether a college game is on a neutral court (False for other legs): SportyBet can list its teams the other way round
 COLLEGE_EXTRA = ["neutral"]
+# the smallest odds at which a football result is worth taking, by another bookmaker's prices (``lowest_odds``). The pool has this
+# column whenever it has football, and it is empty (NaN) where the number is not known
+LOWEST = "lowest_odds"
 # statuses that make a leg void: 90-minute markets can't be graded after extra time, and in tennis most bookmakers void a match
 # that a player gives up
 NO_RESULT = ("postponed", "cancelled", "final_et", "retired", "defaulted", "walkover")
@@ -293,6 +296,8 @@ def pool(days: int = 5, now: datetime | None = None, db_path: Path | None = None
         out[c] = pd.to_numeric(out[c], errors="coerce")
     for c in ("beats_market", "neutral"):
         out[c] = out[c].eq(True)
+    if out["sport"].eq("Soccer").any():
+        out[LOWEST] = lowest_odds(out, db_path)
     return out.sort_values(["prob", "t"], ascending=[False, True]).reset_index(drop=True)
 
 
@@ -307,6 +312,48 @@ def worth(p: pd.DataFrame) -> pd.Series:
     sides = p["side"] if "side" in p else [None] * len(p)
     goals = np.array([kind(*x) == "Football goals" for x in zip(p["sport"], sides)], dtype=bool)
     return price.where(price.notna() & ~(goals & (price > fair)), fair).round(2)
+
+
+def lowest_odds(p: pd.DataFrame, db_path: Path | None = None) -> pd.Series:
+    """The lowest odds to take for each selection (``price_check.least_odds``), from the newest stored prices of its match in
+    ``league_games``, read once for all matches. NaN for other sports and markets, which were not tested, and where a price is missing."""
+    from nba_edge.price_check import RESULT_PARTS, least_odds
+    out = pd.Series(np.nan, index=p.index, dtype=float)
+    rows = p[p["sport"].eq("Soccer") & p["side"].isin(list(RESULT_PARTS))]
+    if rows.empty:
+        return out
+    ids = sorted({k.partition(":")[2] for k in rows["match_key"]})
+    try:
+        g = read_sql("SELECT league, game_id, ml_home, ml_draw, ml_away FROM league_games WHERE game_id IN "
+                     f"({','.join('?' * len(ids))})", tuple(ids), path=db_path)
+    except Exception:  # noqa: BLE001 - prices are optional
+        return out
+    least = {f"{r.league}:{r.game_id}": least_odds(r.ml_home, r.ml_draw, r.ml_away) for r in g.itertuples(index=False)}
+    out.loc[rows.index] = [least.get(m, {}).get(side, np.nan) for m, side in zip(rows["match_key"], rows["side"])]
+    return out
+
+
+STRONG = (1.10, 1.49)     # the stored odds of a strong football favourite to win
+
+
+def strong(p: pd.DataFrame) -> pd.Series:
+    """Which selections are a strong favourite: a football team to win whose stored bookmaker price is in ``STRONG``. Without a
+    stored price it is none: 1 / the chance never stands in for it. On past matches such picks lost about 1 per 100 staked, double
+    chance about 6."""
+    if p.empty or "side" not in p:
+        return pd.Series(False, index=p.index, dtype=bool)
+    price = pd.to_numeric(p["price"], errors="coerce").astype(float).round(2)
+    return p["sport"].eq("Soccer") & p["side"].isin(["home", "away"]) & price.between(*STRONG)
+
+
+def favourites_first(p: pd.DataFrame) -> pd.DataFrame:
+    """The same selections in another order: the strong favourites (``strong``), the most likely first, and then all others in the
+    order they had. No row is added, dropped or changed. ``pool`` itself keeps its order, because other pages use it."""
+    first = strong(p).to_numpy()
+    if not first.any():
+        return p
+    likely = np.argsort(-p["prob"].to_numpy(dtype=float)[first], kind="stable")
+    return p.iloc[np.concatenate([np.flatnonzero(first)[likely], np.flatnonzero(~first)])]
 
 
 def spread(p: pd.DataFrame, picked: pd.DataFrame | None = None) -> pd.DataFrame:
