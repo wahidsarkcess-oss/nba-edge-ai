@@ -8,6 +8,7 @@ price, confirm the cost, and get the code. The picks of the Builder come in by t
 pool, has changed there, has a chance under 50% or is no longer in the Builder is marked, and nothing is checked before the owner has
 decided about it (``_marks``). The rules are in ``nba_edge.booking.workflow``. Paid requests are written in a private record of their
 own (``nba_edge.booking.ledger``), so that none is sent twice, also after a restart; without that record the page asks for no code.
+How many credits and data lookups are left is asked with a tap of its own (``_usage``): opening the page asks the provider for nothing.
 Nothing here predicts or touches the app's data; nothing signs in to a bookmaker, stakes money or places a bet.
 """
 
@@ -26,6 +27,7 @@ from nba_edge.booking import browse as B
 from nba_edge.booking import client as C
 from nba_edge.booking import ledger as L
 from nba_edge.booking import owner
+from nba_edge.booking import usage as U
 from nba_edge.booking import workflow as W
 from nba_edge.mixed_slip import kickoff_gh
 from nba_edge.ui import cards, glass, slip
@@ -36,6 +38,7 @@ access.require("internal_pages")
 KEY_SECRET = "MBC_API_KEY"
 PICKED, KEPT, PREPARED = "bc_picks", "bc_kept_picks", "bc_prepared"      # the box of the chosen picks, these picks, their check
 NOTICE, LAST = "bc_notice", "bc_last"        # what the last tap came to; the last outcome, in case it could not be saved
+TOLD = "bc_told"                             # what the provider said about the credits and lookups that are left, see _usage()
 DOOR = "_booking_door"                       # what the password form has to remember, see _book()
 FIND, WHEN, SPORT, LEAGUES, SIZE = "bc_find", "bc_when", "bc_sport", "bc_leagues", "bc_size"      # the search and the filters
 FRESH = "bc_fresh"                           # how often "Show all matches" was tapped, see _name()
@@ -180,6 +183,54 @@ def _set_up() -> tuple[W.BookingDesk, list[L.Record]] | None:
         if st.button("Try again", key="bc_retry", icon=":material/refresh:"):
             _reload()
     return None
+
+
+# ---------------------------------------------------------------- what is left at the provider
+def _pot(name: str, pot: U.Pot, note: str = "") -> str:
+    """A card with the number that is left, if the provider tells it in the documented way, and with what else it says about it."""
+    left = "" if pot.left is None else f"{pot.left:,}" if pot.limit is None else f"{pot.left:,} of {pot.limit:,}"
+    others = " · ".join(f"{_e(what)} <b>{_e(x)}</b>".strip() for what, x in pot.others)
+    value = f'<div class="v">{left}</div>' if left else "" if others else '<div class="v na">Not available</div>'
+    return (f'<div class="glass-stat-card"><div class="k">{name}{" left" if left else ""}</div>{value}'
+            + "".join(f'<div class="edge-meta">{x}</div>' for x in (_e(note), others) if x) + "</div>")
+
+
+def _told(told: U.Left) -> None:
+    """The credits, with what they are good for, and the lookups. Those come as the provider has them: its documentation doesn't say how."""
+    n, others = told.codes, told.credits.others or told.lookups.others or told.api.others
+    note = [] if n is None else ["not enough for a code" if not n else f"enough for {n:,} code{'s' if n > 1 else ''}"]
+    note += {U.ONCE: ["free ones, given only once"], U.DAILY: ["new ones at midnight, Ghana time"]}.get(told.credits.period, [])
+    st.html('<div class="glass-stats">' + _pot("Credits", told.credits, " · ".join(note)) + _pot("Data lookups", told.lookups)
+            + (_pot("API plan credits", told.api) if told.api.told else "") + "</div>")
+    old = any(x.at > told.at for x in RECORDS)
+    st.caption(f"As of {kickoff_gh(told.at)}, Ghana time" + (": **before your last request for a code**. Tap Refresh." if old else
+                                                             ". After a check or a code, tap Refresh.")
+               + (" Names in small letters are those of Manage Bet Codes." if others else ""))
+    _facts(told.details.rows())
+
+
+def _usage() -> None:
+    """How many credits and data lookups are left. The provider is asked only after a tap, and what it said stays with its time until the
+    next one. This is one block, whatever is in it, so that the list of matches below keeps its place."""
+    kept = st.session_state.get(TOLD, {})
+    told = kept.get("told")
+    with st.container(key="bc_usage"):
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+            st.markdown("###### Credits and lookups", width="content")
+            tapped = st.button("Refresh" if told else "Show what is left (free)", key="bc_usage_ask",
+                               icon=":material/refresh:" if told else ":material/toll:")
+        if tapped:
+            try:
+                with st.spinner("Asking Manage Bet Codes..."):
+                    kept = {"told": DESK.usage()}
+            except (C.ApiError, owner.NotOwner) as exc:
+                kept = {"told": told, "error": (str(exc), *_more(exc))}
+            st.session_state[TOLD] = kept
+            st.rerun()
+        if "error" in kept:
+            _failed(*kept["error"])
+        if told:
+            _told(told)
 
 
 # ---------------------------------------------------------------- 1. the picks
@@ -509,7 +560,8 @@ def _check(picks: dict[str, str], marked: int, pool: pd.DataFrame, now_print: st
     st.caption("Choose at least one pick first." if not picks else
                f"First decide about the {f'{marked} marked picks' if marked > 1 else 'marked pick'} above." if marked else
                f"Checking makes no code. It uses about {units} of the provider's data lookups, and a few more if its lists are long: "
-               "free up to your plan's limit. Only the Developer and Scale plans charge 1 credit per 50.")
+               "free up to your plan's limit. Only the Developer and Scale plans charge 1 credit per 50. "
+               "[See what you have left](#credits-and-lookups)")
 
 
 def _problems(problems, rows) -> None:
@@ -670,6 +722,7 @@ def page() -> None:
         elif text:
             {"warning": st.warning, "success": st.success}.get(kind, st.info)(text)
             _facts(more[1] if more else ())
+    _usage()
     try:
         pool = V.acc_pool(V.key(), V.POOL_DAYS)              # the one cached pool of every page that shows selections
     except Exception as exc:  # noqa: BLE001 - earlier codes are still shown

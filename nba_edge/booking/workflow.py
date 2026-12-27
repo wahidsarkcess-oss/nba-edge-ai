@@ -44,6 +44,7 @@ from nba_edge import sportybet_names as N
 from nba_edge.booking import client as C
 from nba_edge.booking import ledger as L
 from nba_edge.booking import matching as X
+from nba_edge.booking import usage as U
 from nba_edge.booking.answers import TOO_MUCH, Incomplete
 from nba_edge.booking.ledger import CREATED, FAILED, SENDING, UNKNOWN
 
@@ -681,6 +682,11 @@ class BookingDesk:
     def __init__(self, client: C.ManageBetCodes, guard: Callable[[], None], ledger: L.Ledger,
                  now: Callable[[], datetime] = lambda: datetime.now(UTC)):
         self.client, self.guard, self.ledger, self.now = client, guard, ledger, now
+
+    def usage(self) -> U.Left:
+        """What is left on the owner's account with the provider, right now. Asking costs no credits, and no step does it by itself."""
+        self.guard()
+        return U.read(self.client.usage(), self.now())
 
     def check_bookmaker(self, bookmaker: str) -> C.Details:
         """Raise ``ApiError`` unless the app offers this bookmaker and the provider lists it for search and booking."""

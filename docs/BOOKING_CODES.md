@@ -106,6 +106,24 @@ If one pick is unclear, no code is made: remove that pick and check again. If an
 Everything after the choice belongs to that bookmaker: the matches and prices, the check, your tick, the code, and also a block after a lost
 answer. If you switch, check the selections again. Your picks stay the same. The page remembers the choice until you sign out or reload it.
 
+### See how many credits and lookups you have left
+
+At the top of the page, under **Credits and lookups**, tap **Show what is left**. That asks Manage Bet Codes once and costs nothing. The
+button is called **Refresh** then. The app never asks by itself, so the numbers are from the time that stands below them. If you have asked
+for a code since then, the page says so.
+
+* **Credits left:** how many you have and for how many codes that is enough, also whether they are the free ones, which are given only once,
+  or those of a plan, which are new at midnight, Ghana time.
+* **Data lookups:** what your checks use. The provider's documentation doesn't say how it tells them, so the app shows the provider's own
+  figures under the provider's own names and works nothing out. If the answer has a number that is called "remaining", the page says how
+  many are left. What each plan allows is under "What it costs" below.
+* **API plan credits:** only if you have some, with the Developer or the Scale plan.
+
+**Not available** means that the provider didn't tell it, or not as documented. The small print then names what is missing.
+
+The provider's answer also has your name, a part of your email address, how your keys begin, and your last charges. The app drops all of
+that unread: it reaches neither the page nor the booking record.
+
 ### Find a match
 
 The list holds every match of the Accumulator Builder's pool that has not started, with all its picks of 50% or more, the soonest
@@ -195,6 +213,7 @@ answer. The app tells you about it:
   find it under **Your codes** whenever you open the page, also after a restart, a look-up or the end of a block, and also if the request
   failed or its outcome is unknown. A code that came with a part of the key counts. If the app could not compare all of the answer, the
   warning asks you to compare every pick. A code that came with the whole key is not used: the outcome is unknown then.
+* **When you look at your credits and lookups:** the small print there says the same, and a dash stands in place of the text.
 * **At an older booking:** "This record holds text that looks like your API key" means that an earlier version of the app saved such a
   text. Nothing is wrong with the booking. The app does not show the text and changes nothing in the file, so it is still in
   `booking-ledger.json` in your private repository. If somebody else can open that repository, make a new key on your Manage Bet Codes
@@ -325,13 +344,17 @@ Two things are different with SportyBet there. The matches in its list have the 
 competitions says `"window_days": 7`. See "Known small limits" for what follows from that. The app asks for a match in SportyBet's own
 spelling of the teams first, for example "Man Utd", and in the other one only if that finds nothing. For 1xBet it is the other way round.
 
+Of what is left on your account (read on 2026-12-27) it describes the credits: how many are used, allowed and left, and whether they are
+given once or daily. Of the lookups (`data_metering`) and of the credits of an API plan (`api_credits`) it only says that they are in the
+answer.
+
 No key was available when this was built, so the app follows the documented field names and refuses an answer that looks different. The
 message then names the step and what is different: no code was requested, and the app needs a small change. The first checks with a real
 key were on 2026-12-26. The key was accepted, and the search answered as documented. The app asked for 10 matches per pick then, which was
 too few for three of four picks. When it asked for more, every pick passed with its odds, but the app could not read when the provider's
 plan ends: "expires_at: a text". Most likely that time came without its time zone, which the documentation shows as a Z at the end. Since
 the app reads such a time, a check for 1xBet Ghana has passed and a first code was made. Not seen yet: any answer for SportyBet Ghana, a
-further page of a list, and the look-up of a lost request.
+further page of a list, the look-up of a lost request, and what the provider says about the credits and lookups that are left.
 
 So a time without a time zone counts as UTC, which is Ghana time, but only if it lies where it has to lie then:
 
@@ -388,14 +411,15 @@ new one, because the old one may have held an open request.
 
 ## Where it is in the code
 
-`nba_edge/booking/owner.py` (the owner's password), `browse.py` (finding a match), `client.py` (the six API calls and their errors),
+`nba_edge/booking/owner.py` (the owner's password), `browse.py` (finding a match), `client.py` (the seven API calls and their errors),
 `answers.py` (what every answer has to pass first: its size, and that it doesn't repeat the API key), `matching.py` (whether a match of
-the bookmaker is that of a pick), `workflow.py` (the rules), `ledger.py` (the lasting record), `app_pages/booking_codes.py` (the page)
-and `scripts/booking_password_hash.py` (makes the hash). The tests are `tests/test_booking_owner.py`, `test_booking_browser.py`,
-`test_booking_codes.py`, `test_booking_sportybet.py`, `test_booking_matching.py`, `test_booking_search_results.py`,
-`test_booking_long_lists.py`, `test_booking_plan_end.py`, `test_booking_paid_answers.py`, `test_booking_errors.py`,
-`test_booking_key_in_answers.py`, `test_booking_key_warnings.py`, `test_booking_nested_answers.py`, `test_booking_ledger.py` and
-`test_booking_page.py`. Every call to the provider and to GitHub is mocked there, and the password and the keys are made up.
+the bookmaker is that of a pick), `workflow.py` (the rules), `usage.py` (the credits and lookups that are left), `ledger.py` (the lasting
+record), `app_pages/booking_codes.py` (the page) and `scripts/booking_password_hash.py` (makes the hash). The tests are
+`tests/test_booking_owner.py`, `test_booking_browser.py`, `test_booking_codes.py`, `test_booking_sportybet.py`,
+`test_booking_matching.py`, `test_booking_search_results.py`, `test_booking_long_lists.py`, `test_booking_plan_end.py`,
+`test_booking_paid_answers.py`, `test_booking_errors.py`, `test_booking_key_in_answers.py`, `test_booking_key_warnings.py`,
+`test_booking_nested_answers.py`, `test_booking_usage.py`, `test_booking_ledger.py` and `test_booking_page.py`. Every call to the provider
+and to GitHub is mocked there, and the password and the keys are made up.
 
 `_try()` in the page takes a typed password out of the session, and `_drop_copies()` in `nba_edge/ui/password_gate.py` deletes one
 that was sent twice. `test_booking_page.py` and `test_password_gate.py` check that in Streamlit's own data, where a page can't look.

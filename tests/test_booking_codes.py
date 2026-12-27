@@ -95,11 +95,24 @@ class Provider:
             return planned(json) if callable(planned) else planned
         return Answer(201 if path == "/book" else 200, {
             "/bookmakers": self.bookmakers, "/events/search": self.search, "/resolve": self.resolve,
-            "/book": self.book}[path](json))
+            "/book": self.book, "/usage": self.usage}[path](json))
 
     def bookmakers(self, _):
         flags = {"supports_book": True, "supports_search": True, "supports_resolve": True, "supports_markets": True}
         return {"count": len(NAMES), "bookmakers": [{"key": key, "name": name, **flags} for key, name in NAMES.items()]}
+
+    def usage(self, _, **changes):
+        """The documentation has the names of these parts, and what stands in ``account``, ``regular_credits`` and ``recent_charges``. What
+        stands in the others is made up here."""
+        return {"account": {"id": "ba_7", "name": "Test Person", "email_masked": "te***@example.com", "created_at": "2029-12-20T09:00:00Z"},
+                "charge_order": "regular_first", "plan": {"key": "free"}, "api_credits": {"used": 0, "limit": 0, "remaining": 0},
+                "regular_credits": {"period": "lifetime", "used": 3, "limit": 5, "remaining": 2, "resets_at": None},
+                "data_metering": {"units_today": 12, "daily_cap": 100, "trial": {"units_used": 57, "units": 300,
+                                                                                "ends_at": "2030-01-08T12:00:00Z"}},
+                "recent_charges": {"items": [{"operation_id": "op_7", "action": "book", "credits": 2, "code": "OLD77"}], "total": 2,
+                                   "limit": 1, "offset": 0, "next_offset": 1},
+                "rate_limits": {"minute": {"limit": 10, "used": 1}}, "daily": [], "jobs": {}, "tracks": {},
+                "keys": [{"id": "key_7", "name": "Key of the app", "prefix": KEY[:13], "current": True}], **changes}
 
     def event(self, q, **changes):
         home, away = q["q"].split(" vs ")
@@ -676,8 +689,9 @@ def test_a_code_that_does_not_fit_the_review_comes_with_a_warning(desk, provider
 def test_no_bookmaker_login_and_no_way_to_bet():
     """Beside tests/test_no_bet_placement.py, which reads all of the app: this feature's own surface."""
     public = {n for n in dir(C.ManageBetCodes) if not n.startswith("_")}
-    assert public == {"bookmakers", "search", "resolve", "book", "operation", "operations"}
-    assert {n for n in dir(W.BookingDesk) if not n.startswith("_")} == {"check_bookmaker", "prepare", "generate", "look_up", "clear"}
+    assert public == {"bookmakers", "search", "resolve", "book", "operation", "operations", "usage"}
+    steps = {n for n in dir(W.BookingDesk) if not n.startswith("_")}
+    assert steps == {"check_bookmaker", "prepare", "generate", "look_up", "clear", "usage"}
     import ast
     import re
     for path in [*sorted((ROOT / "nba_edge/booking").glob("*.py")), ROOT / "app_pages/booking_codes.py"]:

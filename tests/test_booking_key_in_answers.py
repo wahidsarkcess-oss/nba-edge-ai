@@ -22,10 +22,11 @@ import requests
 
 from nba_edge.booking import client as C
 from nba_edge.booking import ledger as L
+from nba_edge.booking import usage as U
 from nba_edge.booking import workflow as W
 from tests.test_booking_codes import BOOK, EPL, NBA, NOW, Answer, Clock, _pool, _review, _yes, new_ledger, provider  # noqa: F401
 from tests.test_booking_errors import Headed
-from tests.test_booking_nested_answers import CALLS, SAFE, _documented
+from tests.test_booking_nested_answers import CALLS, SAFE, _documented, _handed_on
 from tests.test_booking_page import (SECRETS, _button, _long_ago, _open, _restart, _session, _started_anew, _text, _tick,  # noqa: F401
                                      fixtures)
 from tests.test_booking_search_results import CITY, _check, _facts, _refused
@@ -165,7 +166,7 @@ def test_a_short_key_or_one_of_another_form_is_found_as_well(provider, key):  # 
 
 def _read_names() -> set[str]:
     """The names of the fields that the app asks an answer for, out of its own code. Two of those found there are not of an answer."""
-    code = "".join(Path(module.__file__).read_text(encoding="utf-8") for module in (C, W))
+    code = "".join(Path(module.__file__).read_text(encoding="utf-8") for module in (C, W, U))
     names = {*re.findall(r'(?:\.get\(|_list\(data, )"(\w+)"', code), *W.NEEDS, *W.EVENT, *W.PICK} - {"competition", "warnings"}
     return {x for x in names if len(x.replace("_", "")) >= 6}
 
@@ -308,7 +309,7 @@ def test_an_ordinary_answer_comes_through_as_it_is(provider):  # noqa: F811
     for path, sent in _documented(provider).items():
         for key in (FAKE, "mbc_test_0123456789abcdef", "mbc_test_9b1f4c7e2a6d8035", "a-key-without-the-usual-beginning"):
             provider.answers = {path: Answer(200, sent)}
-            assert CALLS[path](C.ManageBetCodes(key)) == sent
+            assert CALLS[path](C.ManageBetCodes(key)) == _handed_on(path, sent)
 
 
 def test_an_error_that_shows_the_key_still_says_what_is_wrong(provider):  # noqa: F811
