@@ -24,8 +24,9 @@ A change that keeps meeting other saves is refused ("nothing was saved"), never 
 read back to confirm the change is there. A file that cannot be read is never replaced.
 
 Actual return (phase 4): ``set_return`` records what SportyBet paid for one saved slip with the same read -> change ->
-replace, changing only that slip's ``actual_return``. The pipeline reads this file (``load``) to send one phone
-message when a slip's result comes in; it never writes it.
+replace, changing only that slip's ``actual_return``; ``set_stake`` does the same for the stake, which is often only known
+once the bet is placed. The pipeline reads this file (``load``) to send one phone message when a slip's result comes in; it
+never writes it.
 
 Duplicates: a booking code that is already saved (exactly the same text, removed slips aside) is refused. The same
 selections saved under another code are allowed (re-booking is normal) and reported as a warning.
@@ -415,15 +416,27 @@ def set_return(slip_id: str, amount: float | None) -> dict:
         if value is None or value < 0:
             raise ValueError("The return must be an amount of 0 or more.")
         amount = round(value, 2)
+    return _set(slip_id, "actual_return", amount)
 
+
+def set_stake(slip_id: str, amount: float | None) -> dict:
+    """Record what the user staked on a saved slip, or clear it with ``None``. Changes only that slip's ``stake``."""
+    if amount is not None:
+        amount = M._number(amount)
+        if amount is None or round(amount, 2) <= 0:
+            raise ValueError("The stake must be a positive amount.")
+        amount = round(amount, 2)
+    return _set(slip_id, "stake", amount)
+
+
+def _set(slip_id: str, field: str, amount: float | None) -> dict:
     def change(records: list[dict]) -> list[dict]:
         hit = [r for r in _active(records) if r.get("id") == slip_id]
         if not hit:
             raise StoreError("That slip is no longer saved.")
         for r in hit:
-            r["actual_return"] = amount
+            r[field] = amount
         return records
 
-    back = _change(change, lambda back: any(r.get("id") == slip_id and r.get("actual_return") == amount
-                                            for r in _active(back)))
+    back = _change(change, lambda back: any(r.get("id") == slip_id and r.get(field) == amount for r in _active(back)))
     return next(r for r in back if r.get("id") == slip_id and not r.get("removed_at"))

@@ -35,6 +35,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from itertools import islice, product
 
 import pandas as pd
 
@@ -1053,3 +1054,33 @@ def _words_for(leg: Leg) -> str:
 
 def _count(x) -> int | None:
     return x if type(x) is int else None
+
+
+# ---------------------------------------------------------------- with a finished code
+def usual(code: str) -> bool:
+    """Whether this looks like a booking code."""
+    return re.fullmatch(r"[A-Za-z0-9]{3,32}", code) is not None
+
+
+def sound(record: L.Record) -> bool:
+    """Nothing speaks against this code: the provider has loaded it back, and the app has no warning about it. Only then the picks of the
+    record are surely those of the code, so that it can be sent to somebody, or saved as a slip with these picks."""
+    return record.status == CREATED and record.verified is True and not record.warnings and usual(record.code)
+
+
+def words(pool: pd.DataFrame) -> dict[str, list[tuple[str, str, pd.Timestamp]]]:
+    """{what the booking record calls a pick: the key, side and kick-off of every pick in the pool with these words}, for ``again``."""
+    out: dict[str, list] = {}
+    for r in N.rows(pool.assign(t=pd.to_datetime(pool["t"], utc=True))).to_dict(orient="records"):
+        out.setdefault(f"{r['market']} · {r['match']}", []).append((r["key"], r["side"], r["t"]))
+    return out
+
+
+def again(record: L.Record, named: dict[str, list[tuple[str, str, pd.Timestamp]]], now: datetime) -> tuple[tuple[str, str], ...]:
+    """The picks of a booking as (key, side) pairs, in its order. The record holds only their words, and its fingerprint proves which picks
+    they were: the same teams can meet twice in a month. Nothing if one of them has started, has changed or is not in the pool any more."""
+    ahead = [[(k, side) for k, side, t in named.get(x, ()) if t > pd.Timestamp(now)] for x in record.picks]
+    for picks in islice(product(*ahead), 1024):              # more would only be possible with ten matches or more that are there twice
+        if fingerprint(record.bookmaker, picks) == record.booking:
+            return picks
+    return ()

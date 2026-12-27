@@ -10,6 +10,7 @@ from streamlit.testing.v1 import AppTest
 from nba_edge import accumulator as A
 from nba_edge import mixed_slip as M
 from nba_edge import mixed_slip_store as S
+from nba_edge import share
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = str(ROOT / "app_pages" / "mixed_slip.py")
@@ -523,8 +524,10 @@ def test_saving_a_ready_slip_stores_the_code_and_lists_it(monkeypatch, db_path, 
     assert [x["key"] for x in rec["legs"]] == [NBA["key"], EPL["key"]]
     assert [x["sportybet_odds"] for x in rec["legs"]] == [1.5, 1.8] and rec["legs"][0]["reference_price"] == 1.45
     assert "SB7Q2K" in [c.value for c in at.code]
-    links = [e.proto.url for e in at.get("link_button")]                # opens SportyBet with the code to load
-    assert links == ["https://www.sportybet.com/gh/?shareCode=SB7Q2K"]
+    links = [e.proto.url for e in at.get("link_button")]                # opens SportyBet with the code to load, or WhatsApp
+    picks = ["Boston Celtics to win · Boston Celtics vs New York Knicks", "Over 2.5 · Arsenal vs Everton"]
+    said = share.code("SportyBet Ghana", "SB7Q2K", picks, f"{1.5 * 1.8:.2f}", "https://www.sportybet.com/gh/?shareCode=SB7Q2K")
+    assert links == ["https://www.sportybet.com/gh/?shareCode=SB7Q2K", share.whatsapp(said)]
     text = _text(at)
     assert "Not checked with SportyBet" in text and "No result yet" in text
     legs = next(d.value for d in at.dataframe if "App result (provisional)" in d.value.columns)
@@ -658,6 +661,36 @@ def test_save_return_without_an_amount_changes_nothing(monkeypatch, db_path, _sl
     at.button(key=f"mix_return_save_{rec['id']}").click().run()
     assert any("Type the amount SportyBet paid first" in e.value for e in at.error)
     assert _slips_file.read_text(encoding="utf-8") == before
+
+
+def test_the_stake_can_be_entered_or_changed_later(monkeypatch, db_path):
+    _save(_ready(monkeypatch), "SB7Q2K")                                  # no stake
+    (rec,) = S.load()
+    at, _ = _page(monkeypatch, [NBA, EPL], [])
+    assert not [m for m in at.metric if m.label == "Stake"] and not [b for b in at.button if b.key == f"mix_stake_clear_{rec['id']}"]
+    for amount in (10, 25.5):
+        at.number_input(key=f"mix_stake_{rec['id']}").set_value(amount)
+        at.button(key=f"mix_stake_save_{rec['id']}").click().run()
+        assert not at.exception and f"Saved a stake of {amount:.2f} for booking code SB7Q2K." in _text(at)
+        assert _metric(at, "Stake") == f"{amount:.2f}" and S.load() == [{**rec, "stake": amount}]
+
+
+def test_a_slip_with_a_result_is_not_sent_any_more(monkeypatch, db_path):
+    _save(_ready(monkeypatch), "SB7Q2K")
+    real = M.settle
+    for status, sent in (("pending", True), ("won", False), ("lost", False), ("void", False)):
+        monkeypatch.setattr(M, "settle", lambda records, db_path=None, s=status: [{**r, "status": s} for r in real(records, db_path)])
+        at, _ = _page(monkeypatch, [NBA, EPL], [])
+        assert [e.proto.label for e in at.get("link_button")] == ["Open on SportyBet"] + ["WhatsApp"] * sent
+
+
+def test_stake_entry_is_off_without_the_write_token(monkeypatch, db_path):
+    _save(_ready(monkeypatch), "SB7Q2K", 10)
+    (rec,) = S.load()
+    monkeypatch.setattr(S, "can_save", lambda: False)
+    at, _ = _page(monkeypatch, [NBA, EPL], [])
+    assert at.number_input(key=f"mix_stake_{rec['id']}").disabled
+    assert at.button(key=f"mix_stake_save_{rec['id']}").disabled and at.button(key=f"mix_stake_clear_{rec['id']}").disabled
 
 
 def test_return_entry_is_off_without_the_write_token(monkeypatch, db_path):

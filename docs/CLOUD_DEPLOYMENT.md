@@ -309,6 +309,12 @@ opens Booking Codes, on every page (`slip.booking_bar`). It is only a link: the 
 cost and the confirmation all stay on that page (`docs/BOOKING_CODES.md`). Codes cover football, the NBA and college
 basketball. Legs of other sports are left out of the count ("3 of 5 picks") and named in the Builder and on Booking Codes.
 
+**From a code to the bet.** A finished SportyBet code can be opened on SportyBet, saved in My Slips or sent by WhatsApp, with one tap
+each. The buttons are only addresses that the user's own device opens (`open_code` and `send` in `nba_edge/ui/slip.py`, the text in
+`nba_edge/share.py`): the app places and sends nothing. A slip that comes from Booking Codes is saved with the odds of the code, stands
+first on My Slips until the page is left, and needs no typing. Every saved slip has a field for the stake, for when the bet is placed;
+the app estimates the return with it. The Builder can send its legs by WhatsApp without a code.
+
 The legs stay from page to page, whichever days the Builder's list shows. They also stay on the device for a month after the
 last visit (Safari on an iPhone cuts such cookies to seven days), in one cookie (`edge_legs`) that holds only their keys and
 kick-off times and drops a leg once its game has started. A phone and a computer each have their own. Nothing is stored in

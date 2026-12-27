@@ -224,23 +224,29 @@ code { font-family: var(--edge-mono); }
 
 /* buttons: metallic gold primary, glass secondary */
 button[kind="primary"]:not(:disabled), [data-testid="stBaseButton-primary"]:not(:disabled),
-[data-testid="stBaseButton-primaryFormSubmit"]:not(:disabled) {
+[data-testid="stBaseButton-primaryFormSubmit"]:not(:disabled), [data-testid="stBaseLinkButton-primary"] {
   background: var(--edge-grad-btn) !important; border: none !important; color: var(--edge-on-gold) !important;
   font-weight: 700 !important; letter-spacing: 0.01em;
   box-shadow: 0 10px 24px -14px rgba(212,175,55,0.95), inset 0 1px 0 rgba(255,255,255,0.45);
   transition: transform .15s ease, box-shadow .15s ease, filter .15s ease;
 }
-button[kind="primary"]:not(:disabled) p, [data-testid="stBaseButton-primary"]:not(:disabled) p { color: var(--edge-on-gold) !important; }
-button[kind="primary"]:not(:disabled):hover, [data-testid="stBaseButton-primary"]:not(:disabled):hover {
+button[kind="primary"]:not(:disabled) p, [data-testid="stBaseButton-primary"]:not(:disabled) p,
+[data-testid="stBaseLinkButton-primary"] p { color: var(--edge-on-gold) !important; }
+button[kind="primary"]:not(:disabled):hover, [data-testid="stBaseButton-primary"]:not(:disabled):hover,
+[data-testid="stBaseLinkButton-primary"]:hover {
   filter: brightness(1.08); transform: translateY(-1px);
   box-shadow: 0 14px 28px -14px rgba(255,215,0,0.9), inset 0 1px 0 rgba(255,255,255,0.45); }
-button[kind="secondary"]:not(:disabled), [data-testid="stBaseButton-secondary"]:not(:disabled) {
+button[kind="secondary"]:not(:disabled), [data-testid="stBaseButton-secondary"]:not(:disabled),
+[data-testid="stBaseLinkButton-secondary"] {
   background: var(--edge-glass-2) !important; border-color: var(--edge-glass-line) !important; font-weight: 600 !important;
   box-shadow: var(--edge-highlight); backdrop-filter: var(--edge-blur-soft); -webkit-backdrop-filter: var(--edge-blur-soft);
   transition: border-color .2s ease, color .2s ease; }
-button[kind="secondary"]:not(:disabled):hover, [data-testid="stBaseButton-secondary"]:not(:disabled):hover {
+button[kind="secondary"]:not(:disabled):hover, [data-testid="stBaseButton-secondary"]:not(:disabled):hover,
+[data-testid="stBaseLinkButton-secondary"]:hover {
   border-color: var(--edge-gold-line) !important; color: var(--edge-gold-hi) !important; }
 [data-testid="stBaseButton-tertiary"]:hover p { color: var(--edge-gold-hi); }
+/* the menu of a button: never higher than the room above or below the button, wherever that is. What doesn't fit is scrolled to. */
+[data-testid="stMenuButtonBody"] { max-height: calc(50vh - 3.5rem) !important; max-height: calc(50svh - 3.5rem) !important; }
 
 /* ================================================================ sidebar: a floating glass panel */
 section[data-testid="stSidebar"] { background: transparent !important; border-right: none !important;
@@ -586,7 +592,8 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
   .edge-badge { width: 2rem; height: 2rem; font-size: .64rem; }
 
   /* buttons: comfortable touch targets */
-  [data-testid="stButton"] button, [data-testid="stMenuButton"] button, [data-testid="stDownloadButton"] button { min-height: 2.75rem; }
+  [data-testid="stButton"] button, [data-testid="stMenuButton"] button, [data-testid="stDownloadButton"] button,
+  [data-testid="stLinkButton"] a { min-height: 2.75rem; }
   [data-testid="stMenuButtonBody"] [role="menuitem"] { display: flex; align-items: center; min-height: 2.6rem; }
 
   /* floating glass tab bar: raised above the bottom-right buttons Streamlit Community Cloud draws over the page

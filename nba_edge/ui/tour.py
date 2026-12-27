@@ -30,7 +30,8 @@ PERSONAL_STEPS = (
       "win. Football reaches a month ahead, and you choose the smallest odds per pick. The number on the tab counts your "
       "picked legs, and the gold button above the tabs leads from them to a booking code."), "app_pages/accumulator.py"),
     (":material/receipt:", "My Slips: from the app to SportyBet",
-     "Your legs in SportyBet's own words, to find and tap there. Save the booking code to follow the slip.",
+     ("Your legs in SportyBet's own words, and every slip you have saved. Open its booking code on SportyBet, send it by "
+      "WhatsApp, note your stake and follow it live."),
      "app_pages/mixed_slip.py"),
     (":material/apps:", "More: everything else",
      ("Search for a page or a team, or choose from the list of every page: Risky Picks, Best Markets, Price Check, "
