@@ -9,7 +9,9 @@ import pickle
 import random
 import re
 from dataclasses import fields
+from datetime import UTC, datetime, timedelta
 
+import pandas as pd
 import pytest
 import requests
 
@@ -25,6 +27,8 @@ from tests.test_booking_page import _button, _closed, _enter, _open, _session, _
 
 FREE = {"period": "lifetime", "used": 3, "limit": 5, "remaining": 2, "resets_at": None}
 DAILY = {"period": "daily", "used": 4, "limit": 28, "remaining": 24, "resets_at": "2030-01-06T00:00:00Z"}
+TRIAL = {"trial_units_used": 57, "trial_units_limit": 300, "trial_daily_cap": 100, "trial_days": 14,
+         "trial_started_at": "2029-12-26T08:00:00", "grandfathered": False}
 WHOSE = ("Test Person", "te***", "example.com", "ba_7", "key_7", "Key of the app", KEY[:13], "OLD77", "op_7")      # of the stand-in
 
 
@@ -60,6 +64,8 @@ def test_whose_account_it_is_stays_with_the_client(provider, name):  # noqa: F81
         answer = client.usage()
         assert set(answer) == set(plain) - {*UNREAD["/usage"]} and not [x for x in WHOSE if x in repr(answer)]
         assert not C.about(answer).withheld and U.read(answer, NOW).credits.left == 2
+        told = U.read({**plain, name: held}, NOW)             # and nothing would come of it, should the client ever hand it on
+        assert told == U.read(answer, NOW) and not [x for x in WHOSE if x in repr(told)]
     provider.answers = {"/usage": _wire(_with(plain, _deep(500), name))}      # but no part of an answer may be nested absurdly deep
     with pytest.raises(C.ApiError, match="nested too deeply") as e:
         client.usage()
@@ -110,13 +116,116 @@ def test_without_the_credits_the_rest_is_still_told(provider):  # noqa: F811
     assert "account" not in left.details.others and "keys" not in left.details.others      # not even that there is something
 
 
-# ---------------------------------------------------------------- the lookups
-def test_the_lookups_are_told_in_the_providers_own_words(provider):  # noqa: F811
-    """The documentation doesn't say how they are told, so the app gives no figure a meaning of its own."""
-    left = _left(provider)
-    assert left.lookups.others == (("units today", "12"), ("daily cap", "100"), ("trial units used", "57"), ("trial units", "300"),
-                                   ("trial ends at", "Tue Jan 8 12:00"))
-    assert (left.lookups.left, left.lookups.limit) == (None, None) and left.details == C.Details()
+# ---------------------------------------------------------------- the lookups of a free account
+def test_what_is_left_of_the_free_lookups_is_told(provider):  # noqa: F811
+    """As in the first real answer, whether the names there are those of one object or of one in the other: the page can't show that."""
+    inner = {"units_used": 57, "units_limit": 300, "daily_cap": 100, "days": 14, "started_at": "2029-12-26T08:00:00"}
+    for part in (provider.usage(None)["data_metering"], TRIAL, {"trial": inner, "grandfathered": False}, {"trial": inner}):
+        left = _left(provider, data_metering=part)
+        assert left.lookups == U.Pot(243, 300) and left.trial == U.Trial(datetime(2030, 1, 9, 8, tzinfo=UTC), 100)
+        assert left.details == C.Details() and left.credits.left == 2
+
+
+@pytest.mark.parametrize(("used", "count"), [(0, 300), (1, 299), (299, 1), (300, 0), (305, 0)])
+def test_the_free_lookups_that_are_left_are_all_without_the_used_ones(provider, used, count):  # noqa: F811
+    left = _left(provider, data_metering={**TRIAL, "trial_units_used": used})
+    assert (left.lookups.left, left.lookups.limit) == (count, 300) and left.lookups.told and not left.details.rows()
+
+
+@pytest.mark.parametrize("change", [
+    *({"trial_units_used": x} for x in (None, "57", 57.0, True, -1, 10**9, [57], {})),
+    *({"trial_units_limit": x} for x in (None, "300", 300.0, True, -300, 0, 10**9, [300])),
+    *({"grandfathered": x} for x in (True, None, "no", 0, 1)), {"trial": {"units_used": 58}}, {"trial": {"units_limit": 250}}])
+def test_free_lookups_that_are_told_otherwise_are_not_worked_out(provider, change):  # noqa: F811
+    left = _left(provider, data_metering={**TRIAL, **change})
+    assert (left.lookups.left, left.lookups.limit, left.trial) == (None, None, None) and left.lookups.others
+
+
+def test_free_lookups_are_only_those_of_a_free_account(provider):  # noqa: F811
+    """With a plan the figures of the trial are still there, but they no longer count. How a plan's are told is not known yet."""
+    for credits in (DAILY, {**FREE, "period": "weekly"}, {**FREE, "period": None}, None):
+        left = _left(provider, regular_credits=credits)
+        assert (left.lookups.left, left.trial) == (None, None)
+        assert left.lookups.others == (("units per credit", "50"), ("search daily limit", "100"), ("search monthly limit", "0"),
+                                       ("search units used", "0"), ("pack search units used", "0"), ("trial units used", "57"),
+                                       ("and more", ""))
+    left = _left(provider, api_credits={"plan": "developer", "used": 0, "limit": 1000, "remaining": 1000})      # a plan of another kind
+    assert (left.credits.period, left.lookups.left, left.trial) == (U.ONCE, None, None) and left.lookups.others
+    left = _left(provider, data_metering={**TRIAL, "remaining": 40, "limit": 100})            # the documented names come first
+    assert (left.lookups.left, left.lookups.limit, left.trial) == (40, 100, None)
+
+
+@pytest.mark.parametrize(("begun", "ends"), [
+    ("2029-12-26T08:00:00", datetime(2030, 1, 9, 8, tzinfo=UTC)), ("2029-12-26T08:00:00Z", datetime(2030, 1, 9, 8, tzinfo=UTC)),
+    ("2029-12-26T00:30:00+01:00", datetime(2030, 1, 8, 23, 30, tzinfo=UTC)), ("2029-12-26", datetime(2030, 1, 9, tzinfo=UTC)),
+    (None, None), ("soon", None), (1892966400, None), ("0001-01-01T00:00:00Z", None), ("9999-12-31T23:59:59Z", None), ([], None)])
+def test_when_the_free_lookups_end_is_only_told_with_a_beginning(provider, begun, ends):  # noqa: F811
+    left = _left(provider, data_metering={**TRIAL, "trial_started_at": begun})
+    assert left.trial == U.Trial(ends, 100) and left.lookups == U.Pot(243, 300)
+    assert ends is None or left.trial.ends.tzinfo is UTC                                      # its day is shown, and that is Ghana's
+
+
+@pytest.mark.parametrize("value", [None, "14", 14.0, True, 0, -14, 367, 10**9])
+def test_when_the_free_lookups_end_is_only_told_with_a_number_of_days(provider, value):  # noqa: F811
+    assert _left(provider, data_metering={**TRIAL, "trial_days": value}).trial == U.Trial(None, 100)
+    if value != 14:                                           # 367 a day is as good as 100
+        a_day = value if type(value) is int and 0 < value < 10**9 else None
+        assert _left(provider, data_metering={**TRIAL, "trial_daily_cap": value}).trial.a_day == a_day
+
+
+def test_after_their_time_no_free_lookups_are_left(provider):  # noqa: F811
+    """The provider refuses then, however many have not been used."""
+    for seconds, count in ((1, 243), (0, 0), (-1, 0), (-86_400, 0)):
+        begun = NOW + timedelta(seconds=seconds) - timedelta(days=14)
+        left = _left(provider, data_metering={**TRIAL, "trial_started_at": begun.isoformat()})
+        assert left.lookups == U.Pot(count, 300) and left.trial.ends == NOW + timedelta(seconds=seconds)
+
+
+# ---------------------------------------------------------------- the lookups of a plan, and all figures
+def test_the_list_has_every_figure(provider):  # noqa: F811
+    """So that one picture of it shows what the app can't read yet: how a plan's lookups are told, and those of today."""
+    rows = [{"date": "2030-01-04", "units": 100}, {"date": "2030-01-05", "units": 27, "codes": {"made": 0}}, "2030-01-05", 5, None, []]
+    left = _left(provider, daily=rows, plan={"key": "free", "renews_at": None}, rate_limits={"search": {"per_day": 100, "left_today": 73}},
+                 tracks={"active": 0}, jobs=None)
+    assert left.figures == (
+        ("plan key", "free"), ("plan renews at", "–"), ("units per credit", "50"), ("search daily limit", "100"),
+        ("search monthly limit", "0"), ("search units used", "0"), ("pack search units used", "0"), ("trial units used", "57"),
+        ("trial units limit", "300"), ("trial daily cap", "100"), ("trial days", "14"), ("trial track grace hours", "24"),
+        ("trial started at", "Wed Dec 26 8:00 (time zone not told)"), ("grandfathered", "no"), ("today date", "Sat Jan 5"),
+        ("today units", "27"), ("today codes made", "0"), ("rate limits search per day", "100"), ("rate limits search left today", "73"),
+        ("regular credits period", "lifetime"),
+        ("regular credits used", "3"), ("regular credits limit", "5"), ("regular credits remaining", "2"),
+        ("regular credits resets at", "–"), ("api credits used", "0"), ("api credits limit", "0"), ("api credits remaining", "0"),
+        ("tracks active", "0"))
+
+
+@pytest.mark.parametrize(("rows", "shown"), [
+    ([{"day": "2030-01-05T00:00:00Z", "units": 27}], (("today day", "Sat Jan 5 0:00"), ("today units", "27"))),
+    ([{"date": "2030-01-05", "kind": "search", "n": 20}, {"date": "2030-01-05", "kind": "resolve", "n": 7}], (
+        ("today date", "Sat Jan 5"), ("today kind", "search"), ("today n", "20"), ("today date", "Sat Jan 5"), ("today kind", "resolve"),
+        ("today n", "7"))),
+    ([{"day": n, "units": 9 * n} for n in range(1, 6)], (
+        ("daily 1 day", "1"), ("daily 1 units", "9"), ("daily 5 day", "5"), ("daily 5 units", "45"))),
+    ([{"date": "2030-01-04", "units": 9}], (("daily 1 date", "Fri Jan 4"), ("daily 1 units", "9"))),
+    ([27, 9], (("daily 1", "27"), ("daily 2", "9"))), ([["2030-01-05", 27]], (("daily 1 1", "Sat Jan 5"), ("daily 1 2", "27"))),
+    ([{"units": 10**4_000}, {"date": "2030-01-05", "units": 10**4_000}], (("today date", "Sat Jan 5"), ("today units", "a number"))),
+    ([None, None], ()), ([], ()), (None, ()), ({"date": "2030-01-05"}, ()), ("2030-01-05", ()), (27, ())])
+def test_the_list_shows_today_or_how_the_days_are_told(provider, rows, shown):  # noqa: F811
+    figures = _left(provider, daily=rows).figures
+    assert tuple(x for x in figures if x[0].startswith(("today", "daily"))) == shown
+    assert figures == (*figures[:13], *shown, *_left(provider, daily=None).figures[13:])
+
+
+def test_a_part_that_is_not_there_leaves_no_line(provider):  # noqa: F811
+    left = _left(provider, plan="free", data_metering=None, api_credits=None, rate_limits=None, tracks=None, jobs=None, daily=None)
+    assert left.figures[0] == ("plan", "free") and len(left.figures) == 6
+
+
+def test_the_list_of_all_figures_has_an_end(provider):  # noqa: F811
+    for n in (59, 60, 61, 5_000):
+        figures = _left(provider, data_metering=list(range(n)), **dict.fromkeys(
+            ("plan", "regular_credits", "api_credits", "rate_limits", "tracks", "jobs", "daily"))).figures
+        assert len(figures) == min(n, 61) and (figures[-1] == ("and more", "")) == (n > 60) and ("59", "58") in figures
 
 
 def test_lookups_that_are_left_are_called_so_only_with_the_documented_names(provider):  # noqa: F811
@@ -148,17 +257,18 @@ def test_a_value_is_shown_as_a_figure_a_time_or_a_word_and_a_text_only_as_one(pr
 def test_names_are_shown_only_if_they_look_like_names(provider):  # noqa: F811
     part = {"per_day": 1, "<b>x</b>": 2, "day 1": 3, "x" * 41: 4, "Müller": 5, "": 6, "a": {"b_c": {"d": 7}}, "list": [8, [9]],
             "mbc_live_QQ7zz": 10}
-    left = _left(provider, data_metering=part)
-    assert left.lookups.others == (("per day", "1"), *(("another field", str(n)) for n in range(2, 7)), ("a b c d", "7"),
-                                   ("list 1", "8"), ("list 2 1", "9"), ("another field", "10"))
+    left = _left(provider, data_metering=part, plan=None)
+    assert left.figures[:10] == (("per day", "1"), *(("another field", str(n)) for n in range(2, 7)), ("a b c d", "7"),
+                                 ("list 1", "8"), ("list 2 1", "9"), ("another field", "10"))
+    assert left.lookups.others == (*left.figures[:6], ("and more", ""))
     assert _left(provider, data_metering={"a" * 40: {"b" * 40: 1}}).lookups.others == ((f"{'a' * 40} {'b' * 19}", "1"),)
     assert _left(provider, data_metering=88).lookups.others == (("", "88"),)
 
 
 def test_a_long_list_is_cut_and_says_so(provider):  # noqa: F811
-    for n in (11, 12, 13, 5_000):
+    for n in (5, 6, 7, 5_000):
         others = _left(provider, data_metering={"units": list(range(n))}).lookups.others
-        assert len(others) == min(n, 13) and (others[-1] == ("and more", "")) == (n > 12) and ("units 11", "10") in others
+        assert len(others) == min(n, 7) and (others[-1] == ("and more", "")) == (n > 6) and ("units 5", "4") in others
 
 
 # ---------------------------------------------------------------- the credits of an API plan
@@ -222,7 +332,7 @@ def test_a_text_that_looks_like_the_key_is_left_out_and_that_is_told(provider): 
 
 def _anything(r: random.Random, depth: int = 0):
     """A JSON value that nobody would expect."""
-    names = ("remaining", "limit", "period", "used", "resets_at", "units", "daily_cap", "x y", "", SECRET[:7], "<i>")
+    names = ("remaining", "limit", "period", "used", "resets_at", "units", "daily_cap", "x y", "", SECRET[:7], "<i>", *TRIAL)
     if depth < 4 and r.random() < .45:
         held = [_anything(r, depth + 1) for _ in range(r.randrange(5))]
         return held if r.random() < .4 else {r.choice(names): x for x in held}
@@ -231,10 +341,12 @@ def _anything(r: random.Random, depth: int = 0):
 
 def test_no_answer_is_a_program_error_and_nothing_else_of_it_comes_out(provider):  # noqa: F811
     """What is shown of any answer: figures, times and words, never a sentence, a sign of HTML or a part of the key."""
-    r, client, told = random.Random(70), C.ManageBetCodes(FAKE), 0
+    r, client, told, free = random.Random(70), C.ManageBetCodes(FAKE), 0, 0
     for _ in range(3_000):
-        answer = {name: _anything(r) for name in ("regular_credits", "data_metering", "api_credits", "plan", "account", "keys")
+        answer = {name: _anything(r) for name in ("regular_credits", "data_metering", "api_credits", "plan", "daily", "account", "keys")
                   if r.random() < .9}
+        if r.random() < .5:                                   # and those that are nearly as usual
+            answer |= {"regular_credits": FREE, "data_metering": {**TRIAL, r.choice(list(TRIAL)): _anything(r, 3)}}
         provider.answers = {"/usage": Answer(200, answer)}
         try:
             left = U.read(client.usage(), NOW)
@@ -245,12 +357,17 @@ def test_no_answer_is_a_program_error_and_nothing_else_of_it_comes_out(provider)
         for pot in (left.credits, left.lookups, left.api):
             assert pot.left is None or type(pot.left) is int and 0 <= pot.left < 10**9
             assert pot.limit is None or type(pot.limit) is int and pot.limit >= pot.left
-            assert pot.period in ("", U.ONCE, U.DAILY) and len(pot.others) <= 13
-            for text in (x for pair in pot.others for x in pair):
-                assert re.fullmatch("[A-Za-z0-9 ,.:+()–?/_-]{0,70}", text) and SECRET[:7].casefold() not in text.casefold(), text
+            assert pot.period in ("", U.ONCE, U.DAILY) and len(pot.others) <= 7
+        assert len(left.figures) <= 61
+        for text in (x for pair in (*left.credits.others, *left.lookups.others, *left.api.others, *left.figures) for x in pair):
+            assert re.fullmatch("[A-Za-z0-9 ,.:+()–?/_-]{0,70}", text) and SECRET[:7].casefold() not in text.casefold(), text
+        if left.trial:
+            free += 1
+            assert left.credits.period == U.ONCE and 0 <= left.lookups.left <= left.lookups.limit
+            assert left.trial.ends is None or left.trial.ends > NOW or left.lookups.left == 0
         assert left.codes is None or left.codes == left.credits.left // 2
         assert pickle.loads(pickle.dumps(left)) == left and left.details.rows() == tuple(left.details.rows())
-    assert told > 1_000
+    assert told > 1_000 and free > 500
 
 
 # ---------------------------------------------------------------- the page
@@ -277,15 +394,53 @@ def test_one_tap_is_one_question_and_the_numbers_stay(monkeypatch, fixtures):  #
     assert fixtures.paths() == ["/usage"] and at.button(key="bc_usage_ask").label == "Refresh" and not at.error
     for _ in range(2):
         text = _text(at)
-        for says in ("Credits left", "2 of 5", "enough for 1 code · free ones, given only once", "Data lookups", "daily cap <b>100</b>",
-                     "trial units used <b>57</b>", "Ghana time. After a check or a code, tap Refresh.",
-                     "Names in small letters are those of Manage Bet Codes."):
+        for says in ("Credits left", "2 of 5", "enough for 1 code · free ones, given only once", "Data lookups left", "243 of 300",
+                     f"free trial until {_day(11)}, at most 100 a day", "Ghana time. After a check or a code, tap Refresh."):
             assert says in text, says
-        assert "Data lookups left" not in text and "API plan credits" not in text and "Details for support" not in text
+        assert "Names in small letters" not in text and "API plan credits" not in text and "Details for support" not in text
         at.button(key="bc_check").click().run()               # another tap asks for other things, and not for this
         assert "/usage" not in fixtures.paths()[1:]
     kept = repr(_session(at)) + _text(at)
     assert not [x for x in (*WHOSE, KEY) if x in kept] and pickle.dumps(_session(at))
+
+
+def _day(days: int) -> str:
+    t = pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=days)
+    return f"{t:%a %b} {t.day}"
+
+
+def test_the_other_figures_are_in_a_list_that_opens(monkeypatch, fixtures):  # noqa: F811
+    at = _open(monkeypatch)
+    assert not at.expander
+    [box] = _ask(at).expander
+    [html] = box.get("html")
+    assert box.label == "All figures of Manage Bet Codes" and not box.proto.expanded
+    for says in ("search daily limit <b>100</b>", "trial units used <b>57</b>", "grandfathered <b>no</b>", "regular credits used <b>3</b>"):
+        assert says in html.value and _text(at).count(says) == 1, says
+
+
+@pytest.mark.parametrize(("change", "count", "says"), [
+    ({"trial_units_used": 300}, "0 of 300", "the free trial is used up, so a check needs a plan now"),
+    ({"trial_started_at": "2026-01-02T08:00:00"}, "0 of 300", "the free trial ended on Fri Jan 16, so a check needs a plan now"),
+    ({"trial_started_at": "2026-01-02T08:00:00", "trial_units_used": 300}, "0 of 300", "the free trial ended on Fri Jan 16"),
+    ({"trial_started_at": None}, "243 of 300", "free trial, at most 100 a day"),
+    ({"trial_daily_cap": None}, "243 of 300", "free trial until"),
+    ({"trial_started_at": None, "trial_daily_cap": 0}, "243 of 300", "free trial</div>")])
+def test_why_no_free_lookups_are_left_is_told(monkeypatch, fixtures, change, count, says):  # noqa: F811
+    plain = fixtures.usage(None)["data_metering"]
+    fixtures.answers["/usage"] = Answer(200, fixtures.usage(None, data_metering={**plain, **change}))
+    text = _text(_ask(_open(monkeypatch)))
+    assert count in text and says in text and ("needs a plan" in text) == count.startswith("0")
+    assert ("a day" in text) == ("a day" in says) and "Not available" not in text
+
+
+def test_the_lookups_of_a_plan_come_in_the_providers_own_words(monkeypatch, fixtures):  # noqa: F811
+    fixtures.answers["/usage"] = Answer(200, fixtures.usage(None, regular_credits=DAILY))
+    text = _text(_ask(_open(monkeypatch)))
+    for says in ("24 of 28", "Data lookups</div>", "search daily limit <b>100</b> · search monthly limit <b>0</b>", "and more",
+                 "Names in small letters are those of Manage Bet Codes."):
+        assert says in text, says
+    assert "Data lookups left" not in text and "of 300" not in text and "free trial" not in text
 
 
 def test_refresh_brings_the_new_numbers(monkeypatch, fixtures):  # noqa: F811
@@ -401,9 +556,10 @@ def test_the_panel_writes_every_text_as_a_text(monkeypatch, fixtures):  # noqa: 
     """No name or value gets this far that could be HTML. Should one ever do, it must be nothing but a text."""
     at = _open(monkeypatch)
     others = (("<img src=x>", "<i>1</i>"),)
-    at.session_state["bc_told"] = {"told": U.Left(NOW, U.Pot(others=others), U.Pot(3, 5, "", others), U.Pot(others=others))}
+    pot = U.Pot(others=others)
+    at.session_state["bc_told"] = {"told": U.Left(NOW, pot, U.Pot(3, 5, "", others), api=pot, figures=others)}
     text = _text(at.run())
-    assert text.count("&lt;img src=x&gt; <b>&lt;i&gt;1&lt;/i&gt;</b>") == 3 and "<img" not in text and "<i>1" not in text
+    assert text.count("&lt;img src=x&gt; <b>&lt;i&gt;1&lt;/i&gt;</b>") == 4 and "<img" not in text and "<i>1" not in text
     assert "Data lookups left" in text and "3 of 5" in text and "Credits left" not in text
 
 
@@ -435,5 +591,6 @@ def test_a_blocked_booking_stays_blocked(monkeypatch, fixtures):  # noqa: F811
 
 def test_there_is_no_place_for_whose_account_it_is():
     """A new field here needs a second thought: what is in it can reach the page and the session."""
-    assert {f.name for f in fields(U.Left)} == {"at", "credits", "lookups", "api", "details"}
+    assert {f.name for f in fields(U.Left)} == {"at", "credits", "lookups", "trial", "api", "figures", "details"}
     assert {f.name for f in fields(U.Pot)} == {"left", "limit", "period", "others"}
+    assert {f.name for f in fields(U.Trial)} == {"ends", "a_day"}

@@ -49,10 +49,12 @@ def _started_anew(monkeypatch):
 
 @pytest.fixture
 def fixtures(provider):  # noqa: F811 - the imported fixture
-    """The provider with today's times: its matches start when the app's do, and its plans last ten minutes."""
+    """The provider with today's times: its matches start when the app's do, its plans last ten minutes, and the free trial began three
+    days ago."""
     normal = provider.event
     provider.event = lambda q, **k: normal(q, **{"kickoff": SOON.isoformat(), **k})
     provider.expires = (pd.Timestamp.now(tz="UTC") + pd.Timedelta(minutes=10)).isoformat()
+    provider.trial = f"{pd.Timestamp.now(tz='UTC') - pd.Timedelta(days=3):%Y-%m-%dT%H:%M:%S}"
     return provider
 
 

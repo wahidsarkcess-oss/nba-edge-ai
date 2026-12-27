@@ -195,17 +195,33 @@ def _pot(name: str, pot: U.Pot, note: str = "") -> str:
             + "".join(f'<div class="edge-meta">{x}</div>' for x in (_e(note), others) if x) + "</div>")
 
 
+def _trial(told: U.Left) -> str:
+    """How long the lookups of a free account last, or why there are none left."""
+    if told.trial is None:
+        return ""
+    ends, a_day = told.trial.ends, told.trial.a_day
+    day = f"{ends:%a %b} {ends.day}" if ends else ""
+    if ends and ends <= told.at:
+        return f"the free trial ended on {day}, so a check needs a plan now"
+    if not told.lookups.left:
+        return "the free trial is used up, so a check needs a plan now"
+    return "free trial" + (f" until {day}" if day else "") + (f", at most {a_day:,} a day" if a_day else "")
+
+
 def _told(told: U.Left) -> None:
-    """The credits, with what they are good for, and the lookups. Those come as the provider has them: its documentation doesn't say how."""
+    """The credits, with what they are good for, and the lookups. Those of a plan come as the provider has them: nobody knows yet how it
+    tells them. The list has all figures, so that a picture of it shows what is still unknown."""
     n, others = told.codes, told.credits.others or told.lookups.others or told.api.others
     note = [] if n is None else ["not enough for a code" if not n else f"enough for {n:,} code{'s' if n > 1 else ''}"]
     note += {U.ONCE: ["free ones, given only once"], U.DAILY: ["new ones at midnight, Ghana time"]}.get(told.credits.period, [])
-    st.html('<div class="glass-stats">' + _pot("Credits", told.credits, " · ".join(note)) + _pot("Data lookups", told.lookups)
+    st.html('<div class="glass-stats">' + _pot("Credits", told.credits, " · ".join(note)) + _pot("Data lookups", told.lookups, _trial(told))
             + (_pot("API plan credits", told.api) if told.api.told else "") + "</div>")
     old = any(x.at > told.at for x in RECORDS)
     st.caption(f"As of {kickoff_gh(told.at)}, Ghana time" + (": **before your last request for a code**. Tap Refresh." if old else
                                                              ". After a check or a code, tap Refresh.")
                + (" Names in small letters are those of Manage Bet Codes." if others else ""))
+    with st.expander("All figures of Manage Bet Codes"):
+        st.html("".join(f'<div class="edge-meta">{_e(what)} <b>{_e(x)}</b></div>' for what, x in told.figures))
     _facts(told.details.rows())
 
 
