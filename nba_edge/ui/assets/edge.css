@@ -378,6 +378,25 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-live-now { display: flex; flex-direction: column; align-items: flex-end; gap: 0.2rem; text-align: right; }
 .edge-live-score { font-family: var(--edge-heading); font-size: 1.3rem; font-weight: 700; line-height: 1.1;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* a slip from anywhere: the same rows, with what to look at under each pick */
+.st-key-sc_legs { gap: 0; max-width: 46rem; }
+[class*="st-key-sc_leg_"] { gap: 0.45rem; padding-bottom: 0.55rem; }
+[class*="st-key-sc_leg_"] + [class*="st-key-sc_leg_"] { border-top: 1px solid var(--edge-glass-line-soft); }
+[class*="st-key-sc_leg_"] .edge-live-leg { border-top: 0; padding-bottom: 0; align-items: start; }
+.edge-check-note { color: var(--edge-gold-hi); font-size: 0.82rem; margin-top: 0.2rem; }
+.edge-when { white-space: nowrap; }
+/* what saved slips lost on: the share that lost as a bar, the share that the chances said as a mark on it */
+.edge-losses { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); gap: 0.9rem 2rem; }
+.edge-loss { min-width: 0; }
+.edge-loss-head { display: flex; justify-content: space-between; align-items: baseline; gap: 0.8rem; }
+.edge-loss-head > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.edge-loss-head > :last-child:not(:first-child) { flex: none; font-variant-numeric: tabular-nums; }
+.edge-loss-bar { position: relative; height: 6px; margin: 0.35rem 0; border-radius: 999px; background: rgba(255,255,255,0.09); }
+.edge-loss-bar span { display: block; height: 100%; min-width: 2px; border-radius: 999px; background: var(--edge-gold); }
+.edge-loss-bar.red span { background: var(--edge-red); }
+.edge-card.edge-limit { gap: 0.2rem; max-width: 46rem; }
+.edge-loss-bar i { position: absolute; top: -4px; width: 2px; height: 14px; margin-left: -1px; border-radius: 1px; background: var(--edge-text);
+  box-shadow: 0 0 0 2px var(--edge-bg); }
 [class*="st-key-acc_row_"], [class*="st-key-acc_mine_"], [class*="st-key-bc_row_"], [class*="st-key-bc_mine_"] {
   padding-bottom: 0.7rem; border-bottom: 1px solid var(--edge-glass-line-soft); }
 :is([class*="st-key-acc_row_"], [class*="st-key-acc_mine_"], [class*="st-key-bc_row_"], [class*="st-key-bc_mine_"])

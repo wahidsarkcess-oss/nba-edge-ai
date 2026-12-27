@@ -13,17 +13,24 @@ pasted and is never checked with SportyBet.
 
 The slip of a code made on Booking Codes needs none of that: a tap on "Save in My Slips" there leads here, and
 ``_new_code`` saves it. The stake can be typed in later for every saved slip, once the bet is placed.
+
+The user can set an amount for a week: the page adds up the stakes typed in and warns (``nba_edge.betting_limit``). It
+never blocks a save.
 """
+
+from datetime import UTC, datetime
 
 import pandas as pd
 import streamlit as st
 
 from nba_edge import access
 from nba_edge import accumulator as A
+from nba_edge import betting_limit as B
 from nba_edge import mixed_slip as M
 from nba_edge import mixed_slip_store as S
 from nba_edge import share
 from nba_edge import sportybet_names as N
+from nba_edge.ui import cards
 from nba_edge.ui import slip as picked_legs
 from nba_edge.ui import terminal_view as V
 
@@ -49,6 +56,7 @@ PICKS, CHANGED = "mix_pick_sides", "mix_pick_changes"
 # Saving: the booking code and stake fields, a note for the next run (clear the fields, show what happened) and the
 # slip that was just saved (a second tap of Save after the fields were cleared is ignored, not an error).
 CODE, STAKE, CLEAR, NOTICE, JUST_SAVED = "mix_booking_code", "mix_stake", "mix_clear_fields", "mix_notice", "mix_just_saved"
+LIMIT = "mix_limit"          # the field for the weekly limit
 ON_TOP = "mix_on_top"        # the code that has just come from Booking Codes: its slip is shown first, until the user leaves the page
 NOTICES = {"success": (st.success, ":material/task_alt:"), "info": (st.info, ":material/delete:"),
            "there": (st.info, ":material/inventory_2:"), "failed": (st.error, ":material/error:")}
@@ -243,7 +251,62 @@ def _settled(records: list[dict]) -> tuple[list[dict], bool]:
         return [{**r, "status": None, "legs": [{**leg, "status": None} for leg in r["legs"]]} for r in records], False
 
 
-def _save_section(v: pd.DataFrame, blocked_reason: str | None) -> None:
+# ---------------------------------------------------------------- the weekly betting limit
+@st.cache_data(ttl=600, show_spinner=False)
+def _limit_changes() -> list[dict]:
+    return B.load()
+
+
+def _week(records: list[dict] | None) -> B.Week | None:
+    """The stakes of this week beside the limit; None if one of the two can't be read. The page goes on without it and says so."""
+    if records is None:                                    # that has its own message
+        return None
+    try:
+        return B.week(_limit_changes(), records, datetime.now(UTC))
+    except S.StoreError:
+        st.caption(":material/warning: Your weekly betting limit can't be read right now, so no stake is checked against it.")
+        return None
+
+
+def _too_much(week: B.Week | None, amount, r: dict | None = None) -> None:
+    """A warning beside a stake that is typed in, if it would take the week over the limit. It can be saved all the same."""
+    if week and (over := week.over_with(amount, r)):
+        st.warning(f"This stake takes you GHS {over:,.2f} over your weekly limit of GHS {week.limit:,.2f}.", icon=":material/warning:")
+
+
+def _set_limit(amount: float | None) -> None:
+    try:
+        B.save(amount)
+    except (S.StoreError, ValueError) as exc:
+        st.session_state[NOTICE] = ("failed", f"The weekly limit was not saved. {exc}", None)
+        return
+    _limit_changes.clear()
+    st.session_state.pop(LIMIT, None)
+    said = "The weekly limit is off." if amount is None else f"Your weekly limit is GHS {amount:,.2f}."
+    st.session_state[NOTICE] = ("success", said, None)
+
+
+def _limit_section(week: B.Week | None, can_change: bool) -> None:
+    if week is None:
+        return
+    if week.limit is not None:
+        st.html(cards.week_limit(week))
+    with st.expander("Weekly betting limit" if week.limit is None else "Change the weekly limit", icon=":material/savings:"):
+        st.caption("Set an amount for a week, Monday to Sunday. The app adds up the stakes you type in on this page and warns you when it "
+                   "gets close. It never blocks anything, and it can't see a bet that you don't type in.")
+        with st.container(horizontal=True, vertical_alignment="bottom"):
+            st.number_input("Amount for a week (GHS)", key=LIMIT, value=week.limit, min_value=0.0, max_value=B.HIGHEST, step=5.0,
+                            format="%.2f", width=220, placeholder="e.g. 100.00", disabled=not can_change)
+            if st.button("Save limit", key="mix_limit_save", disabled=not can_change):
+                if st.session_state.get(LIMIT):
+                    _set_limit(st.session_state[LIMIT])
+                    st.rerun()
+                st.error("Type an amount first.", icon=":material/error:")
+            if week.limit is not None:
+                st.button("Turn off", key="mix_limit_off", disabled=not can_change, on_click=_set_limit, args=(None,))
+
+
+def _save_section(v: pd.DataFrame, blocked_reason: str | None, week: B.Week | None = None) -> None:
     st.subheader("Save this slip")
     st.caption("After you book this slip on SportyBet, paste the booking code SportyBet gives you to keep track of "
                "the slip here. The code is saved exactly as you paste it. This page does not check it with SportyBet "
@@ -265,6 +328,7 @@ def _save_section(v: pd.DataFrame, blocked_reason: str | None) -> None:
         st.number_input("Stake (optional)", key=STAKE, value=None, min_value=0.0, step=1.0, format="%.2f",
                         width=160, disabled=not can, help="What you staked on SportyBet, to estimate the return.")
         clicked = st.button("Save slip", key="mix_save", type="primary", disabled=not can)
+    _too_much(week, st.session_state.get(STAKE))
     if not clicked:
         return
     code = st.session_state.get(CODE) or ""
@@ -289,8 +353,8 @@ def _save_section(v: pd.DataFrame, blocked_reason: str | None) -> None:
     st.rerun()
 
 
-def _amount(r: dict, field: str, label: str, can_change: bool, store, needed: str, **kw) -> None:
-    """Type in, change or clear one amount of a saved slip. Nothing else of the slip changes."""
+def _amount(r: dict, field: str, label: str, can_change: bool, store, needed: str, week: B.Week | None = None, **kw) -> None:
+    """Type in, change or clear one amount of a saved slip. Nothing else of the slip changes. ``week``: warn about the limit."""
     key, what = f"mix_{field}_{r['id']}", field
     current = M._number(r.get("actual_return" if field == "return" else field))
     with st.container(horizontal=True, vertical_alignment="bottom"):
@@ -299,6 +363,8 @@ def _amount(r: dict, field: str, label: str, can_change: bool, store, needed: st
         save = st.button(f"Save {what}", key=f"mix_{field}_save_{r['id']}", disabled=not can_change)
         clear = current is not None and st.button(f"Clear {what}", key=f"mix_{field}_clear_{r['id']}",
                                                   disabled=not can_change)
+    if st.session_state.get(key) != current:
+        _too_much(week, st.session_state.get(key), r)
     if not (save or clear):
         return
     amount = None if clear else st.session_state.get(key)
@@ -321,15 +387,15 @@ def _amount(r: dict, field: str, label: str, can_change: bool, store, needed: st
     st.rerun()
 
 
-def _amounts(r: dict, can_change: bool) -> None:
+def _amounts(r: dict, can_change: bool, week: B.Week | None) -> None:
     """What the user staked on this slip, and what SportyBet actually paid for it (0 for a lost slip)."""
-    _amount(r, "stake", "Your stake", can_change, S.set_stake, "Type the amount you staked first.", placeholder="e.g. 10.00",
+    _amount(r, "stake", "Your stake", can_change, S.set_stake, "Type the amount you staked first.", week, placeholder="e.g. 10.00",
             help="What you staked on SportyBet, once the bet is placed. The app estimates the return with it.")
     _amount(r, "return", "Actual return from SportyBet", can_change, S.set_return, "Type the amount SportyBet paid first.",
             placeholder="e.g. 51.60", help="What SportyBet paid out for this slip, 0 if it lost. Replaces the app's estimate.")
 
 
-def _saved_card(r: dict, can_remove: bool) -> None:
+def _saved_card(r: dict, can_remove: bool, week: B.Week | None = None) -> None:
     with st.container(border=True, key=f"mix_saved_{r['id']}"):
         void_leg = any(x.get("status") == "void" for x in r["legs"])
         color, label = RESULT.get(r.get("status"), ("gray", "Result not available"))
@@ -363,7 +429,7 @@ def _saved_card(r: dict, can_remove: bool) -> None:
                 st.metric(f"Return ({note})", _fmt(r["return"]), border=True)
                 if r.get("profit") is not None:
                     st.metric("Profit/loss", _fmt(r.get("profit"), "{:+.2f}"), border=True)
-        _amounts(r, can_remove)
+        _amounts(r, can_remove, week)
         prices = [x.get("sportybet_odds") for x in r["legs"]]
         table = pd.DataFrame({
             "Kick-off (Ghana)": [M.kickoff_gh(x.get("t")) for x in r["legs"]],
@@ -394,7 +460,7 @@ def _saved_card(r: dict, can_remove: bool) -> None:
             st.rerun()
 
 
-def _saved_section(records: list[dict] | None, error: str | None) -> None:
+def _saved_section(records: list[dict] | None, error: str | None, week: B.Week | None = None) -> None:
     st.subheader("Saved slips")
     if error:
         st.error(f"Saved slips can't be read right now, so saving and removing are paused and nothing is "
@@ -410,8 +476,9 @@ def _saved_section(records: list[dict] | None, error: str | None) -> None:
                "SportyBet's settlement, which decides the real result. A slip shows a result only when every leg is "
                "settled. An estimated return assumes SportyBet paid at the odds shown and is never shown for a "
                "slip with a void leg. Type what SportyBet actually paid to replace the estimate.")
+    picked_legs.link(picked_legs.CHECK, "What breaks your slips", ":material/heart_broken:", query_params={"part": "losses"})
     for r in shown:
-        _saved_card(r, S.can_save())
+        _saved_card(r, S.can_save(), week)
 
 
 def _notice() -> None:
@@ -457,17 +524,19 @@ def page() -> None:
         records, error = None, str(exc)
     _notice()
     picked_legs.link(picked_legs.LIVE, "Follow your saved slips live", ":material/scoreboard:")
+    week = _week(records)
+    _limit_section(week, S.can_save())
     first = [r for r in records or [] if r["booking_code"] == st.session_state.get(ON_TOP)]
     if first:
         st.subheader("Your new slip")
-        _saved_card(_settled(first)[0][0], S.can_save())
-    _builder(error, [r for r in records or [] if r.get("made_by") == M.MADE_BY])
+        _saved_card(_settled(first)[0][0], S.can_save(), week)
+    _builder(error, [r for r in records or [] if r.get("made_by") == M.MADE_BY], week)
     others = [r for r in records or [] if r not in first]
     if others or not first:
-        _saved_section(others, error)
+        _saved_section(others, error, week)
 
 
-def _builder(load_error: str | None, booked: list[dict]) -> None:
+def _builder(load_error: str | None, booked: list[dict], week: B.Week | None = None) -> None:
     """The picked legs as a slip to make by hand. ``booked``: the saved slips whose codes were made on Booking Codes."""
     if not LEGS:
         st.info("No legs picked yet. Add legs in the **Accumulator Builder**, then come back here.",
@@ -577,6 +646,6 @@ def _builder(load_error: str | None, booked: list[dict]) -> None:
                "Reference prices come from the app's odds source, not SportyBet. Nothing on this page places a bet "
                "or moves money.")
     if ready:
-        _save_section(v, "Saved slips can't be read right now, so saving is paused." if load_error else None)
+        _save_section(v, "Saved slips can't be read right now, so saving is paused." if load_error else None, week)
 
 page()
