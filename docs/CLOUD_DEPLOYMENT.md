@@ -390,6 +390,24 @@ that lost it, a won one a day after its last game. The page is linked from Home 
 accumulators" and from My Slips, and it opens from the phone message about a slip that is close to winning. It only reads:
 nothing is saved or sent, and SportyBet's settlement decides.
 
+**Check a Slip** takes a slip from anywhere, pasted as text: a tip from WhatsApp, the picks of another AI, the app's own message.
+`nba_edge/slip_text.py` reads it with fixed rules (no AI, no network), and a pick counts only if every word of it is understood:
+"corners over 8.5" and "Arsenal over 1.5" are never taken for the goals of the match. `nba_edge/slip_check.py` then looks for both teams
+among the stored matches and gives the number that the app already has: its own chance from the Builder's pool, or, where it has none,
+what other bookmakers' stored odds stand for without their margin. A pick that it can't place has no number, and the page says why. Weak
+is under 50%, risky under 70%; beside such a pick stands the app's stronger one for the same match, and the safer version of the slip can
+go into the Builder. A booking code can't be looked into: the page only opens it on SportyBet. The text stays in the visit.
+
+Two more parts of the page work with slips. **Long or short** splits the same picks and the same money into one, two, three or four slips
+and into singles, and shows how likely each way is to bring something back, or more than it cost (`nba_edge/slip_split.py`). **Lost
+slips** counts what the finished saved slips lost on: the kind of pick, the competition, the chance and the length, beside what the
+chances let expect (`nba_edge/slip_losses.py`). Under ten picks it draws no conclusion. Both only count; nothing is predicted.
+
+**Weekly betting limit** (My Slips). The user sets an amount, and the page adds up the stakes typed in on slips saved since Monday, Ghana
+time. It says when 80% is reached, when a new stake goes over the limit, and when the limit was raised during the week. It never blocks
+anything, and it knows only what is typed in there. The amounts are in `betting_limit.json`, kept like the saved slips
+(`nba_edge/betting_limit.py`).
+
 **Speed.** The pages share one football table and one pool of the next month (`goals` and `acc_pool` in
 `nba_edge/ui/terminal_view.py`), each worked out at most once in ten minutes. The long list of names in the Builder's "Find a
 leg by name" is only sent when it is opened: a tap on a phone sends less than before, also with a month of matches.

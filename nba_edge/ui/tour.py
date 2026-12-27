@@ -34,8 +34,8 @@ PERSONAL_STEPS = (
       "WhatsApp, note your stake and follow it live."),
      "app_pages/mixed_slip.py"),
     (":material/apps:", "More: everything else",
-     ("Search for a page or a team, or choose from the list of every page: Risky Picks, Best Markets, Price Check, "
-      "Results and all the others."), "app_pages/search.py"),
+     ("Search for a page or a team, or choose from the list of every page: Check a Slip for a tip from WhatsApp, Risky Picks, "
+      "Best Markets, Price Check, Results and all the others."), "app_pages/search.py"),
     (":material/menu:", "Finding your way",
      ("On a phone, these five pages sit in the bar at the bottom. The menu at the top left has them too, with View more "
       "for every other page. Replay this tour any time from the menu."), None),

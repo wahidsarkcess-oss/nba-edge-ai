@@ -100,8 +100,9 @@ PERSONAL_NAV = {
           "combined probability, fair price, combined bookmaker price and a history check."),
         P("app_pages/mixed_slip.py", "My Slips", ":material/receipt:",
           "Mixed SportyBet slip: your Accumulator Builder legs as one basketball + football slip to recreate on SportyBet "
-          "Ghana, with saved slips and booking codes: a copy-ready checklist in SportyBet's own words, SportyBet odds you enter, checks for each leg, your stake, and "
-          "buttons to open a booking code on SportyBet or send it by WhatsApp. Not verified with SportyBet; no bets placed."),
+          "Ghana, with saved slips and booking codes: a copy-ready checklist in SportyBet's own words, SportyBet odds you enter, "
+          "checks for each leg, your stake, a weekly betting limit, and buttons to open a booking code on SportyBet or send it by "
+          "WhatsApp. Not verified with SportyBet; no bets placed."),
         P("app_pages/live_slips.py", "Live Slips", ":material/scoreboard:",
           "Follow your saved slips live: the score of every leg right now and whether it is won, winning, not there yet or "
           "lost, refreshed every 30 seconds while games are on. Free live scores; provisional, read-only."),
@@ -197,6 +198,9 @@ PERSONAL_NAV = {
           "Owner only, with a password of its own: one booking code for picks of the Accumulator Builder, checked at the "
           "bookmaker first. Opens the code on SportyBet, saves it in My Slips or sends it by WhatsApp. Costs provider credits "
           "and asks before it spends them; places no bets."),
+        P("app_pages/slip_check.py", "Check a Slip", ":material/fact_check:",
+          "Paste a slip from SportGPT, WhatsApp or anywhere and see the app's own chance for every pick, which ones are weak and a "
+          "safer version. Also: one long slip or several short ones, and what your saved slips lost on. Read-only."),
     ],
     "Live Centre": [
         P("app_pages/live.py", "Live Matches", ":material/live_tv:",

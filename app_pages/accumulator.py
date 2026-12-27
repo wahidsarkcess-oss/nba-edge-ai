@@ -344,6 +344,8 @@ def build():
     if none := slip.no_codes(legs["sport"]):
         st.caption(f"{none} That leaves out {', '.join(named.loc[~named['sport'].isin(slip.CODES), 'market'])}.")
     slip.link(slip.SPORTYBET, "Put these legs on SportyBet (My Slips)", ":material/receipt:")
+    if len(legs) > 3:
+        slip.link(slip.CHECK, "One long slip or several short ones?", ":material/call_split:", query_params={"part": "split"})
     st.caption("Bookmakers build their margin into every leg, so long accumulators are rarely good value even when "
                "each leg is likely. Combined prices use the prices saved in the data; a real bookmaker's price can "
                "differ.")
@@ -395,6 +397,7 @@ def saved() -> None:
         st.info("No saved accumulators yet. Build one and press Save.", icon=":material/receipt_long:")
         return
     slip.link(slip.LIVE, "Follow your saved slips live", ":material/scoreboard:")
+    slip.link(slip.CHECK, "What breaks your slips", ":material/heart_broken:", query_params={"part": "losses"})
     won = sum(s["status"] == "won" for s in slips)
     lost = sum(s["status"] == "lost" for s in slips)
     with st.container(horizontal=True):

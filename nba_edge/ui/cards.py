@@ -322,6 +322,113 @@ def live_slip(s: dict) -> str:
             f'<div class="edge-live">{"".join(leg(x) for x in s["legs"])}</div></div>')
 
 
+def share(p: float) -> str:
+    """A chance in words that never say more than is known: "under 1%", "4.6%", "75%", "over 99%"."""
+    return "0%" if p <= 0 else "under 1%" if p < .01 else f"{p:.1%}" if p < .0995 else "over 99%" if .995 <= p < 1 else f"{p:.0%}"
+
+
+LEVEL = {"good": ("Good", "green"), "doubtful": ("Risky", "orange"), "weak": ("Weak", "red")}
+STATE = {"won": ("Won", "green"), "lost": ("Lost", "red"), "void": ("Off", "gray"), "ended": ("Over", "gray"),
+         "started": ("Started", "blue"), "unknown": ("Not in the app", "gray"), "which": ("Which match?", "orange"),
+         "day": ("Another day", "orange"), "unread": ("No number", "gray"), "open": ("No number", "gray")}
+
+
+def checked_leg(n: int, x) -> str:
+    """One pick of a checked slip (``slip_check.Checked``): what it was read as, the match in the app, what the slip says, and beside
+    them the chance and how good it is, or why there is none."""
+    from nba_edge import slip_check as K
+    leg, game = x.leg, x.game
+    names = f"{leg.home} vs {leg.away}" if leg.away else leg.home
+    word, color = LEVEL.get(x.level) or STATE[x.state]
+    where = ""
+    if game:
+        start = kickoff_gh(game.t) if game.timed else kickoff_gh(game.t).rpartition(" ")[0]
+        where = (f'<div class="edge-leg-game">{_e(game.match)}</div><div class="edge-meta">{_e(game.competition)} · '
+                 f'<span class="edge-when">{_e(start)}</span></div>')
+    lines = [f"On your slip: {', '.join(filter(None, [names if leg.away or not leg.said else '', leg.said]))}"]
+    if leg.odds:
+        lines.append(f"Pays {leg.odds:.2f}" + (f", fair odds {1 / x.prob:.2f}" if x.prob else ""))
+    notes = [t for t in (x.why, *x.notes) if t]
+    if x.market is not None:
+        notes.append(f"Bookmakers' odds say {x.market:.0%}. They are often right when the two are far apart.")
+    if x.better:
+        notes.append(f"Stronger in this match: {N.row(x.better)['market']}, {float(x.better['prob']):.0%}")
+    now = "" if x.prob is None else (f'<div class="edge-live-score">{share(x.prob)}</div><div class="edge-meta">'
+                                     f'{"App" if x.source == K.APP else "Bookmakers"}</div>')
+    return (f'<div class="edge-live-leg"><div class="edge-live-pick"><div class="edge-leg-pick">{n}. '
+            f'{_e(K.words(x.side, game) or leg.said or names)}</div>{where}'
+            + "".join(f'<div class="edge-meta">{_e(t)}</div>' for t in lines)
+            + "".join(f'<div class="edge-check-note">{_e(t)}</div>' for t in notes)
+            + f'</div><div class="edge-live-now">{now}<span class="edge-chip {color}">{word}</span></div></div>')
+
+
+def slip_way(w, real: bool) -> str:
+    """One way to split the picks (``slip_split.Way``): how often something wins, how often more comes back than was staked, and what it
+    pays. ``real``: the odds are given, not worked out from the chances."""
+    n = len(w.slips)
+    stats = [("It wins", share(w.something)), ("It pays", f"{w.most:,.2f}")] if n == 1 else [
+        ("At least one wins", share(w.something)), ("You make a profit", share(w.ahead)),
+        ("If only one wins", f"from {w.least:,.2f}"), ("If all win", f"{w.most:,.2f}")]
+    back = f'<div class="edge-meta">On average {w.back * 100:.0f} of every 100 staked come back.</div>' if real and w.back <= 1 else ""
+    return (f'<div class="edge-card"><div class="edge-card-head"><div><div class="edge-teams">{_e(w.name)}</div>'
+            f'<div class="edge-meta">GHS {w.stake:,.2f}{"" if n == 1 else " on each"}</div></div></div>'
+            '<div class="edge-stats edge-stats-2">'
+            + "".join(f'<div class="edge-stat"><div class="k">{k}</div><div class="v">{v}</div></div>' for k, v in stats)
+            + f"</div>{back}</div>")
+
+
+VERDICT = {"worse": ("More than expected", "red"), "better": ("Fewer than expected", "green")}
+
+
+def about(count: float) -> str:
+    """An expected number of lost picks: "8", "under 1"."""
+    return "under 1" if count < .95 else f"{count:.0f}"
+
+
+def loss_rows(groups) -> str:
+    """The kinds of pick (``slip_losses.Group``) and how many of each were lost: a bar for the share, and a mark for the share that the
+    app's chances expected. A chip only where the two are clearly apart."""
+    def one(g) -> str:
+        chip, line = "", f"broke {g.broke} slip{'s' if g.broke != 1 else ''}" + (f" ({g.alone} alone)" if g.alone else "")
+        if g.expected is not None:
+            line = f"{about(g.expected)} expected · {line}"
+        if g.verdict in VERDICT:
+            chip = f'<span class="edge-chip {VERDICT[g.verdict][1]}">{VERDICT[g.verdict][0]}</span>'
+        bar = f'<span style="width:{g.share * 100:.0f}%"></span>' if g.lost else ""
+        mark = "" if g.expected is None else f'<i style="left:{g.expected / g.picks * 100:.0f}%"></i>'
+        return (f'<div class="edge-loss"><div class="edge-loss-head"><span>{_e(g.name)}</span><b>{g.lost} of {g.picks} lost</b></div>'
+                f'<div class="edge-loss-bar">{bar}{mark}</div><div class="edge-loss-head edge-meta"><span>{line}</span>{chip}</div></div>')
+    return '<div class="edge-losses">' + "".join(map(one, groups)) + "</div>"
+
+
+LIMIT = {"over": ("Over your limit", "red"), "reached": ("Limit reached", "red"), "near": ("Almost there", "orange")}
+
+
+def week_limit(w) -> str:
+    """The stakes of this week beside the user's own limit (``betting_limit.Week``)."""
+    chip = f'<span class="edge-chip {LIMIT[w.level][1]}">{LIMIT[w.level][0]}</span>' if w.level else ""
+    lines = [f"You are GHS {w.staked - w.limit:,.2f} over. It is best to stop here until Monday." if w.level == "over" else
+             "That was the last of this week's amount. A new week starts on Monday." if w.level == "reached" else
+             f"GHS {w.left:,.2f} left until Sunday night."]
+    if w.without:
+        lines.append(f"{w.without} slip{'s' if w.without > 1 else ''} of this week {'have' if w.without > 1 else 'has'} no stake yet, so "
+                     f"{'they are' if w.without > 1 else 'it is'} not counted.")
+    if w.before:
+        lines.append(f"You raised the limit this week, from GHS {w.before:,.2f}.")
+    return (f'<div class="edge-card edge-limit"><div class="edge-loss-head"><span>Staked this week</span>'
+            f'<b>GHS {w.staked:,.2f} of {w.limit:,.2f}</b></div>'
+            f'<div class="edge-loss-bar {LIMIT[w.level][1] if w.level else ""}">'
+            + (f'<span style="width:{min(1.0, w.staked / w.limit) * 100:.0f}%"></span>' if w.staked else "")
+            + f'</div><div class="edge-loss-head"><div class="edge-meta">{"<br>".join(map(_e, lines))}</div>{chip}</div></div>')
+
+
+def length_rows(lengths) -> str:
+    """How many slips of each length won, from ``slip_losses.Losses.lengths``."""
+    return '<div class="edge-losses">' + "".join(
+        f'<div class="edge-loss"><div class="edge-loss-head"><span>{_e(name)}</span><b>{won} of {n} won</b></div></div>'
+        for name, n, won in lengths) + "</div>"
+
+
 def goal_card(r: dict) -> str:
     """One match of the goals Top 10 (a row of ``goals.top_picks`` with its ``rank``): the pick and its chance first,
     then the match and what to search and tap on SportyBet while it has not started."""

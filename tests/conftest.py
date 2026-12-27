@@ -52,6 +52,12 @@ def _isolated_market_registry(tmp_path, monkeypatch):
     monkeypatch.setenv("NBA_EDGE_MARKET_MODELS_DIR", str(tmp_path / "market_models"))
 
 
+@pytest.fixture(autouse=True)
+def _own_betting_limit(tmp_path, monkeypatch):
+    """My Slips reads the weekly betting limit: tests never see the one that is kept on this machine."""
+    monkeypatch.setenv("NBA_EDGE_BETTING_LIMIT_PATH", str(tmp_path / "betting_limit.json"))
+
+
 @pytest.fixture
 def db_path(tmp_path, monkeypatch) -> Path:
     path = tmp_path / "test.db"
