@@ -9,11 +9,13 @@ from pathlib import Path
 import pandas as pd
 
 from nba_edge import sportybet_names as N
+from nba_edge.system_operator import changes as CH
 from nba_edge.system_operator import constraints as C
 from nba_edge.system_operator import knowledge as K
 from nba_edge.system_operator import names as NM
 from nba_edge.system_operator import parser as P
 from nba_edge.system_operator import proposal as PR
+from nba_edge.system_operator import ready as RY
 from nba_edge.system_operator import saved as SV
 
 API = 7   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
@@ -74,6 +76,105 @@ def run(text: str, now=None, db_path: Path | None = None, pool_fn=None, saved_lo
         return res
     prop = PR.build(c, now=now, db_path=db_path, pool_fn=pool_fn)
     return Result(c.intent, parsed.text, interp, None, parsed.notes, proposal=prop)
+
+
+# ---------------------------------------------------------------- a list that the user goes on changing
+ROW = ["key", "match_key", "sport", "competition", "match", "t", "market", "side", "prob", "price"]
+TRAIL = 30                                 # so many changes can be taken back
+
+
+def talk_about(request: str, res: Result) -> dict | None:
+    """What the page keeps of a list so that it can be changed (``change``), as plain data. None when it is no list of picks."""
+    if res.proposal is None:
+        return None
+    asked = res.proposal.constraints.to_dict()
+    return {"request": request, "base": asked, "constraints": asked, "rows": [], "found": 0, "history": [],
+            "said": [], "ask": None, "pending": None, "new": []}
+
+
+def drawn(p: PR.Proposal, show: int) -> dict:
+    """The picks as the page draws them, for what it keeps: the numbers in a change are their places."""
+    return {"rows": p.selected.head(show)[ROW].to_dict("records"), "found": len(p.selected)}
+
+
+def again(talk: dict, now=None, db_path: Path | None = None, pool_fn=None) -> Result:
+    """The list as changed so far, retrieved again from the current predictions. ``constraints.ConstraintError`` when what the page
+    kept cannot be read, for example after an update of the app."""
+    c = C.from_dict(talk["constraints"])
+    if not talk["history"]:
+        return run(talk["request"], now=now, db_path=db_path, pool_fn=pool_fn)
+    return Result(c.intent, talk["request"], C.describe(c), proposal=PR.build(c, now=now, db_path=db_path, pool_fn=pool_fn))
+
+
+def change(talk: dict, text: str, now=None, db_path: Path | None = None, pool_fn=None) -> tuple[Result, dict]:
+    """One change to a list: what to show, and what the page keeps from now on. The list stays as it was, and the reason is given, when
+    the change cannot be read, when no pick would be left, or when it asks for new picks and none qualifies."""
+    where = {"now": now, "db_path": db_path, "pool_fn": pool_fn}
+    c, rows, past = C.from_dict(talk["constraints"]), talk["rows"], talk["history"]
+    names = NM.catalog(NM.stored_teams(db_path))
+    plain = {**talk, "said": [], "ask": None, "pending": None, "new": []}
+
+    def stays(ask: str | None, pending: dict | None = None, said: tuple = ()) -> tuple[Result, dict]:
+        return again(talk, **where), {**plain, "ask": ask, "pending": pending, "said": list(said)}
+
+    ch = CH.read(text, c, rows, names, talk["pending"])
+    if ch.action == "keep":
+        return stays(None, said=("Nothing was changed.",))
+    if ch.action is not None:                    # undo, reset
+        if not past:
+            return stays("This is the list as you first asked for it, so there is nothing to take back.")
+        back = {**plain, "constraints": past[-1]["constraints"], "history": past[:-1],
+                "said": [f"Back to the list before '{past[-1]['text']}'."]} if ch.action == "undo" else \
+            {**plain, "constraints": talk["base"], "history": [], "said": ["Back to the list as you first asked for it."]}
+        return again(back, **where), back
+    if (ch.unread or CH.is_question(text)) and K.answer(text, **where, names=names) is not None:
+        return stays("That is a question about the app, not a change to this list. Please ask it in the box at the top.")
+    if ch.constraints is None:
+        return stays(ch.ask, ch.pending)
+    p = PR.build(ch.constraints, **where)
+    had = {r["key"]: r for r in rows}
+    got = p.selected[ROW].to_dict("records")
+    new = [r for r in got if r["key"] not in had]
+    hint = " ".join(["", *p.why[:2]]) if p.why else CH.widen_hint(ch.constraints)
+    if rows and not got:
+        return stays(ch.none or f"No pick qualifies then, so the list stays as it was.{hint}")
+    if rows and ch.new and not new:
+        return stays(f"No other {ch.of + ' ' if ch.of else ''}pick qualifies{' to take the place' if ch.swap else ''}, so the list stays "
+                     f"as it was.{' ' + ch.only_out if ch.only_out else ''}{hint}")
+    said = [*ch.said, *_left(ch, p, rows, got)]
+    if ch.constraints.count is None and ch.constraints.reach_odds is None:
+        said.append(f"The list has {len(got):,} pick{'s' * (len(got) != 1)} now" + (f", {talk['found']:,} before." if talk["found"] else "."))
+        new = []
+    elif new and len(new) == len(got) and rows:
+        said.append("All picks are new." if len(got) > 1 else "The pick is new.")
+        new = []
+    elif new:
+        named = "; ".join(f"{x['match']}, {x['market']}" for x in N.rows(pd.DataFrame(new)).to_dict("records")[:3])
+        said.append(f"New: {named}{f' and {len(new) - 3} more' if len(new) > 3 else ''}.")
+        if 0 < len(new) < ch.new:
+            said.append(f"No other {ch.of + ' ' if ch.of else ''}pick qualifies.")
+    elif len(got) == len(rows):
+        said.append("The picks stay the same. The change counts for new ones too.")
+    return Result(ch.constraints.intent, talk["request"], C.describe(ch.constraints), proposal=p), \
+        {**plain, "constraints": ch.constraints.to_dict(), "said": said, "new": [r["key"] for r in new],
+         "history": [*past, {"text": ch.text, "constraints": talk["constraints"]}][-TRAIL:]}
+
+
+def _left(ch: CH.Change, p: PR.Proposal, rows: list[dict], got: list[dict]) -> list[str]:
+    """What to say of the picks that are no longer in the list: with the reason when they should have stayed (their match has started,
+    say), else by name. Those that the change itself named are left to it."""
+    c = ch.constraints
+    named, there = {key for key, _name in c.not_matches}, {r["match_key"] for r in got}
+    gone = [r for r in rows if r["match_key"] not in there and r["match_key"] not in named]
+    out = []
+    for r in gone:
+        if r["key"] in c.keep:
+            why = p.excluded.loc[p.excluded["key"] == r["key"], "reason"]
+            out.append(f"{N.row(r)['match']} is out: {why.iloc[0] if len(why) else 'the app has no pick for it any more.'}")
+    others = list(dict.fromkeys(N.row(r)["match"] for r in gone if r["key"] not in c.keep))
+    if others and (c.count is not None or c.reach_odds is not None) and {r["key"] for r in rows} & {r["key"] for r in got}:
+        out.append(f"Out: {'; '.join(others[:3])}{f' and {len(others) - 3} more' if len(others) > 3 else ''}.")
+    return out
 
 
 def _unread_note(sel: SV.Selection, what: str) -> str | None:

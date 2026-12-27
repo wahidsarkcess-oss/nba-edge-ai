@@ -374,8 +374,9 @@ def test_over_under_beside_other_words():
     assert (c.markets, c.days, c.min_odds, c.max_odds) == (("over_under",), 3, 1.3, 1.6)
     c = _c("Give me 5 legs NBA and over/under goals")
     assert c.sports == ("NBA", "Soccer") and c.open_sports == ("NBA",)
-    for text, ask in (("Give me 5 legs without unders", "Leaving out a market (under goals (any line))"),
-                      ("Give me 4 legs: 2 over 1.5 and 2 over/under", "overlap"),
+    c = _c("Give me 5 legs without unders")
+    assert (c.markets, c.not_markets) == ((), ("unders",))
+    for text, ask in (("Give me 4 legs: 2 over 1.5 and 2 over/under", "overlap"),
                       ("Give me 6 legs, 2 over 1.5", "couldn't tell what '2'")):
         r = P.parse(text)
         assert not r.ok and ask in r.clarification, r.clarification

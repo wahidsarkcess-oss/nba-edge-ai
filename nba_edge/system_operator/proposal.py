@@ -15,6 +15,10 @@ search over
 combinations. "10 odds" without a number of selections (``Constraints.reach_odds``) is the same walk: it ends with the
 selection at which the ones taken are worth that much together.
 
+A list that the user changes ("2 more", "add Arsenal", "replace number 3": ``changes``) is walked the same way, with its own
+picks first (``Constraints.keep``), so that what the user did not mention stays; each still has to qualify. A kind of pick
+that the user adds (``Constraints.including``) is taken up to its number, the other places go to every pick that fits.
+
 A request for a number of selections starts at the Accumulator Builder's smallest odds unless the user says otherwise
 (``Constraints.starts_at``), judged as the Builder does (``accumulator.worth``: the stored price or 1 / the chance, for
 football goals the lower of the two). An odds limit of the user's own is judged by the stored price; without one a
@@ -66,6 +70,7 @@ REASONS = {
     "invalid_prob": "The system probability is missing or invalid.",
     "below_min_prob": "System probability {prob:.1%} is below the {lim:.0%} minimum.",
     "market_not_requested": "Market not requested.",
+    "market_left_out": "A market you left out.",
     "probably_locked": "SportyBet probably locks this winner: its price is under {lim:.2f} or not known.",
     "no_record": "No stored prediction record was found for this selection.",
     "record_settled": "The stored prediction is already settled.",
@@ -102,6 +107,7 @@ REASON_LABELS = {
     "invalid_prob": "System probability missing or invalid",
     "below_min_prob": "System probability below the requested minimum",
     "market_not_requested": "Market not requested",
+    "market_left_out": "A market you left out",
     "probably_locked": "A college winner that SportyBet probably locks",
     "no_record": "No stored prediction record",
     "record_settled": "Stored prediction already settled",
@@ -144,6 +150,7 @@ class Proposal:
     unmet: list[str] = field(default_factory=list)
     disclosures: list[str] = field(default_factory=list)
     leg_checks: pd.DataFrame | None = None
+    why: list[str] = field(default_factory=list)      # of ``unmet``: why a team, league or market asked for has no pick
 
 
 def _price(x) -> tuple[float | None, bool]:
@@ -201,8 +208,11 @@ def _named_without(c: C.Constraints, take: list[dict], excluded: list[dict], now
     """One sentence for each team, league or match named that has no selection in the result, with the reason."""
     out = []
     several = [c.leagues] if len(c.leagues) > 3 else [(k,) for k in c.leagues]       # "English legs": one answer for all
+    added = [k.split("&") for k, _n in c.including]
+    several += [tuple(p[7:].split("+")) for parts in added for p in parts if p.startswith("league:")]
+    teams = list(dict.fromkeys((*c.teams, *(p[5:] for parts in added for p in parts if p.startswith("team:")))))
     groups = [("league", ks, (lambda r, ks=ks: str(r["key"]).partition(":")[0] in ks)) for ks in several]
-    groups += [("team", t, (lambda r, t=t: NM.plays(t, r))) for t in c.teams]
+    groups += [("team", t, (lambda r, t=t: NM.plays(t, r))) for t in teams]
     groups += [("match", m, (lambda r, m=m: NM.plays(m[0], r) and NM.plays(m[1], r))) for m in c.matches]
     empty = [g for g in groups if not any(g[2](r) for r in take)]
     for kind, x, fits in empty[:6]:
@@ -261,22 +271,13 @@ NOT_IN_TIME = frozenset({"unsupported_sport", "sport_not_requested", "name_not_r
                          "other_side", "no_record_screener", "kicked_off", "outside_dates", "outside_hours"})
 
 
-def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None) -> Proposal:
-    c = C.validate(c)
-    now_ts = pd.Timestamp(R._utc(now))
-    w = R.window(c, now_ts.to_pydatetime())
-    pool = R.load_pool(w, now_ts.to_pydatetime(), db_path, pool_fn)
-    excluded: list[dict] = []
-
-    def drop(r: dict, code: str, **kw) -> None:
-        excluded.append({"rank": r["rank"], "key": r["key"], "sport": r.get("sport"), "match": r.get("match"),
-                         "market": r.get("market"), "t": r.get("t"), "prob": r.get("prob"), "price": r.get("price"),
-                         "side": r.get("side"), "reason_code": code, "reason": _reason(code, **kw)})
-
-    # ---- cheap filters, in pool order
-    stage1 = []
+def _asked_for(c: C.Constraints, pool: pd.DataFrame, now_ts: pd.Timestamp, w: R.Window, db_path, drop) -> tuple[list[dict], int]:
+    """The rows of the pool that pass the request's cheap filters, in pool order, and how many of them are college winners that
+    SportyBet probably locks. Every other row goes to ``drop(row, reason code, ...)``."""
+    kept = []
     one_per_match = one_selection_per_match(c)
-    locked = playable.shut(pool, db_path).tolist() if "NCAAB" in c.sports and len(pool) else [False] * len(pool)
+    college = "NCAAB" in c.sports or any(C.kind_sport(k) in ("NCAAB", None) for k, _n in c.including)
+    locked = playable.shut(pool, db_path).tolist() if college and len(pool) else [False] * len(pool)
     shown_locked = 0
     for r, probably_locked in zip(pool.to_dict("records"), locked, strict=True):
         sport = r.get("sport")
@@ -284,14 +285,14 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
             # other pool sports, and football stored without a draw estimate (arrives under the competition's name)
             drop(r, "unsupported_sport", sport=sport)
             continue
-        if sport not in c.sports:
+        extra = c.extra(r) if c.including else []      # wanted for itself: the filters below that it does not fit are not for it
+        if sport not in c.sports and not extra:
             drop(r, "sport_not_requested")
             continue
-        refusal = c.name_refusal(r)
-        if refusal is not None:
+        if (refusal := c.name_refusal_of(r, extra)) is not None:
             drop(r, refusal)
             continue
-        if other := _other_side(c, r):
+        if not extra and (other := _other_side(c, r)):
             drop(r, "other_side", team=other)
             continue
         if r.get("source") not in R.TRACEABLE_SOURCES:
@@ -315,8 +316,9 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         if p < least:
             drop(r, "below_min_prob", prob=p, lim=least)
             continue
-        if not c.wants(sport, r.get("side")):
-            drop(r, "market_not_requested")
+        wants = c.wants(sport, r.get("side"))
+        if c.leaves_out(sport, r.get("side")) or not (wants or extra):
+            drop(r, "market_not_requested" if not wants else "market_left_out")
             continue
         if probably_locked and one_per_match:      # a slip needs picks that can be placed; an open search shows them, and says so
             drop(r, "probably_locked", lim=playable.SHORTEST)
@@ -325,7 +327,55 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         if not _price(r.get("price"))[1]:
             drop(r, "invalid_price")
             continue
-        stage1.append(r)
+        kept.append(r if not c.including else
+                    {**r, "_extra": extra, "_plain": sport in c.sports and c.name_refusal(r) is None and wants
+                     and not _other_side(c, r)})
+    return kept, shown_locked
+
+
+def _refused_price(c: C.Constraints, r: dict, worth: float) -> tuple[str, dict] | None:
+    """The reason a row's odds do not suit the request, or None."""
+    price, _valid = _price(r.get("price"))
+    if price is None and c.price_required(r["sport"]):
+        return "no_price", {}
+    return _outside_odds(c, r, price, worth)
+
+
+def likely(c: C.Constraints, pool: pd.DataFrame, now=None, db_path: Path | None = None) -> list[dict]:
+    """What ``build`` would probably take for a request without numbers per group, from the pool alone: the same filters and
+    order, but no look at the stored records and no checks. Quick enough to try many requests before one is offered
+    (``ready``); it is never shown as a result."""
+    c = C.validate(c)
+    now_ts = pd.Timestamp(R._utc(now))
+    w = R.window(c, now_ts.to_pydatetime())
+    near = pool[(pool["t"] >= w.start) & (pool["t"] < w.end)] if len(pool) else pool
+    rows, _locked = _asked_for(c, near, now_ts, w, db_path, lambda *_a, **_kw: None)
+    out, used, together = [], set(), 1.0
+    for r, worth in zip(rows, A.worth(pd.DataFrame(rows)) if rows else [], strict=True):
+        if len(out) == (c.count or C.MAX_LEGS) or c.reach_odds is not None and together >= c.reach_odds:
+            break
+        if _refused_price(c, r, worth) is None and not used & (ids := fixture_ids(r)):
+            used |= ids
+            together *= worth
+            out.append({**r, "worth": worth})
+    return out
+
+
+def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None) -> Proposal:
+    c = C.validate(c)
+    now_ts = pd.Timestamp(R._utc(now))
+    w = R.window(c, now_ts.to_pydatetime())
+    pool = R.load_pool(w, now_ts.to_pydatetime(), db_path, pool_fn)
+    excluded: list[dict] = []
+
+    def drop(r: dict, code: str, **kw) -> None:
+        excluded.append({"rank": r["rank"], "key": r["key"], "sport": r.get("sport"), "match": r.get("match"),
+                         "market": r.get("market"), "t": r.get("t"), "prob": r.get("prob"), "price": r.get("price"),
+                         "side": r.get("side"), "reason_code": code, "reason": _reason(code, **kw)})
+
+    # ---- cheap filters, in pool order
+    stage1, shown_locked = _asked_for(c, pool, now_ts, w, db_path, drop)
+    one_per_match = one_selection_per_match(c)
 
     # ---- traceability to the stored prediction record
     traces = R.trace(pd.DataFrame(stage1), db_path) if stage1 else []
@@ -335,15 +385,10 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         if not tr.get("ok"):
             drop(r, tr.get("reason", "no_record"), detail=tr.get("detail", "unknown difference"))
             continue
-        price, _valid = _price(r.get("price"))
-        if price is None and c.price_required(r["sport"]):
-            drop(r, "no_price")
-            continue
-        broken = _outside_odds(c, r, price, worth)
-        if broken is not None:
+        if (broken := _refused_price(c, r, worth)) is not None:
             drop(r, broken[0], **broken[1])
             continue
-        candidates.append({**r, "price": price, "worth": worth, "_trace": tr})
+        candidates.append({**r, "price": _price(r.get("price"))[0], "worth": worth, "_trace": tr})
 
     # ---- mandatory checks on every candidate, before any is taken: a failing leg never enters the result and the
     # next qualifying leg in pool order takes its place
@@ -353,8 +398,11 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
     quota = dict(c.name_counts or c.market_counts)
     in_group, group_label = (C.name_group, C.name_group_label) if c.name_counts else \
         ((lambda k, r: C.in_group(k, r.get("sport"), r.get("side"))), C.group_label)
+    include = dict(c.including)
+    others = (c.count or 0) - sum(include.values())      # the places for every pick that fits the request
     per_group: dict[str, int] = {}
-    for r in candidates:
+    stay = set(c.keep)                         # a list being changed: its own picks come first, then the next in order
+    for r in sorted(candidates, key=lambda r: r["key"] not in stay) if stay else candidates:
         fail = failures.get(r["key"])
         if fail is not None:
             drop(r, fail[0], detail=fail[1])
@@ -363,7 +411,14 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         if one_per_match and used & ids:      # a higher-ranked selection of this fixture was already kept
             drop(r, "same_match")
             continue
-        if quota:
+        if include:
+            group = next((k for k in r["_extra"] if per_group.get(k, 0) < include[k]), None)
+            if group is None and not (r["_plain"] and per_group.get("", 0) < others):
+                drop(r, *(("beyond_count",) if r["_plain"] else ("group_full",)), group=C.kind_label((r["_extra"] or [""])[0])
+                     if not r["_plain"] else "", lim=c.count if r["_plain"] else include[r["_extra"][0]])
+                continue
+            per_group[group or ""] = per_group.get(group or "", 0) + 1
+        elif quota:
             group = next((k for k in quota if in_group(k, r) and per_group.get(k, 0) < quota[k]), None) or \
                 next((k for k in quota if in_group(k, r)), None)
             if group is None:                 # every requested market is a group; another market is never used
@@ -388,7 +443,7 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         while n_take < min(len(qualifying), C.MAX_LEGS) and together < c.reach_odds:
             together *= qualifying[n_take]["worth"]
             n_take += 1
-    take = qualifying[:n_take]
+    take = sorted(qualifying[:n_take], key=lambda r: r["rank"])
     full = c.reach_odds is not None and len(take) == C.MAX_LEGS and together < c.reach_odds
     for r in qualifying[len(take):]:
         drop(r, *(("odds_reached",) if c.reach_odds is not None and not full else ("beyond_count",)),
@@ -425,26 +480,29 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
     if low and c.count is not None and len(take) < c.count:
         unmet.append(f"{low} selection{'s' if low != 1 else ''} worth less than {c.starts_at:.2f} "
                      f"{'were' if low != 1 else 'was'} left out. Say 'any odds' to include {'them' if low != 1 else 'it'}.")
-    short = [(k, n, per_group.get(k, 0)) for k, n in quota.items() if per_group.get(k, 0) < n]
+    label = C.kind_label if include else group_label
+    short = [(k, n, per_group.get(k, 0)) for k, n in (include or quota).items() if per_group.get(k, 0) < n]
     if short:
         unmet.append("Short of the number you asked for: " + "; ".join(
-            f"{group_label(k)} {got} of {n}" for k, n, got in short) + ". No selection from another "
-                     + ("team or league" if c.name_counts else "sport or market") + " was used instead.")
+            f"{label(k)} {got} of {n}" for k, n, got in short) + ". No selection from another "
+                     + ("kind" if include else "team or league" if c.name_counts else "sport or market") + " was used instead.")
     if c.max_per_market is not None and c.count is not None and len(take) < c.count:
         unmet.append(f"Only {len(per_group)} market(s) have a qualifying selection under a limit of "
                      f"{c.max_per_market} per market. A higher limit (for example 'at most 2 per market') or a lower "
                      "minimum probability can give more.")
-    none = [m for m in c.markets if not any(C.has_market(m, r.get("sport"), r.get("side")) for r in take)]
+    asked = dict.fromkeys((*c.markets, *(p for k, _n in c.including for p in k.split("&") if p in C.MARKETS)))
+    none = [m for m in asked if not any(C.has_market(m, r.get("sport"), r.get("side")) for r in take)]
+    why = []
     if any(m in C.POINTS for m in none):
-        unmet.append("No college over/under pick qualifies. A game has one once its prediction is saved (24 to 36 hours before "
-                     "the start) and a bookmaker has given a line.")
+        why.append("No college over/under pick qualifies. A game has one once its prediction is saved (24 to 36 hours before "
+                   "the start) and a bookmaker has given a line.")
     goals_none = [C.MARKET_LABEL[m] for m in none if m not in C.POINTS and set(C.MARKETS[m]) <= C.GOALS_SIDES]
     if goals_none:
-        unmet.append(f"No saved {', '.join(goals_none)} prediction qualifies. Goals predictions are saved about 36 "
-                     "hours before kick-off; fixtures further ahead have only goals-screener estimates, which cannot "
-                     "be traced. No other market was used instead.")
-    unmet += _named_without(c, take, excluded, now_ts, w, db_path)
-    unmet += combined.pop("_unmet")
+        why.append(f"No saved {', '.join(goals_none)} prediction qualifies. Goals predictions are saved about 36 "
+                   "hours before kick-off; fixtures further ahead have only goals-screener estimates, which cannot "
+                   "be traced. No other market was used instead.")
+    why += _named_without(c, take, excluded, now_ts, w, db_path)
+    unmet += [*why, *combined.pop("_unmet")]
     checks, leg_checks = _checks(selected, pool, c, w, now_ts, db_path, combined, disclosures)
     n_screener = sum(1 for e in excluded if e["reason_code"] == "no_record_screener")
     if n_screener:
@@ -491,7 +549,7 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
     ex = pd.DataFrame(excluded, columns=["rank", "key", "sport", "match", "market", "t", "prob", "price",
                                          "reason_code", "reason"]).sort_values("rank", kind="stable")
     return Proposal(c, w, now_ts, len(pool), selected, len(qualifying), ex.reset_index(drop=True), combined, checks,
-                    status, unmet, disclosures, leg_checks)
+                    status, unmet, disclosures, leg_checks, why)
 
 
 SEL_COLS = ["rank", "key", "prediction_id", "source_table", "sport", "competition", "match", "match_key", "t", "market",
@@ -659,7 +717,7 @@ def _checks(sel, pool, c, w, now_ts, db_path, combined, disclosures):
                              f"The selections are worth about {worth:.2f} together ({c.reach_odds:g} asked for): the stored "
                              "price of each, or 1 / its chance."))
     if c.named or c.not_leagues or c.not_teams or c.not_matches:
-        ok = all(c.name_refusal(r) is None for r in sel.to_dict("records"))
+        ok = all(c.name_refusal_of(r, c.extra(r)) is None for r in sel.to_dict("records"))
         checks.append(_check("Teams and leagues", "pass" if ok else "fail", "Every selection fits the names in your request."))
     accumulator = c.intent == "proposal"
     if one_selection_per_match(c):

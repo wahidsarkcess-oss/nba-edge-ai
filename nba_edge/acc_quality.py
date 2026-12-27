@@ -454,18 +454,13 @@ def load_facts(legs: pd.DataFrame, db_path: Path | None = None) -> dict:
         try:
             g = read_sql("SELECT league, game_id, tipoff_utc, home_name, away_name, status, updated_at, "
                          "total_line FROM league_games", path=db_path)
-            want = set(league_ids)
-            lg_games = {(r["league"], str(r["game_id"])): r for r in g.to_dict(orient="records")
-                        if (r["league"], str(r["game_id"])) in want}
+            lg_games = _rows_of(g, league_ids)
         except Exception:  # noqa: BLE001
             lg_games = {}
         try:
             p = read_sql("SELECT league, game_id, created_at, settled_at FROM league_predictions ORDER BY prediction_id",
                          path=db_path)
-            p = p.drop_duplicates(["league", "game_id"], keep="last")
-            want = set(league_ids)
-            lg_preds = {(r["league"], str(r["game_id"])): r for r in p.to_dict(orient="records")
-                        if (r["league"], str(r["game_id"])) in want}
+            lg_preds = _rows_of(p.drop_duplicates(["league", "game_id"], keep="last"), league_ids)
         except Exception:  # noqa: BLE001
             lg_preds = {}
     goal_recs = {}
@@ -509,6 +504,14 @@ def load_facts(legs: pd.DataFrame, db_path: Path | None = None) -> dict:
                 "prediction_found": pred_found, "prediction_at": pred_at, "prediction_settled": settled,
                 "odds_at": odds_at}
     return out
+
+
+def _rows_of(table: pd.DataFrame, games: list[tuple]) -> dict:
+    """{(league, game id): row} for ``games``. The other rows, tens of thousands of them, are left out before the table is
+    taken apart, which is the slow part."""
+    want = set(games)
+    keep = np.fromiter((x in want for x in zip(table["league"], table["game_id"].astype(str), strict=True)), bool, len(table))
+    return {(r["league"], str(r["game_id"])): r for r in table[keep].to_dict(orient="records")}
 
 
 def _nba_odds_times(game_ids: list[str], db_path) -> dict:

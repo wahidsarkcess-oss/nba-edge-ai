@@ -357,9 +357,10 @@ _UNSUPPORTED_MARKETS = (
     (r"\b(?:home|away)\s+team\s+(?:goals|totals?|over|under)\b|\bteam\s+(?:goals|totals?)\b", "Team goals"),
 )
 _PROB_BEFORE = r"(?:probability|chance|confidence|likelihood)\s+(?:of\s+)?$"
-# a market to leave out ("remove the over 1.5 goals games", "without BTTS"): not supported, so it is asked about
-_NOT_WANTED = (r"\b(?:excluding|exclude|except|without|no|not|skip(?:ping)?|remove|drop|avoid|ignor(?:e|ing)|minus|"
-               r"leave\s+out|leaving\s+out)\s+(?:the\s+|any\s+|all\s+)?$")
+# words that leave something out. A market to leave out is read by ``_markets_out``; what it cannot place is asked about
+_NO = (r"(?:excluding|exclude|except(?:\s+for)?|without|no|not|skip(?:ping)?|remove|drop|avoid|ignor(?:e|ing)|minus|other\s+than|"
+       r"apart\s+from|leave\s+out|leaving\s+out|(?:do\s*n[o']?t|don\u2019t)\s+(?:want|like|need|include|use|(?:give|show)\s+me))")
+_NOT_WANTED = rf"\b{_NO}\s+(?:the\s+|any\s+|all\s+)?$"
 
 
 # "over/under", "overs and unders", "o/u": every full-time goals line; with a line ("over/under 2.5") both sides of it;
@@ -401,9 +402,9 @@ def _football_markets(t: _Text, asks: list) -> list:
                  + _goal_lines_text())
 
     def add(key: str, m) -> None:
-        if re.search(_NOT_WANTED, t.s[:m.start()]):
-            asks.append(f"Leaving out a market ({C.MARKET_LABEL[key]}) is not supported. Please name the market you "
-                        "want instead, for example 'over 1.5 goals' or 'double chance 1X'.")
+        if re.search(_NOT_WANTED, t.s[:m.start()]):      # "not under 1.5" is said of odds too
+            asks.append(f"Do you want to leave out a market ({C.MARKET_LABEL[key]}), or do you mean the odds? Say for example "
+                        "'no under 5.5 goals' or 'minimum odds 1.5'.")
         else:
             out.append(key)
     for pattern, name in _UNSUPPORTED_MARKETS:
@@ -460,7 +461,7 @@ def _football_markets(t: _Text, asks: list) -> list:
             asks.append(f"{said} goals is not a line in the stored predictions, so no selections can be given for it "
                         f"and no other line was used instead. Available goals lines: {_goal_lines_text()}."
                         + ("" if m.group("g") else " If you meant odds, say for example "
-                           f"'{'minimum' if kind == 'over' else 'maximum'} odds {x}'."))
+                           f"'{'minimum' if (kind == 'over') != bool(re.search(_NOT_WANTED, prefix)) else 'maximum'} odds {x}'."))
         else:
             add(f"goals_{side}", m)
     for pattern, key in ((_OVERS, "overs"), (_UNDERS, "unders")):      # after the lines: "over 1.5 picks" is one
@@ -526,6 +527,71 @@ def _beside(t: _Text) -> dict[str, set[str]]:
     return out
 
 
+def _stored_markets(kind: str, m) -> list[str]:
+    """The markets that a phrase of ``_GROUP_PHRASES`` names; none when its goals line is not stored."""
+    if kind == "goals":
+        k = {"o": "over", "u": "under"}.get(m.group("k2"), m.group("k2")) or m.group("k")
+        side = C.GOAL_LINES.get(("first_half" if m.group("h") else "match", k, float(m.group("x") or m.group("x2"))))
+        return [f"goals_{side}"] if side else []
+    if kind == "goals_first_half":
+        return ["goals_" + C.GOAL_LINES[("first_half", "over", 0.5)]]
+    if kind == "over_under" and m.group("both"):
+        return [f"goals_{s}" for k in ("over", "under") if (s := C.GOAL_LINES.get(("match", k, float(m.group("both")))))]
+    if kind == "dc":
+        return [{"1x": "dc_1x", "x2": "dc_x2", "12": "dc_12"}[m.group("dc") or m.group("dc2")]]
+    return [kind]
+
+
+# "without draws", "no under 5.5 goals", "no overs or unders": the markets to leave out, in one stretch of the text
+_OUT_DET = (r"(?:(?:the|any|all|an?|more|of|in|from|with|on|legs?|picks?|selections?|games?|matches|predictions?|tips?|bets?)\s+)"
+            r"{0,3}")
+_OUT_NOUN = r"(?:\s+(?:goals?|legs?|picks?|selections?|games?|matches|predictions?|tips?|bets?|markets?)\b){0,2}"
+_MARKET_PHRASES = tuple((p, kind) for p, kind in _GROUP_PHRASES if kind not in C.ALL_SPORTS and not p.startswith(_COLLEGE))
+_ONE_OUT = (rf"{_OUT_DET}(?:{_ANY_SPORT}\s+)?(?:" + "|".join(re.sub(r"\(\?P<\w+>", "(?:", p) for p, _kind in _MARKET_PHRASES)
+            + rf")(?![\w.]){_OUT_NOUN}(?!\s+no\s+bet\b)")
+_OUT_MARKETS = (rf"\b(?P<no>{_NO})\s+(?P<what>(?<!\bnot\s)(?:{_ONE_OUT})|(?<=\bnot\s)(?!(?:over|under)s?\s*\d+\.5(?!\s*goals?\b))(?:{_ONE_OUT}))"
+                rf"(?P<more>(?:\s*(?:,|&|/|\b(?:and|or|nor)\b)\s*(?:(?:no|not|without)\s+)?(?:{_ONE_OUT}))*)")
+
+
+def _goes_on(t: _Text, end: int, names: NM.Catalog | None) -> None:
+    """"Without draws and Arsenal", "no NBA or draws": what follows the "and" is left out too, so it gets a "no" of its own."""
+    m = re.match(r"\s*(and|or|nor)\s+(?=\S)", t.s[end:])
+    if m is None:
+        return
+    rest = t.s[end + m.end():]
+    said = re.match(rf"(?:the\s+)?{_ANY_SPORT}\b|{_ONE_OUT}", rest) or next(
+        (x for x in NM.read(rest, t.cased[end + m.end():], (), names).mentions if re.fullmatch(r"(?:the\s+)?", rest[:x.start])), None)
+    after = said and rest[said.end() if isinstance(said, re.Match) else said.end:]
+    if said and not re.match(r"\s+only\b", after):
+        t.s = t.s[:end + m.start(1)] + "no".ljust(len(m[1])) + t.s[end + m.end(1):]
+
+
+def _markets_out(t: _Text, asks: list, names: NM.Catalog | None) -> list[tuple[str, str | None]]:
+    """The markets a request leaves out, each with the sport it names ("no college overs"), blanked in ``t``. After "no" a comma
+    starts something new ("no draws, over 1.5 goals"); after "without" it goes on ("without draws, btts")."""
+    out: list[tuple[str, str | None]] = []
+    s = "".join("," if c == "," else x for c, x in zip(t.cased, t.s, strict=False))
+    for m in list(re.finditer(_OUT_MARKETS, s)):
+        end = m.end()
+        if m.group("no") in ("no", "not") and "," in m.group("more"):
+            end = m.start("more") + m.group("more").index(",")
+        said, found = s[m.start("what"):end], []
+        t.blank(m.start(), end)
+        _goes_on(t, end, names)
+        for pattern, kind in _MARKET_PHRASES:
+            for x in list(re.finditer(rf"(?<![\w.])(?:(?P<sport>{_ANY_SPORT})\s+)?(?:{pattern})(?![\w.])", said)):
+                said = said[:x.start()] + " " * (x.end() - x.start()) + said[x.end():]
+                sport, keys = _sport(x.group("sport")) if x.group("sport") else None, _stored_markets(kind, x)
+                if not keys:
+                    t.notes.append(f"There are no {' '.join(x.group(0).split())} picks, so there is nothing to leave out.")
+                elif kind in ("win", "result") and (sport or re.search(r"\b(?:home|away)\b", x.group(0))):
+                    asks.append("Winners can only be left out all together. Say 'no match winners', or name a sport to leave out, for "
+                                "example 'without NBA'.")
+                found += [(k, sport) for k in keys]
+        out += found
+    return list(dict.fromkeys(out))
+
+
 def _group_numbers(t: _Text, asks: list) -> tuple[list[tuple[str, int]], tuple[int, int, int] | None]:
     """Numbers per sport or market ("2 over 1.5 and 2 BTTS"), in the order written; the numbers are blanked so they
     are not read again as a number of selections (the sport and market words stay for the usual reading). A single one
@@ -534,26 +600,9 @@ def _group_numbers(t: _Text, asks: list) -> tuple[list[tuple[str, int]], tuple[i
     found = []
     for pattern, kind in _GROUP_PHRASES:
         for m in re.finditer(_GROUP_NUMBER + f"(?:{pattern})" + r"(?![\w.])", t.s):
-            if kind == "goals":
-                half = "first_half" if m.group("h") else "match"
-                k = {"o": "over", "u": "under"}.get(m.group("k2"), m.group("k2")) or m.group("k")
-                side = C.GOAL_LINES.get((half, k, float(m.group("x") or m.group("x2"))))
-                if side is None:
-                    continue                  # not a stored line: the market reading asks about it
-                key = f"goals_{side}"
-            elif kind == "goals_first_half":
-                key = "goals_" + C.GOAL_LINES[("first_half", "over", 0.5)]
-            elif kind == "over_under" and m.group("both"):
-                stored = [s for k in ("over", "under") if (s := C.GOAL_LINES.get(("match", k, float(m.group("both")))))]
-                if len(stored) != 1:
-                    continue
-                key = f"goals_{stored[0]}"
-            elif kind == "dc":
-                key = {"1x": "dc_1x", "x2": "dc_x2", "12": "dc_12"}[m.group("dc") or m.group("dc2")]
-            else:
-                key = kind
-            if not any(m.start("n") == f[2] for f in found):
-                found.append((key, int(m.group("n")), m.start("n"), m.end("n"), m.group(0)))
+            keys = _stored_markets(kind, m)       # a line that is not stored: the market reading asks about it
+            if len(keys) == 1 and not any(m.start("n") == f[2] for f in found):
+                found.append((keys[0], int(m.group("n")), m.start("n"), m.end("n"), m.group(0)))
     if len({f[0] for f in found}) < 2:
         lone = [f for f in found if f[0] not in ("win", "draw", "result") or f[0] == "win" and "winner" in f[4]]
         return [], (lone[0][1:4] if len(lone) == 1 else None)
@@ -773,6 +822,13 @@ NBA_TOTALS = "NBA over/under (total points) picks are not among the operator's p
 SPORTS_SAID = "NBA, football and college basketball"
 
 
+def _sports_out(t: _Text, names: NM.Catalog | None) -> tuple[str, ...]:
+    taken = t.take(_SPORT_OUT)
+    for m in taken:
+        _goes_on(t, m.end(), names)
+    return tuple(dict.fromkeys(_sport(w) for m in taken for w in re.findall(_ANY_SPORT, m.group("sports"))))
+
+
 def _read(t: _Text, names: NM.Catalog | None, new_acca: bool = True) -> _Said:
     """Every field that a text names, by the rules of a request; what was read is blanked in ``t``."""
     said = _Said()
@@ -793,10 +849,16 @@ def _read(t: _Text, names: NM.Catalog | None, new_acca: bool = True) -> _Said:
     for m in list(re.finditer(_COLLEGE_LONG, t.s)):
         t.s = t.s[:m.start()] + "college".ljust(m.end() - m.start()) + t.s[m.end():]
     unsupported = {name for w, name in UNSUPPORTED.items() if "college" in name and t.take(rf"\b(?:{w})\b")}
-    said.out = tuple(dict.fromkeys(_sport(w) for m in t.take(_SPORT_OUT) for w in re.findall(_ANY_SPORT, m.group("sports"))))
+    markets_out = _markets_out(t, asks, names)
+    said.out = _sports_out(t, names)
 
     # ---- teams and leagues, before anything else takes their words or numbers
     found, name_number = _names(t, names, v, asks)
+    for m in found.mentions:
+        if m.left_out:
+            _goes_on(t, m.end, names)
+    said.out = tuple(dict.fromkeys((*said.out, *_sports_out(t, names))))
+    markets_out += _markets_out(t, asks, names)
 
     if found.any and not new_acca and t.has(rf"\b(?:my|saved)\s+(?:saved\s+)?{_SLIP_NOUN}\b"):      # "my Arsenal slip"
         said.refused = (f"Saved slips cannot be looked up by team or league yet, so nothing was shown for "
@@ -875,6 +937,16 @@ def _read(t: _Text, names: NM.Catalog | None, new_acca: bool = True) -> _Said:
 
     # ---- individual odds
     ind = rf"(?:{_INDIVIDUAL}|odds|prices?)"
+    chances: list[tuple[str | None, str]] = []
+    # "no odds below 1.30", "no picks under 70%": a minimum
+    for m in t.take(rf"\b(?:{_NO})\s+(?:any\s+|the\s+|more\s+)?(?:(?P<i>{ind})|{_COUNT_NOUN})\s+(?:(?:with|of|at|that\s+(?:are|pay|have)|"
+                    rf"which\s+(?:are|pay|have)|priced|paying)\s+)?(?:(?P<i2>{ind})\s+)?(?:(?P<less>below|under|(?:less|lower|smaller)\s+"
+                    r"than)|above|over|(?:more|higher|greater|bigger)\s+than)\s+(?P<x>\d+(?:\.\d+)?)(?![\d.]|\s*goals?\b)"
+                    rf"(?:\s*(?P<pc>%)|\s+(?P<i3>{ind})\b)?"):
+        if m.group("pc"):
+            chances.append(("min" if m.group("less") else "max", m.group("x")))
+        else:
+            v["min_odds" if m.group("less") else "max_odds"] = _num(m.group("x"))
     for m in t.take(rf"{ind}\s+(?:of\s+)?(?:between|from)\s+{N}\s+(?:and|to|-)\s+{N}"):
         v["min_odds"], v["max_odds"] = _num(m.group(1)), _num(m.group(2))
     for m in t.take(rf"\b{_QUAL}\s+(?:of\s+)?{ind}\s+(?:of\s+)?{N}"):
@@ -910,7 +982,8 @@ def _read(t: _Text, names: NM.Catalog | None, new_acca: bool = True) -> _Said:
             else:
                 asks.append(ask)
     for pat in (rf"(?<![\d.])(?<!over )(?<!under )(?P<x>1\.\d\d)\s*{side}",
-                rf"\b(?P<q>(?!over\b|under\b)(?:{_MIN_WORDS}|{_MAX_WORDS}))\s+(?P<x>1\.\d\d)"):
+                rf"\b(?P<q>(?!over\b|under\b)(?:{_MIN_WORDS}|{_MAX_WORDS}))\s+(?P<x>1\.\d\d)",
+                rf"\b(?P<q>(?!(?:(?:not|nothing)\s+)?(?:over|under)\b|from\b|up\s)(?:{_MIN_WORDS}|{_MAX_WORDS}))\s+(?P<x>1\.\d)"):
         for m in t.take(pat + r"(?![\d.]|\s*(?:%|goals?\b))"):
             v["min_odds" if _is_min(m.group("q")) else "max_odds"] = _num(m.group("x"))
             notes.append(f"Read '{m.group(0).strip()}' as individual decimal odds.")
@@ -931,7 +1004,7 @@ def _read(t: _Text, names: NM.Catalog | None, new_acca: bool = True) -> _Said:
 
     # ---- probability
     prob = r"(?:probability|chance|confidence|likelihood)"
-    chances = [(m.group("q"), m.group(2)) for pat in (
+    chances += [(m.group("q"), m.group(2)) for pat in (
         rf"\b{_QUAL}\s+(?:of\s+)?{prob}\s+(?:of\s+)?{N}\s*%?", rf"{prob}\s+(?:of\s+)?{_QUAL}\s+{N}\s*%?",
         rf"\b{_QUAL}\s+{N}\s*%(?:\s*{prob})?") for m in t.take(pat)]
     chances += [("min", m.group(1) or m.group(2)) for m in t.take(rf"\b{N}\s*%\s*(?:{_UP})?\s*{prob}|\b{N}\s*%\s*{_UP}")]
@@ -1045,6 +1118,10 @@ def _read(t: _Text, names: NM.Catalog | None, new_acca: bool = True) -> _Said:
         v["sports"] = tuple(sports)
     if markets:
         v["markets"] = tuple(dict.fromkeys(markets))
+    if left := tuple(dict.fromkeys(x for m, sport in markets_out for x in (
+            (m,) if m not in _POINTS_OF else (m,) * (sport != "NCAAB") + (_POINTS_OF[m],) * (sport in (None, "NCAAB")))
+            if C.market_sports(x) & set(sports or C.SPORTS))):
+        v["not_markets"] = left
     if points and "NBA" in sports and len(sports) > 1:
         used = " and ".join({"Soccer": "football goals", "NCAAB": "college over/unders"}[s] for s in sports if s != "NBA")
         notes.append(f"{NBA_TOTALS}: " + ("the NBA legs are match winners." if "NBA" in v.get("open_sports", ()) else

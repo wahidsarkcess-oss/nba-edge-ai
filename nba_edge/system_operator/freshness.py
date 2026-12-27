@@ -33,7 +33,8 @@ import sys
 EXPECTED_API = 7
 API_MODULES = ("constraints", "saved", "parser", "engine")
 # dependency order: each module comes after every operator module it imports
-RELOAD_ORDER = ("names", "hours", "constraints", "retrieval", "proposal", "saved", "parser", "knowledge", "engine")
+RELOAD_ORDER = ("names", "hours", "constraints", "retrieval", "proposal", "saved", "parser", "knowledge", "ready", "changes",
+                "engine")
 PACKAGE = "nba_edge.system_operator"
 
 

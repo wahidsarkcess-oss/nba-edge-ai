@@ -105,6 +105,14 @@ def market_sports(market: str) -> frozenset:
     return frozenset(ALL_SPORTS if set(MARKETS[market]) & NBA_SIDES else {"Soccer"})
 
 
+def leaves_all_out(c: Constraints, market: str) -> bool:
+    """Whether a request leaves out every selection of a market ("overs" without over 1.5 are still overs)."""
+    sides = [f"{kind}100.5" for kind in POINTS[market]] if market in POINTS else MARKETS[market]
+    there = [(sport, s) for sport in market_sports(market) & set(c.sports) for s in sides if has_market(market, sport, s)
+             and (sport == "Soccer" or s in NBA_SIDES or market in POINTS)]
+    return bool(there) and all(c.leaves_out(sport, s) for sport, s in there)
+
+
 def market_group(sport: str | None, side: str | None) -> str:
     """The market a pool row belongs to, for "different markets" / "at most N per market": NBA match winner, college
     match winner, college over/under, football match winner, draw, double chance (1X, 12 and X2 together), each goals
@@ -272,6 +280,11 @@ class Constraints:
     reach_odds: float | None = None
     any_odds: bool = False                   # "any odds": no default minimum
     not_matches: tuple[tuple[str, str], ...] = ()    # (match key, its name): matches taken out of a list by hand
+    not_markets: tuple[str, ...] = ()        # "no draws", "without under 5.5"
+    # of the ``count`` selections, at least this many of a sport, market, league or team, also where the filters above would
+    # not take them ("5 Premier League legs", then "add 1 La Liga"). Taken in the system's order, like the others
+    including: tuple[tuple[str, int], ...] = ()
+    keep: tuple[str, ...] = ()               # pool keys: picks of the list before a change, which stay as long as they qualify
 
     @property
     def starts_at(self) -> float | None:
@@ -297,6 +310,32 @@ class Constraints:
     def wants(self, sport: str | None, side: str | None) -> bool:
         """Whether a pool row is of a market asked for."""
         return not self.markets or sport in self.open_sports or any(has_market(m, sport, side) for m in self.markets)
+
+    def leaves_out(self, sport: str | None, side: str | None) -> bool:
+        """Whether a pool row is of a market to leave out ("1X2" is said of football, not of the NBA's winners)."""
+        return any(has_market(m, sport, side) and (m != "result" or sport == "Soccer") for m in self.not_markets)
+
+    def name_refusal_of(self, row, extra: list[str]) -> str | None:
+        """``name_refusal`` for a row that was also asked for as one of ``extra``: the names of the other picks do not count for
+        it, and a team added by name may come from a league that was left out."""
+        code = self.name_refusal(row)
+        by_name = any("team:" in key for key in extra) and not any(NM.plays(t, row) for t in self.not_teams)
+        return None if extra and (code == "name_not_requested" or code == "name_left_out" and by_name) else code
+
+    def extra(self, row) -> list[str]:
+        """The kinds of ``including`` that a pool row is one of. The filters still count for what a kind does not name: Arsenal,
+        added to a list of over 1.5 goals, is an over 1.5 goals in Arsenal's match."""
+        return [key for key, _n in self.including if counts_for(key, row) and self._extra_fits(key, row)]
+
+    def _extra_fits(self, key: str, row) -> bool:
+        sport, parts = row.get("sport"), key.split("&")
+        if sport not in self.sports:           # "2 more winners" are winners of the list's own sports, "2 btts" on an NBA list football
+            return any(p in ALL_SPORTS or p.startswith(_NAME_KINDS) for p in parts) or \
+                not any(market_sports(p) & set(self.sports) for p in parts)
+        if not any(p.startswith(_NAME_KINDS) for p in parts) and self.name_refusal(row) == "name_not_requested":
+            return False
+        return any(p in MARKETS for p in parts) or not any(sport in market_sports(m) for m in self.markets) or \
+            self.wants(sport, row.get("side"))
 
     def least_prob(self, sport: str | None, side: str | None) -> float:
         """The smallest chance a selection needs. The default is lower for college over/unders (``COLLEGE_MIN_PROB``); a
@@ -339,7 +378,9 @@ class Constraints:
         d["sports"], d["markets"], d["defaults_used"] = list(self.sports), list(self.markets), list(self.defaults_used)
         d["market_counts"], d["open_sports"] = [list(g) for g in self.market_counts], list(self.open_sports)
         d["matches"], d["name_counts"] = [list(m) for m in self.matches], [list(g) for g in self.name_counts]
+        d["including"], d["keep"] = [list(g) for g in self.including], list(self.keep)
         d["not_matches"], d["clock"] = [list(m) for m in self.not_matches], self.clock and list(self.clock)
+        d["not_markets"] = list(self.not_markets)
         d |= {k: list(getattr(self, k)) for k in NAME_LISTS}
         return d
 
@@ -362,6 +403,43 @@ def name_group_label(key: str) -> str:
     if key in ALL_SPORTS:
         return SPORT_LABEL[key]
     return NM.team_label(rest) if kind == "team" else ", ".join(map(NM.league_label, rest.split("+")))
+
+
+_NAME_KINDS = ("league:", "team:")
+
+
+def counts_for(key: str, row) -> bool:
+    """Whether a pool row is of a kind of ``including``: a sport, a market, "league:laliga", "team:epl:Arsenal", or several of
+    them at once ("team:epl:Arsenal&win": Arsenal to win, "league:laliga&btts")."""
+    parts = key.split("&")
+    if not all(name_group(p, row) if p in ALL_SPORTS or p.startswith(_NAME_KINDS) else has_market(p, row.get("sport"), row.get("side"))
+               for p in parts):
+        return False
+    teams = [p[5:] for p in parts if p.startswith("team:")]
+    return "win" not in parts or not teams or any(
+        NM.words(NM.split_team(t)[1]) == NM.words(NM.side_team(row) or "") for t in teams)
+
+
+def kind_label(key: str) -> str:
+    """"Arsenal (England), both teams to score (yes)"."""
+    return ", ".join(name_group_label(p) if p.startswith(_NAME_KINDS) else group_label(p) for p in key.split("&"))
+
+
+def kind_sport(key: str) -> str | None:
+    """The sport of a kind when it has only one."""
+    for p in key.split("&"):
+        sports = {p} if p in ALL_SPORTS else {NM.sport_of(p.partition(":")[2])} if p.startswith(_NAME_KINDS) else market_sports(p)
+        if len(sports) == 1:
+            return next(iter(sports))
+    return None
+
+
+def _valid_kind(key) -> bool:
+    def one(p: str) -> bool:
+        kind, _, rest = p.partition(":")
+        return p in ALL_SPORTS or p in MARKETS or kind == "team" and NM.valid_team(rest) or \
+            kind == "league" and all(k in NM.SOCCER for k in rest.split("+"))
+    return isinstance(key, str) and all(map(one, key.split("&")))
 
 
 def _name_groups_overlap(a: str, b: str) -> bool:
@@ -446,8 +524,12 @@ def validate(c: Constraints) -> Constraints:
         p.append("the minimum individual odds are above the maximum")
     if _is_num(c.min_combined_odds) and _is_num(c.max_combined_odds) and c.min_combined_odds > c.max_combined_odds:
         p.append("the minimum combined odds are above the maximum")
-    if any(m not in MARKETS for m in c.markets):
+    if any(m not in MARKETS for m in (*c.markets, *c.not_markets)):
         p.append("unknown market filter")
+    elif c.not_markets and c.intent not in ("proposal", "list"):
+        p.append("markets can be left out of a list of selections only")
+    elif gone := [m for m in c.markets if leaves_all_out(c, m)]:
+        p.append(f"the same market was both asked for and left out ({', '.join(MARKET_LABEL[m] for m in gone)})")
     p += _group_problems(c)
     p += _name_problems(c)
     p += _list_problems(c)
@@ -481,6 +563,17 @@ def _list_problems(c: Constraints) -> list[str]:
             p.append("give either the odds the list should reach or limits for the combined odds, not both")
     if not isinstance(c.any_odds, bool):
         p.append("any_odds must be true or false")
+    if not isinstance(c.keep, tuple) or len(c.keep) > MAX_LEGS or not all(
+            isinstance(k, str) and re.fullmatch(r"[a-z0-9_.]{2,40}:[\w.-]{1,40}:[\w.]{1,20}", k) for k in c.keep):
+        p.append("the picks to keep must be keys of the pool")
+    elif c.keep and c.count is None and c.reach_odds is None:
+        p.append("picks can be kept in a list with a number of selections only")
+    if not isinstance(c.including, tuple) or not all(
+            isinstance(g, tuple) and len(g) == 2 and _valid_kind(g[0]) and isinstance(g[1], int) and not isinstance(g[1], bool)
+            and 1 <= g[1] <= MAX_LEGS for g in c.including) or len({k for k, _n in c.including}) != len(c.including):
+        p.append(f"the picks to include must be different sports, markets, leagues or teams, each with a number from 1 to {MAX_LEGS}")
+    elif c.including and (c.count is None or c.market_counts or c.name_counts or sum(n for _k, n in c.including) > c.count):
+        p.append("the picks to include must fit into the number of selections")
     if not isinstance(c.not_matches, tuple) or not all(
             isinstance(m, tuple) and len(m) == 2 and all(isinstance(x, str) for x in m) for m in c.not_matches):
         p.append("the matches taken out must be pairs of a match key and a name")
@@ -539,7 +632,7 @@ def from_dict(d: dict) -> Constraints:
         if not isinstance(mc, (list, tuple)) or not all(isinstance(g, (list, tuple)) and len(g) == 2 for g in mc):
             raise ConstraintError(["market_counts must be a list of [sport or market, number] pairs"])
         kw["market_counts"] = tuple(tuple(g) for g in mc)
-    for k in ("matches", "name_counts", "not_matches"):
+    for k in ("matches", "name_counts", "not_matches", "including"):
         if k in kw:
             if not isinstance(kw[k], (list, tuple)) or not all(isinstance(x, (list, tuple)) for x in kw[k]):
                 raise ConstraintError([f"{k} must be a list of pairs"])
@@ -548,7 +641,7 @@ def from_dict(d: dict) -> Constraints:
         if not isinstance(kw["clock"], (list, tuple)):
             raise ConstraintError(["clock must be a pair of minutes after midnight"])
         kw["clock"] = tuple(kw["clock"])
-    for k in ("sports", "markets", "defaults_used", "open_sports", *NAME_LISTS):
+    for k in ("sports", "markets", "not_markets", "defaults_used", "open_sports", "keep", *NAME_LISTS):
         if k in kw:
             if not isinstance(kw[k], (list, tuple)) or not all(isinstance(x, str) for x in kw[k]):
                 raise ConstraintError([f"{k} must be a list of names"])
@@ -605,6 +698,9 @@ def describe(c: Constraints) -> list[str]:
         lines.append(f"Kick-off: {H.text(c.clock)} Ghana time")
     if c.count is not None:
         lines.append(f"Selections: the first {c.count} that qualify, in the system's own order")
+    if c.keep:
+        lines.append("The picks that were in the list stay in it as long as they qualify; the others are the next in the system's "
+                     "order")
     if c.reach_odds is not None:
         lines.append(f"Selections: the first that qualify, in the system's own order, until together they are worth odds of "
                      f"{c.reach_odds:g} (at most {MAX_LEGS})")
@@ -629,6 +725,8 @@ def describe(c: Constraints) -> list[str]:
                      + _range(c.min_combined_odds, c.max_combined_odds))
     if c.markets:
         lines.append("Markets: " + ", ".join(MARKET_LABEL[m] for m in c.markets))
+    if c.not_markets:
+        lines.append("Markets left out: " + ", ".join(MARKET_LABEL[m] for m in c.not_markets))
     for s in c.open_sports:
         lines.append(f"{SPORT_LABEL[s]}: any market (no {SPORT_LABEL[s]} market was named; the market filter applies "
                      f"to {' and '.join(SPORT_LABEL[x] for x in c.sports if x not in c.open_sports) or 'the other sport'}"
@@ -637,6 +735,9 @@ def describe(c: Constraints) -> list[str]:
         lines.append("Selections per group: " + ", ".join(f"{n} {group_label(k)}" for k, n in c.market_counts)
                      + " (each group in the system's own order; a group that falls short is never filled from "
                        "another)")
+    if c.including:
+        lines.append("Among them at least: " + ", ".join(f"{n} {kind_label(k)}" for k, n in c.including)
+                     + (" (the filters above are for the others)" if c.markets or c.named or len(c.sports) < 2 else ""))
     if c.max_per_market is not None:
         college = "college match winner, college over/under, " if "NCAAB" in c.sports else ""
         lines.append(f"At most {c.max_per_market} selection{'s' if c.max_per_market != 1 else ''} per market (NBA "

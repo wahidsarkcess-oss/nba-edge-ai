@@ -14,8 +14,9 @@ DAY = (pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=2)).normalize()
 def _at(gid, start, prob, sport="Soccer", day=0, **more):
     key = f"{'nba' if sport == 'NBA' else 'epl'}:{gid}:{'pick' if sport == 'NBA' else 'o15'}"
     return {"key": key, "match_key": key.rpartition(":")[0], "sport": sport, "competition": sport,
-            "match": f"Reds {gid} vs Blues", "t": DAY + pd.Timedelta(days=day) + pd.Timedelta(start + ":00"), "market": "Over 1.5", "side": "home" if sport == "NBA" else "o15",
-            "prob": prob, "price": np.nan, "source": "model"} | more
+            "match": f"Reds {gid} vs Blues", "t": DAY + pd.Timedelta(days=day) + pd.Timedelta(start + ":00"),
+            "market": "Over 1.5", "side": "home" if sport == "NBA" else "o15", "prob": prob, "price": np.nan,
+            "source": "model"} | more
 
 
 GAMES = [_at(1, "05:59", .79, "NBA"), _at(2, "06:00", .78), _at(3, "11:59", .77), _at(4, "12:00", .76), _at(5, "17:59", .75),

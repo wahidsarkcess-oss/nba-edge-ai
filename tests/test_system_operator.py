@@ -669,12 +669,21 @@ def test_a_booking_code_is_not_the_cards_market(text):
     assert "Cards is not a market" not in (P.parse(text).clarification or "")
 
 
-@pytest.mark.parametrize("text", ["Remove the over 1.5 goals games and give me 5 legs", "Give me 5 legs without BTTS",
-                                  "Give me 3 legs except 1X2"])
-def test_leaving_out_a_market_is_asked_about_not_turned_into_that_market(text):
-    r = P.parse(text)
-    assert r.clarification.startswith("Leaving out a market")
-    assert r.constraints is None or r.constraints.markets == ()
+@pytest.mark.parametrize("text,market,sides", [
+    ("Remove the over 1.5 goals games and give me 5 legs", "goals_o15", {"o15"}),
+    ("Give me 5 legs without BTTS", "btts", {"btts"}),
+    ("Give me 3 legs except 1X2", "result", {"home", "draw", "away"}),
+    ("Show me football predictions, no double chance, any odds", "double_chance", {"dc1x", "dc12", "dcx2"})])
+def test_leaving_out_a_market_never_turns_into_that_market(db, text, market, sides):
+    """It was asked about before; now it is left out, and the reason is listed."""
+    c = P.parse(text).constraints
+    assert (c.markets, c.not_markets) == ((), (market,))
+    p = _run(db, text).proposal
+    football = p.selected[p.selected["sport"] == "Soccer"]
+    assert len(p.selected) and not set(football["side"]) & sides
+    gone = p.excluded[p.excluded["reason_code"] == "market_left_out"]
+    assert {key.rpartition(":")[2] for key in gone["key"]} <= sides and set(gone["sport"]) <= {"Soccer"}
+    assert len(gone) or market in ("goals_o15", "btts")          # the made-up day has no such pick likely enough
 
 
 @pytest.mark.parametrize("text", ["Show me 6 football selections double chance",
