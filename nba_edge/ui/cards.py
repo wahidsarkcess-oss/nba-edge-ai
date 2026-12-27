@@ -264,13 +264,14 @@ def tennis_card(r: dict) -> str:
             f'<div class="edge-stats">{stats}</div>{find}</div>')
 
 
-def leg_row(r: dict, note: str = "", unpriced: str = "") -> str:
+def leg_row(r: dict, note: str = "", unpriced: str = "", chip: str = "") -> str:
     """One leg in the Accumulator Builder's lists: the pick and its chance first, with the stored price or else the odds
-    that would be fair for it (or the words ``unpriced``), then the match, its start and league."""
+    that would be fair for it (or the words ``unpriced``) and perhaps a ``chip``, then the match, its start and league."""
     price, prob = _num(r.get("price")), float(r["prob"])
     other = unpriced or (f"fair {1 / prob:.2f}" if prob else "")
     return (f'<div class="edge-leg"><div class="edge-leg-pick">{_e(r.get("market"))} <b>{prob:.0%}</b>'
             + (f" @ {price:.2f}" if price else f' <span class="edge-leg-fair">{_e(other)}</span>' if other else "")
+            + (f' <span class="edge-chip green">{_e(chip)}</span>' if chip else "")
             + f'</div><div class="edge-leg-game">{_e(r.get("match"))}</div>'
             f'<div class="edge-meta">{_e(kickoff_gh(r.get("t")))} · {_e(r.get("competition"))}{_e(note)}</div></div>')
 
@@ -287,10 +288,11 @@ def match_row(picks: list[dict], chosen: list[dict], note: str = "") -> str:
             f'<div class="edge-leg-{"pick" if chosen else "game"}">{line}</div></div>')
 
 
-def operator_picks(rows: list[dict]) -> str:
-    """The AI System Operator's picks as the same rows, in the order given. The operator gives no odds of its own, so a
-    pick without a stored price says that."""
-    return '<div class="edge-legs">' + "".join(leg_row(r, unpriced="no stored price") for r in rows) + "</div>"
+def operator_picks(rows: list[dict], new=()) -> str:
+    """The AI System Operator's picks as the same rows, in the order given; the style sheet numbers them. The operator gives no odds
+    of its own, so a pick without a stored price says that. ``new`` holds the keys of the picks that the last change brought."""
+    return '<div class="edge-legs">' + "".join(leg_row(r, unpriced="no stored price", chip="New" if r.get("key") in new else "")
+                                               for r in rows) + "</div>"
 
 
 LIVE_COLOR = {"won": "green", "winning": "green", "behind": "orange", "lost": "red"}      # every other state is gray

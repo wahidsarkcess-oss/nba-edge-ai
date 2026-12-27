@@ -616,12 +616,20 @@ def _group_numbers(t: _Text, asks: list) -> tuple[list[tuple[str, int]], tuple[i
     return list(out.items()), None
 
 
-# the number before a team or league: "5 Premier League", "3 legs from La Liga"
+# the number before a team or league: "5 Premier League", "3 legs from La Liga", "2 from Italy"
 _NAME_NUMBER = (r"(?<![\d.])\b(\d{1,2})(?:\s*x)?\s+(?:(?:strongest|safest|best|top)\s+)?(?:(?:(?:nba|basketball|football|soccer)\s+)?"
-                r"(?:legs?|selections?|picks?|tips?|games?|matches|predictions?)\s+(?:of\s+|from\s+|with\s+|on\s+|in\s+|for\s+))?"
-                r"(?:the\s+)?$")
-_SPORT_NUMBER = (r"(?<![\d.])\b(\d{1,2})(?:\s*x)?\s+(?:(?:legs?|selections?|picks?|tips?)\s+(?:of\s+|from\s+|in\s+)?)?(?:the\s+)?"
+                r"(?:legs?|selections?|picks?|tips?|games?|matches|predictions?)\s+(?:of\s+|from\s+|with\s+|on\s+|in\s+|for\s+)|"
+                r"(?P<bare>from|in)\s+)?(?:the\s+)?$")
+_SPORT_NUMBER = (r"(?<![\d.])\b(\d{1,2})(?:\s*x)?\s+(?:(?:legs?|selections?|picks?|tips?)\s+(?:of\s+|from\s+|in\s+)?|(?P<bare>from|in)\s+)?"
+                 r"(?:the\s+)?"
                  rf"(nba|basketball|football|soccer|{_COLLEGE})\b(?!\s+(?:legs?|selections?|picks?|tips?|games?)\s+(?:from|in|of)\b)")
+# "after 6 in England", "odds 5 from Spain", "between 2 and 4 in Spain": there the number counts no picks
+_NO_COUNT_BEFORE = (r"(?:\b(?:after|before|until|till|by|at|from|odds?(?:\s+of)?|over|under|above|below|least|most|than|minimum|maximum|min|max|of|"
+                    r"next|within)|\bbetween\s+[\d.]+\s+(?:and|to)|[-+@])\s*$")
+
+
+def _counts_picks(m: re.Match, text: str) -> bool:
+    return not m.group("bare") or re.search(_NO_COUNT_BEFORE, text[:m.start(1)]) is None
 
 
 def _names(t: _Text, cat: NM.Catalog | None, v: dict, asks: list) -> tuple[NM.Found, tuple[int, int, int] | None]:
@@ -635,12 +643,12 @@ def _names(t: _Text, cat: NM.Catalog | None, v: dict, asks: list) -> tuple[NM.Fo
     t.notes += found.notes
     numbers = {}
     for m in found.mentions:
-        if (key := found.key(m)) and (n := re.search(_NAME_NUMBER, t.s[:m.start])):
+        if (key := found.key(m)) and (n := re.search(_NAME_NUMBER, t.s[:m.start])) and _counts_picks(n, t.s):
             numbers[n.start(1), n.end(1)] = (key, int(n.group(1)), m)
     for a, b in found.spans:
         t.blank(a, b)
-    sports = [(m.start(1), m.end(1), next(s for s, word in _SPORT_WORDS if re.fullmatch(word, m.group(2))), int(m.group(1)))
-              for m in re.finditer(_SPORT_NUMBER, t.s) if (m.start(1), m.end(1)) not in numbers] if numbers else []
+    sports = [(m.start(1), m.end(1), next(s for s, word in _SPORT_WORDS if re.fullmatch(word, m.group(3))), int(m.group(1)))
+              for m in re.finditer(_SPORT_NUMBER, t.s) if (m.start(1), m.end(1)) not in numbers and _counts_picks(m, t.s)] if numbers else []
     lone = None
     if len(numbers) + len(sports) > 1:
         groups: dict[str, int] = {}

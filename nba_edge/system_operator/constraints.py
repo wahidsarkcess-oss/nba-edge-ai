@@ -663,6 +663,30 @@ def from_dict(d: dict) -> Constraints:
         raise ConstraintError([str(exc)]) from exc
 
 
+def in_short(c: Constraints) -> str:
+    """The interpretation in one line: "Football · today · 5 picks · at least 70%". ``describe`` has every detail."""
+    def some(names: list[str], what: str) -> str:
+        return " or ".join(names) if len(names) <= 2 else f"{len(names)} {what}"
+
+    who = [NM.league_label(k).split(" - ")[-1] for k in c.leagues] + [NM.short(t) for t in c.teams] + \
+        [f"{NM.short(a)} vs {NM.short(b)}" for a, b in c.matches]
+    sports = [SPORT_LABEL[s] for s in c.sports if s not in c.named_sports]
+    parts = ([some(who, "teams and leagues")] if who else []) + ([" and ".join(sports)] if sports else [])
+    if c.markets:
+        parts.append(some([MARKET_LABEL[m] for m in c.markets], "markets"))
+    parts.append(c.scope if c.scope != "window" else f"the next {c.days} days" if c.days > 1 else "the next 24 hours")
+    if c.clock is not None:
+        parts.append(H.text(c.clock))
+    parts.append(f"{c.count} pick{'s' * (c.count != 1)}" if c.count is not None else
+                 f"up to odds of {c.reach_odds:g}" if c.reach_odds is not None else "every pick")
+    parts.append(f"at least {c.min_prob:.0%}")
+    if c.min_odds is not None or c.max_odds is not None:
+        parts.append(f"odds {_range(c.min_odds, c.max_odds)}")
+    if c.not_leagues or c.not_teams or c.not_matches or c.not_markets:
+        parts.append("some left out")
+    return " · ".join(parts)
+
+
 def describe(c: Constraints) -> list[str]:
     """The interpretation in plain words, one line per constraint, defaults marked."""
     d = set(c.defaults_used)

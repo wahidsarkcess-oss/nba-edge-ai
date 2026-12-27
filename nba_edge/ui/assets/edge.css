@@ -370,6 +370,12 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-legs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); column-gap: 2rem;
   overflow: hidden; }
 .edge-legs > .edge-leg { padding: 0.6rem 0; margin-top: -1px; border-top: 1px solid var(--edge-glass-line-soft); }
+/* numbered, so that "replace number 3" is plain */
+.st-key-op_picks .edge-legs { counter-reset: pick; }
+.st-key-op_picks .edge-leg { counter-increment: pick; position: relative; padding-left: 2rem; }
+.st-key-op_picks .edge-leg::before { content: counter(pick); position: absolute; left: 0; top: 0.65rem; min-width: 1.35rem;
+  color: var(--edge-text-2); font-size: 0.85rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.edge-leg-pick .edge-chip { margin-left: 0.35rem; vertical-align: 0.1em; }
 /* a saved slip followed live: the pick on the left, the score, the clock and the state on the right */
 .st-key-edge_live_slips { gap: 0.9rem; max-width: 46rem; }
 .edge-live-leg { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 0.9rem; align-items: center;

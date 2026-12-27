@@ -8,9 +8,15 @@ or changes a prediction, never saves a slip and never places a bet. All logic li
 
 Saved requests (``nba_edge.saved_requests``) are the user's favourite request texts kept as one-tap buttons; a tap
 runs the request again on the current predictions. Only the text is kept, never a result.
+
+Ready requests ("5 football legs today") are buttons too, offered only when the app has picks for them (``ready``). A list
+can be changed in words or with a tap ("without Belgium", "replace number 3", "2 more": ``changes``). What the page keeps of
+it for that is in ``op_talk``: the request, its filters, the picks as drawn and the changes so far, for as long as the visit
+lasts. It is always replaced as a whole, so a tap that ends a run half-way can never leave half a change.
 """
 
 import importlib
+import re
 
 import pandas as pd
 import streamlit as st
@@ -30,11 +36,11 @@ PAGE = P.C.MAX_LEGS                       # picks listed at once: all of them wh
 
 access.require("internal_pages")
 
-st.caption("Ask for predictions the system has already made (how many, which sports, teams or leagues, which days, odds "
-           "limits, a combined odds target), or ask about the app: your results, accuracy, data freshness, models and pages. "
-           "The operator retrieves, filters and answers from stored records; it is not another prediction engine. "
-           "**Informational only - not betting advice.**")
-st.info(E.READ_ONLY, icon=":material/lock:")
+st.caption("Ask for predictions the system has already made, in your own words or with a button, and then change the list as you "
+           "like. Or ask about the app: your results, accuracy, data, models and pages. The operator retrieves, filters and "
+           "answers from stored records; it is not another prediction engine. **Informational only - not betting advice.**")
+if not st.session_state.get("op_last"):     # with a result it stands at the end of the page, so that the picks come sooner
+    st.info(E.READ_ONLY, icon=":material/lock:")
 
 
 def _pool(days: int) -> pd.DataFrame:
@@ -46,13 +52,71 @@ def _load_saved() -> list[dict]:
     return SR.load()
 
 
-def _more(asked: str, shown: int) -> None:
+@st.cache_data(ttl=600, show_spinner=False)
+def _offers(version) -> list[str]:        # the ready requests for the picks there are now
+    return E.RY.offers(_pool(V.POOL_DAYS))
+
+
+def _said(text: str) -> str:              # words that may hold what the user typed: no Markdown in them
+    return re.sub(r"([\\`*_{}\[\]$~#<>|:])", r"\\\1", str(text))
+
+
+def _buttons(texts: list[str], kind: str, on_click, label=str) -> None:
+    """One button for each text. The key holds the text: a tap that arrives late can never run what the button says by then."""
+    for x in texts:
+        said = label(x)
+        st.button(said[0].upper() + said[1:], key=f"{kind}_{re.sub(r'[^a-z0-9]+', '_', x.lower()).strip('_')}", on_click=on_click, args=(x,))
+
+
+def _more(asked: tuple, shown: int) -> None:
     st.session_state["op_more"] = (asked, shown + 2 * PAGE)
 
 
-def _use(text: str) -> None:              # a saved request's button: fill the box and run it
-    st.session_state["op_text"] = text
+def _new(text: str) -> None:              # a new request: what was kept of the list before it goes
+    st.session_state.pop("op_talk", None)
     st.session_state["op_last"] = text
+    st.session_state["op_asked"] = st.session_state.get("op_asked", 0) + 1
+
+
+def _use(text: str) -> None:              # the button of a saved or a ready request: fill the box and run it
+    st.session_state["op_text"] = text
+    _new(text)
+
+
+def _change(text: str | None) -> None:    # the list below is changed when it is drawn, a few lines further down
+    talk = st.session_state.get("op_talk")
+    if talk and text and text.strip():
+        st.session_state["op_talk"] = {**talk, "asked": text.strip()}
+
+
+def _typed() -> None:
+    _change(st.session_state["op_change"])
+
+
+def _run() -> None:                       # the box at the top: a new request, or clearly a change to the list ("without Belgium")
+    text, talk = st.session_state["op_text"], st.session_state.get("op_talk")
+    if talk and talk["request"] == st.session_state.get("op_last") and E.CH.is_change(text):
+        st.session_state["op_text"] = talk["request"]
+        _change(text)
+    else:
+        _new(text)
+
+
+def _result(asked: str) -> tuple:
+    """The result for the request, with the changes made to it since, and what to keep of it (``op_talk``)."""
+    talk = st.session_state.get("op_talk")
+    if talk and talk["request"] == asked:
+        try:
+            if talk.get("asked"):
+                return E.change(talk, talk["asked"], pool_fn=_pool)
+            return E.again(talk, pool_fn=_pool), talk
+        except P.C.ConstraintError:       # kept by another version of the app: the list as first asked for
+            pass
+        except Exception:                 # the error is shown once; with the next tap the list is there again, as it was
+            st.session_state["op_talk"] = {**talk, "asked": None}
+            raise
+    found = E.run(asked, pool_fn=_pool)
+    return found, E.talk_about(asked, found)
 
 
 try:
@@ -72,23 +136,37 @@ if saved_error:
     st.warning(f"Saved requests could not be read ({saved_error}). The operator works as usual.")
 
 with st.form("op_form", border=True):
-    text = st.text_area("Your request", key="op_text", height=90,
-                        placeholder=P.EXAMPLES[0])
+    st.text_area("Your request", key="op_text", height=90, placeholder=P.EXAMPLES[0])
+    st.form_submit_button("Run request", type="primary", icon=":material/play_arrow:", on_click=_run)
+
+request = st.session_state.get("op_last")
+with st.expander("Ready requests and examples", expanded=not request, icon=":material/bolt:",
+                 key=f"op_ideas_{st.session_state.get('op_asked', 0)}"):       # another request: another box, closed
+    ready = st.container(horizontal=True, key="op_ready")
     st.caption("Examples: " + " · ".join(f"*{e}*" for e in P.EXAMPLES))
     st.caption(f"Odds: a number of picks starts at **{P.C.START_ODDS[0]:.2f}**, as in the Accumulator Builder. Say "
                "*any odds* to see every pick.")
     st.caption("Questions: " + " · ".join(f"*{e}*" for e in E.K.EXAMPLES) + " · *help*")
-    submitted = st.form_submit_button("Run request", type="primary", icon=":material/play_arrow:")
-
-if submitted:
-    st.session_state["op_last"] = text
-request = st.session_state.get("op_last")
+with ready:
+    try:
+        with st.spinner("Looking at the picks there are now..."):
+            offers = _offers(V.key())
+    except Exception:  # noqa: BLE001 - the box works without them
+        offers = list(E.RY.QUESTIONS)
+    _buttons(offers, "op_ready", _use, E.RY.label)
 if not request:
     st.stop()
 
-res = E.run(request, pool_fn=_pool)
+res, talk = _result(request)
+p, changed = res.proposal, bool(talk and talk["history"])
+if talk is not None:
+    step = (request, len(talk["history"]))
+    seen, show = st.session_state.get("op_more", (None, PAGE))
+    show = show if seen == step else PAGE
+    talk = {**talk, **E.drawn(p, show), "asked": None}
+    st.session_state["op_talk"] = talk    # in one go: the changed list, and that the change is made
 
-if SR.can_save() and saved_error is None:
+if SR.can_save() and saved_error is None and not changed:
     kept = next((x for x in saved_list if " ".join(x["text"].split()).casefold()
                  == " ".join(request.split()).casefold()), None)
     with st.container(horizontal=True, key="op_saved_actions"):
@@ -128,8 +206,12 @@ if res.kind == "answer":
     st.stop()
 
 if res.interpretation:
-    with st.container(border=True):
-        st.markdown("**How I read your request**")
+    with st.expander(f"**How I read your request:** {P.C.in_short(p.constraints)}", icon=":material/rule:") if p is not None else \
+            st.container(border=True):
+        if p is None:
+            st.markdown("**How I read your request**")
+        if changed:
+            st.markdown(f"{_said(request)} → " + " → ".join(f"*{_said(x['text'])}*" for x in talk["history"]))
         st.markdown("\n".join(f"- {x}" for x in res.interpretation))
 for n in res.notes:
     st.caption(n)
@@ -210,7 +292,26 @@ if res.kind in ("saved", "walkthrough"):
                "pages.")
     st.stop()
 
-p = res.proposal
+
+def _change_box(kept: dict) -> None:
+    """Under a list: what the last change did, a field for the next one, and the usual ones as buttons."""
+    n, wanted = len(p.selected), p.constraints
+    with st.container(border=True, key="op_change_box"):
+        st.markdown("**Change this list**" if n else "**Change this request**")
+        if kept["said"]:
+            st.success("  \n".join(map(_said, kept["said"])), icon=":material/check_circle:")
+        if kept["ask"]:
+            st.warning(_said(kept["ask"]), icon=":material/help:")
+        st.chat_input("Your answer" if kept["pending"] else "without Belgium, replace number 3 ...", key="op_change",
+                      on_submit=_typed)
+        with st.container(horizontal=True, key="op_changes"):
+            _buttons(E.CH.suggestions(wanted, n, kept["pending"]), "op_say", _change)
+            if kept["history"]:
+                st.button("Undo", key="op_undo", on_click=_change, args=("undo",), icon=":material/undo:")
+        if not kept["history"] and not kept["ask"] and n:
+            st.caption("Say it in your own words: " + " · ".join(f"*{x}*" for x in E.CH.EXAMPLES) + ".")
+
+
 STATUS_ICON = {"verified": ":material/verified:", "verified_with_disclosures": ":material/info:",
                "failed": ":material/error:", "empty": ":material/search_off:"}
 box = {"verified": st.success, "verified_with_disclosures": st.info, "failed": st.error,
@@ -224,10 +325,15 @@ if len(p.selected) and p.constraints.intent == "proposal":   # a prediction sear
     with st.container(horizontal=True):
         st.metric("Selections", f"{len(p.selected)}" + (f" / {p.constraints.count}" if p.constraints.count else ""),
                   border=True)
-        price = p.combined.get("independent_price")
-        st.metric("Combined reference odds", f"{price:.2f}" if price else "-", border=True,
-                  help="Product of the selected stored decimal prices, checked against accumulator.combine. "
-                       "Reference prices, not SportyBet odds.")
+        price, worth = p.combined.get("independent_price"), p.combined.get("worth")
+        if worth:                          # "10 odds": what the list went by
+            st.metric("Worth together", f"about {worth:.2f}", border=True,
+                      help="Each pick counts with its stored price, or with 1 / its chance when it has none. SportyBet usually pays "
+                           "a little less: check the odds there.")
+        if price or not worth:
+            st.metric("Combined reference odds", f"{price:.2f}" if price else "-", border=True,
+                      help="Product of the selected stored decimal prices, checked against accumulator.combine. "
+                           "Reference prices, not SportyBet odds.")
         prob = p.combined.get("prob")
         st.metric("Combined system probability", f"{prob:.1%}" if prob is not None else "-", border=True,
                   help="Product of the selections' system probabilities (different matches, treated as independent, "
@@ -238,16 +344,16 @@ if len(p.selected) and p.constraints.intent == "proposal":   # a prediction sear
                       border=True)
 if len(p.selected):
     st.subheader("Proposed selections" if p.constraints.intent == "proposal" else "Retrieved predictions")
-    asked, show = st.session_state.get("op_more", (None, PAGE))
-    show = show if asked == request else PAGE
     with st.container(border=True, key="op_picks"):          # pick, chance, odds and match at a glance on a phone
-        st.html(cards.operator_picks(N.rows(p.selected.head(show)).to_dict("records")))      # names as on SportyBet
+        st.html(cards.operator_picks(N.rows(p.selected.head(show)).to_dict("records"), talk["new"]))      # names as on SportyBet
         if len(p.selected) > show:
             st.button(f"Show more ({len(p.selected) - show:,} left)", key="op_show_more", on_click=_more,
-                      args=(request, show), icon=":material/expand_more:")
+                      args=(step, show), icon=":material/expand_more:")
     st.caption("In the system's own order, most likely first. Start times are Ghana time."
                + (" The number after @ is a stored bookmaker price, not SportyBet's."
                   if p.selected["price"].notna().any() else ""))
+_change_box(talk)
+if len(p.selected):
     if len(p.selected) > slip.MAX_LEGS:
         st.caption(f"To put picks in the Accumulator Builder with one tap, ask for a number of them, up to {slip.MAX_LEGS}.")
     elif p.status != "failed":              # what failed a check is not for use
@@ -276,7 +382,7 @@ with st.expander(f"Excluded ({len(p.excluded):,} of {p.pool_rows:,} pool selecti
         ex = N.rows(p.excluded.head(500))      # team names as on SportyBet
         _picks_table(pd.DataFrame({"Fixture": ex["match"], "Market": ex["market"], "System probability": ex["prob"],
                                    "Reference odds": ex["price"], "Why excluded": ex["reason"],
-                                   "Sport": ex["sport"].replace({"Soccer": "Football"}), "Pool rank": ex["rank"]}))
+                                   "Sport": ex["sport"].replace(P.C.SPORT_LABEL), "Pool rank": ex["rank"]}))
 
-st.caption(f"Data window: {p.window.label}. Retrieved {p.now:%Y-%m-%d %H:%M} UTC from the stored predictions "
+st.caption(f"{E.READ_ONLY} Data window: {p.window.label}. Retrieved {p.now:%Y-%m-%d %H:%M} UTC from the stored predictions "
            "(refreshed by the scheduled pipeline). Nothing on this page is saved.")

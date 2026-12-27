@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -149,8 +150,7 @@ def change(talk: dict, text: str, now=None, db_path: Path | None = None, pool_fn
         said.append("All picks are new." if len(got) > 1 else "The pick is new.")
         new = []
     elif new:
-        named = "; ".join(f"{x['match']}, {x['market']}" for x in N.rows(pd.DataFrame(new)).to_dict("records")[:3])
-        said.append(f"New: {named}{f' and {len(new) - 3} more' if len(new) > 3 else ''}.")
+        said.append(f"New: {_few([f'{x['match']}, {x['market']}' for x in N.rows(pd.DataFrame(new)).to_dict('records')])}.")
         if 0 < len(new) < ch.new:
             said.append(f"No other {ch.of + ' ' if ch.of else ''}pick qualifies.")
     elif len(got) == len(rows):
@@ -166,15 +166,23 @@ def _left(ch: CH.Change, p: PR.Proposal, rows: list[dict], got: list[dict]) -> l
     c = ch.constraints
     named, there = {key for key, _name in c.not_matches}, {r["match_key"] for r in got}
     gone = [r for r in rows if r["match_key"] not in there and r["match_key"] not in named]
-    out = []
+    reasons: dict[str, list[str]] = {}
     for r in gone:
         if r["key"] in c.keep:
             why = p.excluded.loc[p.excluded["key"] == r["key"], "reason"]
-            out.append(f"{N.row(r)['match']} is out: {why.iloc[0] if len(why) else 'the app has no pick for it any more.'}")
+            reasons.setdefault(why.iloc[0] if len(why) else "The app has no pick for it any more.", []).append(N.row(r)["match"])
+    out = [f"{_few(names)} {'is' if len(names) == 1 else 'are'} out: "
+           + (why if len(names) == 1 else re.sub(r"\bit\b(?=\.| any more)", "them", why)) for why, names in list(reasons.items())[:3]]
+    if more := sum(map(len, list(reasons.values())[3:])):
+        out.append(f"{more} more {'is' if more == 1 else 'are'} out. The reasons are under 'Excluded' below.")
     others = list(dict.fromkeys(N.row(r)["match"] for r in gone if r["key"] not in c.keep))
     if others and (c.count is not None or c.reach_odds is not None) and {r["key"] for r in rows} & {r["key"] for r in got}:
-        out.append(f"Out: {'; '.join(others[:3])}{f' and {len(others) - 3} more' if len(others) > 3 else ''}.")
+        out.append(f"Out: {_few(others)}.")
     return out
+
+
+def _few(names: list[str]) -> str:
+    return "; ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
 
 
 def _unread_note(sel: SV.Selection, what: str) -> str | None:
