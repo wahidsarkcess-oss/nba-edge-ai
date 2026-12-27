@@ -5,6 +5,7 @@ Manage Bet Codes API (https://managebetcodes.app/docs).
   client    the few API calls the feature needs, with the key kept on the server
   ledger    the lasting private record of paid requests, so that none is charged twice, also after a restart
   workflow  picks -> fixtures -> review -> explicit confirmation -> one request for a code
+  usage     how many credits and data lookups are left, when the owner asks
 
 A booking code only fills a betslip. Nothing here predicts, signs in to a bookmaker, stakes money or places a bet.
 """

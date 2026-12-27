@@ -36,10 +36,11 @@ _HIDDEN = re.compile("([^\\w\\s]|_)\\1{2,}|[*\u00b7\u2022\u25cf]{2,}|[\u2026\u22
 _NUMBERS = {"request_id": re.compile(r"req_[A-Za-z0-9_-]{1,40}"), "operation_id": re.compile(r"op_[A-Za-z0-9_-]{1,40}")}
 # The names of the fields that the app reads. They are in the provider's documentation and say nothing about a key, so they stay.
 _READ = frozenset((
-    "action", "billing", "bookable", "bookmaker", "bookmakers", "canonical", "confidence", "created_at", "credits", "destination_code",
-    "details", "display", "event_id", "events", "expires_at", "failures", "has_more", "kickoff", "league", "market", "next_offset",
-    "operation_id", "outcome", "plan_id", "request_id", "results", "snapshot", "status", "success", "supports_book", "supports_resolve",
-    "supports_search", "target", "total_odds", "verified"))
+    "action", "api_credits", "billing", "bookable", "bookmaker", "bookmakers", "canonical", "confidence", "created_at", "credits",
+    "data_metering", "destination_code", "details", "display", "event_id", "events", "expires_at", "failures", "has_more", "kickoff",
+    "league", "market", "next_offset", "operation_id", "outcome", "period", "plan_id", "regular_credits", "remaining", "request_id",
+    "results", "snapshot", "status", "success", "supports_book", "supports_resolve", "supports_search", "target", "total_odds",
+    "verified"))
 # The app never shows or saves a time as the provider wrote it, only what it stands for. So the figures of one are not looked through: a
 # key with 200000 in it would else end every check of a match at 20:00:00. Some times come without their zone, or with two.
 _TIMES = ("kickoff", "expires_at", "created_at")

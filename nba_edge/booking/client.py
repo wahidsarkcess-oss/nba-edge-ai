@@ -6,6 +6,7 @@
   POST /book                    create the code of a plan; costs ``CREDITS_PER_CODE`` credits
   GET  /operations/{id}         what became of a request whose answer was lost; 0 credits
   GET  /operations?...          the same, by the request's Idempotency-Key, where no number came back; 0 credits
+  GET  /usage                   what is left of the account's credits and data units; 0 credits
 
 The key goes only into the ``X-API-Key`` header of requests to ``API``. Redirects are not followed, so it can't be
 carried to another address, and it never appears in an error, a log or a repr. Every call is made once: nothing here
@@ -41,9 +42,10 @@ _KINDS = {type(None): "nothing", dict: "an object", list: "a list", str: "a text
 HALF = re.compile("[\ud800-\udfff]")
 _LONGEST_CODE = 100               # a booking code has about ten signs
 
-# the steps of a check, the paid request, and the look-up of a request whose outcome is not known
+# the steps of a check, the paid request, and the look-ups: of a request whose outcome is not known, and of what is left
 LOOKUP, SEARCH, RESOLVE, VALIDATION, BOOKING = "Bookmaker lookup", "Event search", "Resolve", "Validation", "Booking"
-EARLIER = "Look-up of an earlier request"
+EARLIER, USAGE = "Look-up of an earlier request", "Look-up of your credits"
+_WHOSE = ("account", "keys", "recent_charges")       # of GET /usage: whose account it is, its keys and what they were used for
 
 # the provider's documented error codes, in the app's words
 MESSAGES = {
@@ -205,7 +207,7 @@ def about(answer) -> Details:
 
 
 def _end(stage: str) -> str:
-    return "This look-up changed nothing." if stage == EARLIER else "No code was requested."
+    return "This look-up changed nothing." if stage in (EARLIER, USAGE) else "No code was requested."
 
 
 def unusable(answer, what: str, stage: str = "", **more) -> ApiError:
@@ -285,15 +287,18 @@ class ManageBetCodes:
     def _headers(self, **more) -> dict:
         return {"X-API-Key": self.__key, "Accept": "application/json", **more}
 
-    def _take(self, response, asked: str = "") -> tuple:
+    def _take(self, response, asked: str = "", without: tuple[str, ...] = ()) -> tuple:
         """(the JSON value of an answer without anything that resembles the key; how much of the key was in it; whether it was JSON;
-        ``TooMuch`` if the app did not read it). ``asked``: the number of the operation that the answer should be about."""
+        ``TooMuch`` if the app did not read it). ``asked``: the number of the operation that the answer should be about. ``without``: the
+        fields of the answer that nobody here needs. They are dropped before anything looks at them."""
         try:
             sent = read(response)
         except TooMuch as e:
             return None, self._filter.look(response), None, e
         except ValueError:
             return None, self._filter.look(response), False, None
+        if without and isinstance(sent, dict):
+            sent = {name: x for name, x in sent.items() if name not in without}
         return *self._filter.clean(sent, asked), True, None
 
     def _number(self, response) -> tuple[str | None, int]:
@@ -301,9 +306,9 @@ class ManageBetCodes:
         sent, found = self._filter.clean({"request_id": (getattr(response, "headers", None) or {}).get("X-Request-ID")})
         return sent["request_id"], found
 
-    def _read(self, stage: str, call, asked: str = "") -> Reply:
+    def _read(self, stage: str, call, asked: str = "", without: tuple[str, ...] = ()) -> Reply:
         """One call that makes no code: its JSON object, or ``ApiError``. ``stage``: what the owner reads as the step that failed.
-        ``asked``: as for _take()."""
+        ``asked`` and ``without``: as for _take()."""
         later = "Try again in a few minutes."
         try:
             response = call()
@@ -313,7 +318,7 @@ class ManageBetCodes:
         except requests.RequestException:
             raise ApiError(f"Manage Bet Codes can't be reached right now. {_end(stage)}", "client_network", next_step=later,
                            details=Details(stage, note="no connection")) from None
-        sent, found, valid, unread = self._take(response, asked)
+        sent, found, valid, unread = self._take(response, asked, without)
         data = sent if isinstance(sent, dict) else {}
         envelope = data.get("error") if isinstance(data.get("error"), dict) else {}
         inner = envelope.get("details") if isinstance(envelope.get("details"), dict) else {}
@@ -376,6 +381,12 @@ class ManageBetCodes:
         asked = {"idempotency_key": idempotency_key, "action": "book", "limit": 10}
         return self._read(EARLIER, lambda: requests.get(f"{API}/operations", params=asked, headers=self._headers(),
                                                         timeout=TIMEOUT, allow_redirects=False))
+
+    def usage(self) -> dict:
+        """What is left on the owner's account. The answer also has their name, a part of their e-mail address, the beginnings of their keys
+        and their charges, of which only one is asked for: all of that is dropped unread. See nba_edge.booking.usage."""
+        return self._read(USAGE, lambda: requests.get(f"{API}/usage", params={"charges_limit": 1}, headers=self._headers(),
+                                                      timeout=TIMEOUT, allow_redirects=False), without=_WHOSE)
 
     def book(self, bookmaker: str, plan_id: str, idempotency_key: str) -> dict:
         """SPENDS CREDITS: ask once for the booking code of a plan. All or nothing (strict), and no changed odds.

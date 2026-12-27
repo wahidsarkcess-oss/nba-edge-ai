@@ -24,7 +24,9 @@ DEPTHS = [50, 500, 9_000, 50_000, 100_000]
 
 CALLS = {"/bookmakers": lambda c: c.bookmakers(), "/events/search": lambda c: c.search(BOOK, "football", []),
          "/resolve": lambda c: c.resolve(BOOK, []), "/book": lambda c: c.book(BOOK, "plan_1", "a key of the request"),
-         "/operations": lambda c: c.operations("a key of the request"), "/operations/op_1": lambda c: c.operation("op_1")}
+         "/operations": lambda c: c.operations("a key of the request"), "/operations/op_1": lambda c: c.operation("op_1"),
+         "/usage": lambda c: c.usage()}
+UNREAD = {"/usage": ("account", "keys", "recent_charges")}      # whose account it is: the client keeps these fields to itself
 SAFE = "req_5d79b84082cb485f"                                 # as the provider writes them
 
 
@@ -47,7 +49,8 @@ def _with(data: dict, extra: str, name: str = "extra") -> str:
 
 
 def _documented(p) -> dict[str, dict]:
-    """An ordinary answer to every call, with all the fields that the provider's documentation shows."""
+    """An ordinary answer to every call, with all the fields that the provider's documentation shows. None has a part of the key: how the
+    owner's keys begin, as ``/usage`` may tell it, is in test_booking_usage.py."""
     found = p.search({"queries": [{"q": "Arsenal vs Everton"}, {"q": "Bodø/Glimt vs 1. FC Köln"}]})
     events = [x["events"][0] for x in found["results"]]
     chosen = [{"event_id": e["event_id"], "home_team": e["home"], "away_team": e["away"], "league": e["league"], "kickoff": e["kickoff"],
@@ -58,7 +61,12 @@ def _documented(p) -> dict[str, dict]:
            "extra": {}, "final": True}
     return {"/bookmakers": p.bookmakers(None), "/events/search": found, "/resolve": p.resolve({"bookmaker": BOOK, "picks": chosen}),
             "/book": {"request_id": SAFE, **p.book({"bookmaker": BOOK})}, "/operations": {"items": [row], "total": 1},
-            "/operations/op_1": row}
+            "/operations/op_1": row, "/usage": p.usage(None, keys=[{"id": "key_7", "name": "Key of the app", "current": True}])}
+
+
+def _handed_on(path: str, sent: dict) -> dict:
+    """What the client gives to the rest of the app of this answer: all of it, but for ``UNREAD``."""
+    return {name: x for name, x in sent.items() if name not in UNREAD.get(path, ())}
 
 
 def _error(call) -> C.ApiError:
@@ -108,7 +116,7 @@ def test_an_answer_with_a_usual_depth_comes_through(provider, shape):  # noqa: F
         for depth in (0, 1, 2, 10, 49):                       # and the answer itself is a level
             text = _with(sent, _deep(depth, shape) or "[]")
             provider.answers = {path: _wire(text)}
-            assert CALLS[path](new_desk().client) == json.loads(text)
+            assert CALLS[path](new_desk().client) == _handed_on(path, json.loads(text))
         for wide in ("[" + ",".join(["[]"] * 100_000) + "]", json.dumps([{"a": [i, {}]} for i in range(20_000)])):
             provider.answers = {path: _wire(_with(sent, wide))}
             assert CALLS[path](new_desk().client)["extra"] == json.loads(wide)
