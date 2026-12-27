@@ -316,9 +316,9 @@ Read on the provider's website on 2026-12-26. Prices can change: look at `https:
 | Scale | ₦9,999 a month | 3,000 credits a month, so 1,500 codes | 1 credit per 50 |
 
 The free credits are given only once. **Starter** is the smallest plan with which this page can go on after them. The credits of a day are
-new at midnight, Ghana time, and what is left over is gone. The provider's website and its Telegram bot use the same ones. The checks and
-the code so far were made with the free plan. With Starter only the look-up of the credits was seen yet (2026-12-27). If the page refuses to
-work with a plan, look at **What to do** and **Details for support**.
+new at midnight, Ghana time, and what is left over is gone. The provider's website and its Telegram bot use the same ones. This page has
+been used with the free plan and with Starter so far. If it refuses to work with another one, look at **What to do** and **Details for
+support**.
 
 A code for SportyBet Ghana costs the same as one for 1xBet Ghana. Made here it costs 2 credits. A 1xBet code that the provider converts for
 SportyBet costs 4, 2 for each step, and a pick can get lost on the way.
@@ -335,8 +335,8 @@ on. Strict mode means that every pick must resolve or no code is made. With `acc
 says: "This is Manage Bet Codes' own API. It is not SportyBet's official or internal API."
 
 Not said there: that the codes load in the bookmaker's **Ghana** app. The guide for 1xBet warns that codes from sister sites often fail to
-load because promotions or regional markets differ. A first code that was made here for 1xBet Ghana loaded in its Ghana app on 2026-12-26.
-For SportyBet Ghana a check has passed (2026-12-27), but no code was made yet: test the first one before you rely on it.
+load because promotions or regional markets differ. A first code that was made here for 1xBet Ghana loaded in its Ghana app on 2026-12-26,
+and a first one for SportyBet Ghana loaded in its Ghana app on 2026-12-27. Still compare every pick and price before you use a code.
 
 The app therefore checks the odds itself right before it asks for the code, and refuses any difference at all.
 
@@ -366,8 +366,8 @@ key were on 2026-12-26. The key was accepted, and the search answered as documen
 too few for three of four picks. When it asked for more, every pick passed with its odds, but the app could not read when the provider's
 plan ends: "expires_at: a text". Most likely that time came without its time zone, which the documentation shows as a Z at the end. Since
 the app reads such a time, a check for 1xBet Ghana has passed and a first code was made. On 2026-12-27 a check for SportyBet Ghana passed
-as well, with all 3 picks. The request for its code was refused, because there were not enough credits left. Not seen yet: a code for
-SportyBet Ghana, a check or a code with a paid plan, a further page of a list, and the look-up of a lost request.
+as well, with all 3 picks. The request for its code was refused, because there were not enough credits left. With the plan Starter a first
+code for SportyBet Ghana was made on the same day. Not seen yet: a further page of a list, and the look-up of a lost request.
 
 So a time without a time zone counts as UTC, which is Ghana time, but only if it lies where it has to lie then:
 

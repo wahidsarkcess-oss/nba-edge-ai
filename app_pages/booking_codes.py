@@ -48,8 +48,7 @@ LEFT, DOUBLE = "Not in your Builder", "Same match"
 UNKNOWN = "A pick from your Accumulator Builder"      # one that was gone before this page could see it, see _unseen()
 OUTCOMES = {"home": "Home", "draw": "Draw", "away": "Away", "over": "Over", "under": "Under", "yes": "Yes", "no": "No",
             "1X": "1X (home or draw)", "12": "12 (home or away)", "2X": "2X (draw or away)"}
-SEEN = {W.ONEXBET: "A first 1xBet Ghana code made here loaded in the Ghana app on December 26, 2026. Still compare every pick and price "
-                   "before you use one."}                # the bookmakers whose codes the owner has seen loading in their Ghana app
+SEEN = {W.SPORTYBET: "December 27, 2026", W.ONEXBET: "December 26, 2026"}      # when the owner first saw a code loading in its Ghana app
 
 
 def _e(x) -> str:
@@ -760,8 +759,11 @@ def page() -> None:
         bookmaker = st.segmented_control("Bookmaker", list(W.BOOKMAKERS), default=next(iter(W.BOOKMAKERS)), key="bc_bookmaker",
                                          format_func=W.BOOKMAKERS.get, required=True, label_visibility="collapsed",
                                          persist_state="session")
-        st.caption(SEEN.get(bookmaker) or f"The provider lists {W.BOOKMAKERS[bookmaker]}, but nobody has confirmed here yet that its codes "
-                   "load in the Ghana app. Test the first code there before you rely on it.")
+        name = W.BOOKMAKERS[bookmaker]
+        st.caption(f"A first {name} code made here loaded in the Ghana app on {SEEN[bookmaker]}. Still compare every pick and price before "
+                   "you use one." if bookmaker in SEEN else
+                   f"The provider lists {name}, but nobody has confirmed here yet that its codes load in the Ghana app. Test the first "
+                   "code there before you rely on it.")
         side = dict(zip(pool["key"], pool["side"], strict=True))
         now_print = W.fingerprint(bookmaker, ((k, side.get(k, "")) for k in picks))
         _check(picks, marked, pool, now_print, bookmaker)
