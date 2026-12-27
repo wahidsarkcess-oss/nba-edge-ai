@@ -7,8 +7,9 @@ and Scale plans (``api_credits``) it says only that they are in the answer, not 
 
 That is known from the first real answers, on 2026-12-27, and from the provider's own account page, which shows the same answer. Of a free
 account they have the lookups used and all of them (``_free``). Of a plan with daily credits they have only how many are allowed
-(``_plan``). How many were used today they never have. Whatever is told otherwise is shown as it is, under the names that the provider has
-for it, and nothing is worked out. ``Left.figures`` has all of it, so that one picture of the page is enough to learn what is new.
+(``_plan``). How many were used today they never have: the app counts that itself (``nba_edge.booking.memory``). Whatever is told otherwise
+is shown as it is, under the names that the provider has for it, and nothing is worked out. ``Left.figures`` has all of it, so that one
+picture of the page is enough to learn what is new.
 """
 
 from __future__ import annotations
