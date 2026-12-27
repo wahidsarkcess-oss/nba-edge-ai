@@ -103,18 +103,21 @@ class Provider:
         return {"count": len(NAMES), "bookmakers": [{"key": key, "name": name, **flags} for key, name in NAMES.items()]}
 
     def usage(self, _, **changes):
-        """The documentation has the names of these parts, and what stands in ``account``, ``regular_credits`` and ``recent_charges``. The
-        names in ``data_metering`` are those of the first real answer to a free account (2026-12-27), as far as the page showed them then.
-        Its numbers, and what stands in the others, are made up here."""
+        """For a free account. The names are those of the first real answer (2026-12-27). Those in ``account``, ``keys`` and
+        ``recent_charges``, which the app never shows, are from the documentation. The numbers are made up here."""
         return {"account": {"id": "ba_7", "name": "Test Person", "email_masked": "te***@example.com", "created_at": "2029-12-20T09:00:00Z"},
-                "charge_order": "regular_first", "plan": {"key": "free"}, "api_credits": {"used": 0, "limit": 0, "remaining": 0},
-                "regular_credits": {"period": "lifetime", "used": 3, "limit": 5, "remaining": 2, "resets_at": None},
+                "charge_order": "regular_first", "plan": {"source": "regular", "key": "free", "name": "Free"},
+                "api_credits": {"plan": None, "packs": {"balance": 0}, "total_remaining": 0},
+                "regular_credits": {"source": "free", "period": "lifetime", "used": 3, "limit": 5, "remaining": 2, "resets_at": None},
                 "data_metering": {"units_per_credit": 50, "search_daily_limit": 100, "search_monthly_limit": 0, "search_units_used": 0,
                                   "pack_search_units_used": 0, "trial_units_used": 57, "trial_units_limit": 300, "trial_daily_cap": 100,
-                                  "trial_days": 14, "trial_track_grace_hours": 24, "trial_started_at": self.trial, "grandfathered": False},
+                                  "trial_days": 14, "trial_track_grace_hours": 24, "trial_started_at": self.trial, "grandfathered": False,
+                                  "grandfathered_until": None},
                 "recent_charges": {"items": [{"operation_id": "op_7", "action": "book", "credits": 2, "code": "OLD77"}], "total": 2,
                                    "limit": 1, "offset": 0, "next_offset": 1},
-                "rate_limits": {"minute": {"limit": 10, "used": 1}}, "daily": [], "jobs": {}, "tracks": {},
+                "rate_limits": {"minute": {"used": 1, "limit": 10}, "hour": {"used": 2, "limit": 100}, "day": {"used": 14, "limit": 500}},
+                "daily": [{"date": "2030-01-04", "credits": 2}, {"date": "2030-01-05", "credits": 0}],
+                "jobs": {"active": 0, "limit": 0}, "tracks": {"active": 0, "limit": 1},
                 "keys": [{"id": "key_7", "name": "Key of the app", "prefix": KEY[:13], "current": True}], **changes}
 
     def event(self, q, **changes):
