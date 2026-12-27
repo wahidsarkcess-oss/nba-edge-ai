@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from research.nba_market_research import app_pool, catalogue, dataset, factors, run, settle, stats, validate
+from research.nba_market_research import app_pool, catalogue, dataset, factors, players, run, settle, sportybet, stats, validate
 from research.nba_market_research.rules import evaluate, shares
 
 CODE = Path(app_pool.__file__).parent
@@ -188,7 +188,62 @@ def test_prices_go_only_to_the_same_game():
     assert dataset.attach(g, pd.DataFrame([row | {"date": x.date + pd.Timedelta(days=5)}])).empty
 
 
+# ------------------------------------------------------------------------------------------------ SportyBet's own prices
+@pytest.fixture
+def prices(tmp_path):
+    """A small database as the app's: 12 games, away favourites in the even ones, SportyBet and Pinnacle."""
+    db = tmp_path / "copy.db"
+    with sqlite3.connect(db) as c:
+        c.execute("CREATE TABLE fixtures(game_id, game_date, home_team, away_team, home_score, away_score)")
+        c.execute("CREATE TABLE sharp_quotes(game_id, bookmaker, market, line, first_odds, second_odds, quoted_at_utc, tipoff_utc)")
+        for i in range(12):
+            c.execute("INSERT INTO fixtures VALUES (?,?,?,?,?,?)", (str(i), "2026-12-16", "H", "A", 100, 110 if i % 2 == 0 else 90))
+            main, t = (4.5, ("2026-12-16T10:00:00Z", "2026-12-17T00:00:00Z")) if i % 2 == 0 else (-4.5, ("2026-12-16T10:00:00Z", "2026-12-17T00:00:00Z"))
+            for b, m, line, x, y in (("sportybet", "moneyline", None, *((2.5, 1.57) if i % 2 == 0 else (1.57, 2.5))), ("pinnacle", "moneyline", None, *((2.6, 1.6) if i % 2 == 0 else (1.6, 2.6))),
+                                     ("sportybet", "spread", main, 1.92, 1.92), ("sportybet", "spread", main + 3, 1.6, 2.4), ("sportybet", "spread", main - 3, 2.4, 1.6),
+                                     ("sportybet", "total", 225.5, 1.9, 1.9), ("sportybet", "total", 112.5, 1.9, 1.88)):
+                c.execute("INSERT INTO sharp_quotes VALUES (?,?,?,?,?,?,?,?)", (str(i), b, m, line, x, y, *t))
+        c.execute("INSERT INTO sharp_quotes VALUES ('0','sportybet','moneyline',NULL,9.0,9.0,'2026-12-17T00:30:00Z','2026-12-17T00:00:00Z')")
+    return sportybet.load(db)
+
+
+def test_sportybet_prices_are_kept_apart(prices):
+    s = prices[prices.bookmaker == "sportybet"]
+    assert not (s.first_odds == 9).any()                                         # taken after tip-off
+    assert (s[s.market == "team total"].line == 112.5).all() and (s[s.market == "total"].line == 225.5).all()
+    assert sorted(sportybet.main_line(s[s.market == "spread"]).line.unique()) == [-4.5, 4.5]
+
+
+def test_sportybet_results_and_value(prices):
+    r = sportybet.results(prices).set_index(["market", "pick"])
+    w = r.loc[("Winner (incl. overtime)", "Favourite")]
+    assert w.wins == 12 and w.avg_odds == pytest.approx(1.57)
+    assert r.loc[("Handicap (incl. overtime)", "Favourite, main line")].wins == 12
+    assert r.loc[("Over/Under (incl. overtime)", "Under, main line")].wins == 12
+    v = sportybet.against_pinnacle(prices)
+    assert v[v.market == "moneyline"].value.max() == pytest.approx(max(1.57 * 2.6 / 4.2, 2.5 * 1.6 / 4.2) - 1)
+    assert set(v.bookmaker) == {"sportybet"}
+
+
+def test_easier_line_goes_the_right_way(prices):
+    g = pd.DataFrame({"hs": 100.0, "as_": [98.0, 90.0] * 200, "sp": -4.5, "tot": 200.0})     # the favourite wins by 2 or 10
+    lad = sportybet.ladder(prices, g).set_index(["market", "side", "points_easier"])
+    assert lad.loc[("handicap", "Favourite", 0)].hit_rate == 0.5 and lad.loc[("handicap", "Favourite", 3)].hit_rate == 1
+    for side in ("Favourite", "Underdog"):
+        assert lad.loc[("handicap", side, 3)].sportybet_avg_price == pytest.approx(1.6), side
+
+
 # ------------------------------------------------------------------------------------------------ no look ahead
+def test_a_player_line_knows_only_earlier_games(tmp_path, monkeypatch):
+    monkeypatch.setattr(players, "SEASONS", [2014])
+    rows = [{"game_id": i, "season": 2014, "athlete_id": 1, "minutes": 30.0, "points": float(i), "rebounds": 5.0, "assists": 5.0, "three_point_field_goals_made": 1.0, "steals": 1.0, "blocks": 1.0}
+            for i in range(12)]
+    monkeypatch.setattr(players.pd, "read_parquet", lambda *a, **k: pd.DataFrame(rows))
+    g = pd.DataFrame({"game_id": range(12), "date": pd.date_range("2013-11-01", periods=12)})
+    p = players.load(tmp_path, g)
+    assert p.points_line.tolist() == [4.5, 5.5]                                  # games 0-9 for game 10, games 1-10 for game 11
+
+
 def test_derived_lines_know_only_earlier_seasons():
     g = games()
     before = shares(g)
