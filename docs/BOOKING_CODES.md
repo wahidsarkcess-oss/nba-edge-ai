@@ -114,10 +114,14 @@ for a code since then, the page says so.
 
 * **Credits left:** how many you have and for how many codes that is enough, also whether they are the free ones, which are given only once,
   or those of a plan, which are new at midnight, Ghana time.
-* **Data lookups:** what your checks use. The provider's documentation doesn't say how it tells them, so the app shows the provider's own
-  figures under the provider's own names and works nothing out. If the answer has a number that is called "remaining", the page says how
-  many are left. What each plan allows is under "What it costs" below.
+* **Data lookups left:** what your checks use. With the free plan the page says how many of the 300 are left, until which day, and how many
+  you can use on one day at most. When they are used up or their 14 days are over, it says that a check needs a plan. How many you have
+  used today it can't say.
+* **Data lookups**, without "left": nobody has seen yet how the provider tells those of a paid plan. So the app shows some of the
+  provider's own figures under the provider's own names and works nothing out. What each plan allows is under "What it costs" below.
 * **API plan credits:** only if you have some, with the Developer or the Scale plan.
+* **All figures of Manage Bet Codes:** this list opens with a tap. It has everything the provider told about your plan and its limits, the
+  lookups and the credits. If something is missing above, a picture of this list shows what the app has to learn.
 
 **Not available** means that the provider didn't tell it, or not as documented. The small print then names what is missing.
 
@@ -331,7 +335,7 @@ says: "This is Manage Bet Codes' own API. It is not SportyBet's official or inte
 
 Not said there: that the codes load in the bookmaker's **Ghana** app. The guide for 1xBet warns that codes from sister sites often fail to
 load because promotions or regional markets differ. A first code that was made here for 1xBet Ghana loaded in its Ghana app on 2026-12-26.
-For SportyBet Ghana nobody has tried it yet: test the first code before you rely on it.
+For SportyBet Ghana a check has passed (2026-12-27), but no code was made yet: test the first one before you rely on it.
 
 The app therefore checks the odds itself right before it asks for the code, and refuses any difference at all.
 
@@ -346,15 +350,18 @@ spelling of the teams first, for example "Man Utd", and in the other one only if
 
 Of what is left on your account (read on 2026-12-27) it describes the credits: how many are used, allowed and left, and whether they are
 given once or daily. Of the lookups (`data_metering`) and of the credits of an API plan (`api_credits`) it only says that they are in the
-answer.
+answer. How it tells the lookups of a free account was seen on 2026-12-27. The page shows the names with spaces: "trial units used" and
+"trial units limit" are what counts, and after a check of 3 picks and the request for a code the first one was 9 higher. That is 3 per pick,
+as documented. "search units used" stayed 0, so it means something else. Which name stands for the lookups used today is not known yet.
 
 No key was available when this was built, so the app follows the documented field names and refuses an answer that looks different. The
 message then names the step and what is different: no code was requested, and the app needs a small change. The first checks with a real
 key were on 2026-12-26. The key was accepted, and the search answered as documented. The app asked for 10 matches per pick then, which was
 too few for three of four picks. When it asked for more, every pick passed with its odds, but the app could not read when the provider's
 plan ends: "expires_at: a text". Most likely that time came without its time zone, which the documentation shows as a Z at the end. Since
-the app reads such a time, a check for 1xBet Ghana has passed and a first code was made. Not seen yet: any answer for SportyBet Ghana, a
-further page of a list, the look-up of a lost request, and what the provider says about the credits and lookups that are left.
+the app reads such a time, a check for 1xBet Ghana has passed and a first code was made. On 2026-12-27 a check for SportyBet Ghana passed
+as well, with all 3 picks. The request for its code was refused, because there were not enough credits left. Not seen yet: a code for
+SportyBet Ghana, a further page of a list, the look-up of a lost request, and how the provider tells the lookups of a paid plan.
 
 So a time without a time zone counts as UTC, which is Ghana time, but only if it lies where it has to lie then:
 

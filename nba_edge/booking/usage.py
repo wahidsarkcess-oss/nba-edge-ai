@@ -3,8 +3,11 @@
 ``GET /usage`` tells it and costs no credits. The provider's documentation (read on 2026-12-27) describes one part of the answer,
 ``regular_credits``: ``remaining`` and ``limit`` are whole numbers, and ``period`` is "lifetime" for the free credits, which are given once,
 or "daily" for a plan that has new ones every midnight, Ghana time. Of the lookups (``data_metering``) and of the credits of the Developer
-and Scale plans (``api_credits``) it says only that they are in the answer, not how. So nothing is worked out from what is in there: it is
-shown as it is, under the names that the provider has for it. A number is only called "left" if it is told in the documented way.
+and Scale plans (``api_credits``) it says only that they are in the answer, not how.
+
+How the lookups of a free account are told is known from the first real answer, on 2026-12-27: see ``_free``. For those of a plan, and for
+those used today, no name is known. Nothing is worked out for them: they are shown as they are, under the names that the provider has for
+them. ``Left.figures`` has all of it, so that one picture of the page is enough to learn the rest.
 """
 
 from __future__ import annotations
@@ -12,14 +15,14 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import islice
 
 from nba_edge.booking import client as C
 from nba_edge.mixed_slip import kickoff_gh
 
 ONCE, DAILY = "lifetime", "daily"      # the documented values of "period"
-MOST = 12                              # entries of one part that are shown
+MOST, ALL = 6, 60                      # entries that are shown beside what is left, and in the list of all figures
 TOO_LARGE = 10**9                      # a count that nobody can have
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
@@ -40,13 +43,25 @@ class Pot:
 
 
 @dataclass(frozen=True)
+class Trial:
+    """What a free account has instead of the lookups of a plan. ``ends``: when their time is over, in Ghana time; ``a_day``: how many can
+    be used on one day at most. None if the answer doesn't tell it."""
+    ends: datetime | None = None
+    a_day: int | None = None
+
+
+@dataclass(frozen=True)
 class Left:
-    """What the provider said at the time ``at``. ``api``: the credits of a Developer or Scale plan, empty without any. ``details``: for
-    support, if something is not told or not as documented, or a text was left out because it looks like the API key."""
+    """What the provider said at the time ``at``. ``trial``: the lookups are those of a free account. ``api``: the credits of a Developer or
+    Scale plan, empty without any. ``figures``: all that the answer has about the plan and its limits, lookups and credits, as (name, value)
+    of the provider. ``details``: for support, if something is not told or not as documented, or a text was left out because it looks like
+    the API key."""
     at: datetime
     credits: Pot = Pot()
     lookups: Pot = Pot()
+    trial: Trial | None = None
     api: Pot = Pot()
+    figures: tuple[tuple[str, str], ...] = ()
     details: C.Details = C.Details()
 
     @property
@@ -71,13 +86,19 @@ def _entries(part, name: str = "") -> Iterator[tuple[str, object]]:
         yield name, part
 
 
+def _moment(text) -> datetime | None:
+    """The day or the time that a text stands for; None if it is neither."""
+    try:
+        t = datetime.fromisoformat(text) if isinstance(text, str) and _DAY.match(text) else None
+    except ValueError:
+        return None
+    return t if t and 2000 <= t.year < 2100 else None
+
+
 def _time(text: str) -> str:
     """A day, or a time in Ghana time; an empty text if it is neither. Some times of the provider don't say their time zone."""
-    try:
-        t = datetime.fromisoformat(text) if _DAY.match(text) else None
-    except ValueError:
-        return ""
-    if t is None or not 2000 <= t.year < 2100:
+    t = _moment(text)
+    if t is None:
         return ""
     if len(text) == 10:
         return f"{t:%a %b} {t.day}"
@@ -93,6 +114,12 @@ def _value(x) -> str:
     return _time(x) or C._token(x, C._FIELD).replace("_", " ") or C.form(x)
 
 
+def _shown(entries, most: int) -> tuple[tuple[str, str], ...]:
+    """The first of these entries as texts, and whether there are more."""
+    found = [(name[:60], _value(x)) for name, x in islice(entries, most + 1)]
+    return tuple(found if len(found) <= most else [*found[:most], ("and more", "")])
+
+
 def _pot(part) -> Pot:
     fields = part if isinstance(part, dict) else {}
     left, limit = _whole(fields.get("remaining")), _whole(fields.get("limit"))
@@ -100,11 +127,39 @@ def _pot(part) -> Pot:
         limit = None
     told = {"remaining"} if limit is None else {"remaining", "limit"}
     rest = {k: x for k, x in fields.items() if left is None or k not in told} if isinstance(part, dict) else part
-    others = [(name[:60], _value(x)) for name, x in islice(_entries(rest), MOST + 1)] if rest is not None else []
-    if len(others) > MOST:
-        others[MOST:] = [("and more", "")]
     period = fields.get("period")
-    return Pot(left, limit, period if period in (ONCE, DAILY) else "", tuple(others))
+    return Pot(left, limit, period if period in (ONCE, DAILY) else "", () if rest is None else _shown(_entries(rest), MOST))
+
+
+def _free(part, now: datetime) -> tuple[Pot, Trial] | None:
+    """What is left of the lookups of a free account; None if they are not told as in the first real answer. That had the numbers which the
+    documentation gives: 300 in 14 days, 100 a day at most. After a check of 3 picks and the request for a code "trial units used" was 9
+    higher, which is what these use. After the 14 days what is left can't be used any more, so then nothing is."""
+    entries = list(_entries(part))
+
+    def told(name: str):
+        found = [x for what, x in entries if what == name]
+        return found[0] if len(found) == 1 else None
+    used, limit = _whole(told("trial units used")), _whole(told("trial units limit"))
+    if used is None or not limit or any(x is not False for what, x in entries if what == "grandfathered"):      # then other terms may hold
+        return None
+    begun, days = _moment(told("trial started at")), _whole(told("trial days"))
+    known = begun and days and days <= 366
+    ends = begun.replace(tzinfo=begun.tzinfo or UTC).astimezone(UTC) + timedelta(days=days) if known else None
+    return Pot(0 if ends and ends <= now else max(limit - used, 0), limit), Trial(ends, _whole(told("trial daily cap")) or None)
+
+
+def _figures(answer: dict, now: datetime) -> Iterator[tuple[str, object]]:
+    """All of the answer that is about the plan and its limits, the lookups and the credits. "daily" is documented as a list and no more. If
+    it has a row for each day, that of today is enough; if not, its first and its last one show how it is built."""
+    days = answer.get("daily") if isinstance(answer.get("daily"), list) else []
+    day = f"{now:%Y-%m-%d}"
+    today = [x for x in days if isinstance(x, dict) and any(isinstance(text, str) and text.startswith(day) for text in x.values())]
+    rows = [("today", row) for row in today] or [(f"daily {i}", days[i - 1]) for i in sorted({1, len(days)} if days else ())]
+    parts = [(name.replace("_", " "), answer.get(name)) for name in ("rate_limits", "regular_credits", "api_credits", "tracks", "jobs")]
+    for name, part in (("plan", answer.get("plan")), ("", answer.get("data_metering")), *rows, *parts):
+        if part is not None:
+            yield from _entries(part, name)
 
 
 def _unknown(answer: dict, left: Left) -> dict:
@@ -122,10 +177,11 @@ def _unknown(answer: dict, left: Left) -> dict:
 
 def read(answer: dict, now: datetime) -> Left:
     """What an answer to ``client.usage`` says. ``ApiError`` if it has nothing about credits or lookups."""
-    mine, paid = _pot(answer.get("regular_credits")), answer.get("api_credits")
+    mine, lookups, paid = _pot(answer.get("regular_credits")), _pot(answer.get("data_metering")), answer.get("api_credits")
     any_paid = any(type(x) in (int, float) and x > 0 for _, x in _entries(paid))
-    left = Left(now, mine if mine.left is None else replace(mine, others=()), _pot(answer.get("data_metering")),
-                _pot(paid) if any_paid else Pot())
+    free = _free(answer.get("data_metering"), now) if lookups.left is None and mine.period == ONCE and not any_paid else None
+    left = Left(now, mine if mine.left is None else replace(mine, others=()), *(free or (lookups, None)), _pot(paid) if any_paid else Pot(),
+                _shown(_figures(answer, now), ALL))
     unknown, seen = _unknown(answer, left), C.about(answer)
     if not (left.credits.told or left.lookups.told or left.api.told):
         raise C.unusable(answer, "the answer of Manage Bet Codes has nothing about credits or lookups.", **unknown)
