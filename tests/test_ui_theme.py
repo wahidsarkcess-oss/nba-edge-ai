@@ -25,6 +25,13 @@ def test_css_has_no_tag_like_text():
     assert not re.search(r"<[a-zA-Z/!]", body)
 
 
+def test_a_menu_always_fits_above_or_below_its_button():
+    """One of the two has at least half the screen without half the button. A menu that was higher, such as the ten picks of a football
+    match on a phone, stuck out of the screen, and its first picks could not be tapped."""
+    rule = re.search(r'\[data-testid="stMenuButtonBody"\] \{([^}]*)\}', theme.CSS)[1]
+    assert re.findall(r"max-height: calc\((\d+)(s?vh) - ([\d.]+)rem\) !important", rule) == [("50", "vh", "3.5"), ("50", "svh", "3.5")]
+
+
 def test_spotlight_record_form_and_top_pick(edb):
     # two settled games (one win, one loss), two upcoming ones the next day
     _fixture(edb, "0022500501", BOS, LAL, TIP)

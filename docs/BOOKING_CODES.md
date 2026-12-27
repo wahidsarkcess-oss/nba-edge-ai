@@ -99,12 +99,29 @@ changes, because the protection rests on that.
 5. Compare each match, market and price with your pick.
 6. Tick the box and press **Generate Booking Code**. This spends 2 credits. If the same picks already have a code for this bookmaker, a
    second box asks whether you want to pay for another one.
-7. Load the code in the bookmaker's app and compare everything again before you do anything with it.
+7. Load the code in the bookmaker's app and compare everything again before you do anything with it. For SportyBet Ghana a button opens
+   it there: see "Go on with a code" below.
 
 If one pick is unclear, no code is made: remove that pick and check again. If any odds move after the check, no code is made.
 
 Everything after the choice belongs to that bookmaker: the matches and prices, the check, your tick, the code, and also a block after a lost
 answer. If you switch, check the selections again. Your picks stay the same. The page remembers the choice until you sign out or reload it.
+
+### Go on with a code
+
+A finished code has buttons under it. None of them costs anything, asks the provider for anything or places a bet.
+
+* **Open on SportyBet** (SportyBet Ghana) opens SportyBet on your device, with the code in the address. Nobody has confirmed yet that the
+  betslip fills in by itself then. If it stays empty, paste the code there as before. For 1xBet Ghana no such address is known.
+* **Save in My Slips** (SportyBet Ghana) saves the slip with its code and its odds, and shows it at the top of My Slips. From then on you can
+  follow it on **Live Slips**, and you get a phone message when it is settled. A second tap saves nothing twice. The button is there until
+  a match of the slip starts or one of its picks leaves the app's list, also after a reload.
+* **WhatsApp** opens WhatsApp with a message that holds the code, SportyBet's address for it, the picks and the odds. You choose the chat and
+  send it yourself. The app sends nothing, and it doesn't learn whether you did or to whom.
+
+If the provider has not verified a code, or there is a warning about it, only **Open on SportyBet** is left, so that you can compare the picks
+there. My Slips has the same buttons for every saved slip, and a field for **Your stake** once the bet is placed. The Accumulator Builder has
+a **WhatsApp** button too: its message holds the picks with their kick-offs and the app's chance for all of them, without a code.
 
 ### See how many credits and lookups you have left
 
@@ -427,12 +444,13 @@ new one, because the old one may have held an open request.
 `nba_edge/booking/owner.py` (the owner's password), `browse.py` (finding a match), `client.py` (the seven API calls and their errors),
 `answers.py` (what every answer has to pass first: its size, and that it doesn't repeat the API key), `matching.py` (whether a match of
 the bookmaker is that of a pick), `workflow.py` (the rules), `usage.py` (the credits and lookups that are left), `ledger.py` (the lasting
-record), `app_pages/booking_codes.py` (the page) and `scripts/booking_password_hash.py` (makes the hash). The tests are
+record), `app_pages/booking_codes.py` (the page) and `scripts/booking_password_hash.py` (makes the hash). The buttons under a code are in
+`nba_edge/ui/slip.py`, the text for WhatsApp in `nba_edge/share.py`, and `app_pages/mixed_slip.py` saves the slip. The tests are
 `tests/test_booking_owner.py`, `test_booking_browser.py`, `test_booking_codes.py`, `test_booking_sportybet.py`,
 `test_booking_matching.py`, `test_booking_search_results.py`, `test_booking_long_lists.py`, `test_booking_plan_end.py`,
 `test_booking_paid_answers.py`, `test_booking_errors.py`, `test_booking_key_in_answers.py`, `test_booking_key_warnings.py`,
-`test_booking_nested_answers.py`, `test_booking_usage.py`, `test_booking_ledger.py` and `test_booking_page.py`. Every call to the provider
-and to GitHub is mocked there, and the password and the keys are made up.
+`test_booking_nested_answers.py`, `test_booking_usage.py`, `test_booking_next_steps.py`, `test_booking_ledger.py` and
+`test_booking_page.py`. Every call to the provider and to GitHub is mocked there, and the password and the keys are made up.
 
 `_try()` in the page takes a typed password out of the session, and `_drop_copies()` in `nba_edge/ui/password_gate.py` deletes one
 that was sent twice. `test_booking_page.py` and `test_password_gate.py` check that in Streamlit's own data, where a page can't look.

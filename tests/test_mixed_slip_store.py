@@ -467,6 +467,62 @@ def test_cloud_set_return_needs_the_write_token(gh, monkeypatch):
     assert len(gh.writes()) == n and gh.slips()[0]["actual_return"] == 20
 
 
+def test_set_stake_changes_only_that_slip(local):
+    a, b = _record("AAA111"), _record("BBB222", rows=(EPL,), minutes=1)
+    S.save(a)
+    S.save(b)
+    before = {r["id"]: r for r in S.load()}
+    assert S.set_stake(a["id"], "20.504")["stake"] == 20.5
+    assert {r["id"]: r for r in S.load()} == {**before, a["id"]: {**before[a["id"]], "stake": 20.5}}
+    assert S.set_stake(a["id"], None)["stake"] is None
+    assert {r["id"]: r for r in S.load()} == {**before, a["id"]: {**before[a["id"]], "stake": None}}
+
+
+@pytest.mark.parametrize("bad", [-1, 0, 0.004, "abc", float("nan"), float("inf"), True, ""])
+def test_set_stake_refuses_bad_amounts_and_changes_nothing(local, bad):
+    rec = _record()
+    S.save(rec)
+    before = local.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="positive amount"):
+        S.set_stake(rec["id"], bad)
+    assert local.read_text(encoding="utf-8") == before
+
+
+def test_set_stake_on_a_removed_or_unknown_slip_is_refused(local):
+    rec = _record()
+    S.save(rec)
+    S.remove(rec["id"])
+    before = local.read_text(encoding="utf-8")
+    for slip_id in (rec["id"], "nope"):
+        with pytest.raises(S.StoreError, match="no longer saved"):
+            S.set_stake(slip_id, 10)
+    assert local.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("change", [S.set_stake, S.set_return])
+def test_an_amount_that_did_not_arrive_is_not_called_saved(local, monkeypatch, change):
+    """The file is read once more after the change. It still holds the old amount here."""
+    rec = _record()
+    S.save(rec)
+    before = local.read_text(encoding="utf-8")
+    monkeypatch.setattr(S, "_local_replace", lambda *a: None)
+    monkeypatch.setattr(S, "WAIT_SECONDS", 0)
+    with pytest.raises(S.ConflictError, match="could not be confirmed"):
+        change(rec["id"], 20)
+    assert local.read_text(encoding="utf-8") == before
+
+
+def test_cloud_set_stake_needs_the_write_token(gh, monkeypatch):
+    rec = _record("ABC123")
+    S.save(rec)
+    assert S.set_stake(rec["id"], 20)["stake"] == 20 and gh.slips()[0]["stake"] == 20
+    monkeypatch.delenv("NBA_EDGE_STORAGE_WRITE_TOKEN")
+    n = len(gh.writes())
+    with pytest.raises(S.StoreError, match="NBA_EDGE_STORAGE_WRITE_TOKEN"):
+        S.set_stake(rec["id"], 30)
+    assert len(gh.writes()) == n and gh.slips()[0]["stake"] == 20
+
+
 def test_pipeline_token_reads_slips_but_cannot_change_them(gh, monkeypatch):
     """The pipeline has only its own token as NBA_EDGE_STORAGE_TOKEN and no write token: it reads, never writes."""
     rec = _record("ABC123")
@@ -475,7 +531,8 @@ def test_pipeline_token_reads_slips_but_cannot_change_them(gh, monkeypatch):
     monkeypatch.setenv("NBA_EDGE_STORAGE_TOKEN", "pipeline-token")
     n = len(gh.writes())
     assert [r["id"] for r in S.load()] == [rec["id"]]
-    for change in (lambda: S.set_return(rec["id"], 1), lambda: S.remove(rec["id"]), lambda: S.save(_record("X1"))):
+    for change in (lambda: S.set_return(rec["id"], 1), lambda: S.set_stake(rec["id"], 1), lambda: S.remove(rec["id"]),
+                   lambda: S.save(_record("X1"))):
         with pytest.raises(S.StoreError):
             change()
     assert len(gh.writes()) == n

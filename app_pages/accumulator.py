@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import accumulator as A
+from nba_edge import share
 from nba_edge import sportybet_names as N
 from nba_edge.leagues import playable
 from nba_edge.mixed_slip import kickoff_gh
@@ -334,6 +335,7 @@ def build():
                 _slips.clear()
                 st.success("Saved - see My accumulators, or follow it on Live Slips. You'll get a phone message when it settles.",
                            icon=":material/check_circle:")
+        slip.send(share.picks([(f"{r['market']} · {r['match']}", kickoff_gh(r["t"])) for r in named.to_dict(orient="records")], c["prob"]))
     if not A.can_save():
         st.caption("Saving is off: add the write token secret to the app to turn it on.")
     if codes := len(slip.bookable(legs["key"])):

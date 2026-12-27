@@ -130,6 +130,8 @@ ODDS_TOLERANCE = 0.05   # relative difference between SportyBet odds and the ref
 BOOKING_CODE_FORMAT_VERIFIED = False
 BOOKING_CODE_NOTE = ("Entered by you from SportyBet. Not checked with SportyBet: its booking-code format is not "
                      "documented, so only obvious paste mistakes are caught.")
+MADE_BY = "Booking Codes"          # the page that makes codes, for a slip that comes from there
+MADE_NOTE = "Made on Booking Codes, through Manage Bet Codes. The app has not checked it with SportyBet itself."
 BOOKING_CODE_MAX = 64
 
 
@@ -414,17 +416,24 @@ def normalize_booking_code(code: str | None) -> str:
 
 
 def new_record(validated: pd.DataFrame, booking_code: str, stake: float | None = None,
-               now: datetime | None = None) -> dict:
+               now: datetime | None = None, combined: str | float | None = None) -> dict:
     """A mixed-slip tracking record (kept apart from the NBA and soccer prediction histories and from saved
     accumulators). Refuses a slip with blocking legs or with legs missing SportyBet odds; stores the reference and
-    SportyBet prices separately and marks the booking code as not verified with SportyBet."""
+    SportyBet prices separately and marks the booking code as not verified with SportyBet.
+
+    ``combined``: the odds of a code that the app itself has made (Booking Codes). They come with the code, so a leg may
+    then be without its own SportyBet odds; every other check stays."""
     if validated.empty:
         raise ValueError("The slip has no legs.")
     if validated["blocking"].any():
         bad = validated.loc[validated["blocking"], "match"].fillna("an incomplete leg").tolist()
         raise ValueError(f"Fix or remove these legs first: {', '.join(bad)}.")
     s = summary(validated)
-    if not s["ready"]:
+    if combined is not None:
+        s["sportybet_odds"], valid = _odds(combined)
+        if not valid or s["sportybet_odds"] is None:
+            raise ValueError("The combined odds of this code can't be read.")
+    elif not s["ready"]:
         raise ValueError("Enter SportyBet's odds for every leg before saving the slip.")
     code = normalize_booking_code(booking_code)
     if stake is not None:
@@ -438,8 +447,9 @@ def new_record(validated: pd.DataFrame, booking_code: str, stake: float | None =
              "slip_market": r["slip_market"], "slip_outcome": r["slip_outcome"], "model_prob": float(r["model_prob"]),
              "reference_price": _reference(r["reference_price"]), "sportybet_odds": _number(r["sportybet_odds"])}
             for r in validated.to_dict(orient="records")]
-    return {"id": uuid.uuid4().hex[:12], "bookmaker": PROVIDER.name, "booking_code": code,
-            "booking_code_verified": BOOKING_CODE_FORMAT_VERIFIED, "booking_code_note": BOOKING_CODE_NOTE,
+    made = {} if combined is None else {"made_by": MADE_BY}
+    return {"id": uuid.uuid4().hex[:12], "bookmaker": PROVIDER.name, "booking_code": code, **made,
+            "booking_code_verified": BOOKING_CODE_FORMAT_VERIFIED, "booking_code_note": MADE_NOTE if made else BOOKING_CODE_NOTE,
             "created_at": now.isoformat(timespec="seconds"), "stake": stake, "legs": legs,
             "model_prob": s["model_prob"], "reference_price": s["reference_price"],
             "sportybet_odds": s["sportybet_odds"], "actual_return": None}

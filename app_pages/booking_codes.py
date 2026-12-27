@@ -9,7 +9,9 @@ pool, has changed there, has a chance under 50% or is no longer in the Builder i
 decided about it (``_marks``). The rules are in ``nba_edge.booking.workflow``. Paid requests are written in a private record of their
 own (``nba_edge.booking.ledger``), so that none is sent twice, also after a restart; without that record the page asks for no code.
 How many credits and data lookups are left is asked with a tap of its own (``_usage``): opening the page asks the provider for nothing.
-Nothing here predicts or touches the app's data; nothing signs in to a bookmaker, stakes money or places a bet.
+Under a finished code are buttons to go on with it (``_go_on``): they open SportyBet or WhatsApp on the owner's own device, or leave the
+slip to My Slips, which saves it. Nothing here predicts or touches the app's data; nothing signs in to a bookmaker, stakes money or
+places a bet.
 """
 
 import hashlib
@@ -23,6 +25,7 @@ import streamlit as st
 
 from nba_edge import access
 from nba_edge import accumulator as A
+from nba_edge import share
 from nba_edge.booking import browse as B
 from nba_edge.booking import client as C
 from nba_edge.booking import ledger as L
@@ -38,6 +41,7 @@ access.require("internal_pages")
 KEY_SECRET = "MBC_API_KEY"
 PICKED, KEPT, PREPARED = "bc_picks", "bc_kept_picks", "bc_prepared"      # the box of the chosen picks, these picks, their check
 NOTICE, LAST = "bc_notice", "bc_last"        # what the last tap came to; the last outcome, in case it could not be saved
+PRICES = "bc_prices"                         # {(booking, attempt): {pick: its odds}} of the codes made on this visit
 TOLD = "bc_told"                             # what the provider said about the credits and lookups that are left, see _usage()
 DOOR = "_booking_door"                       # what the password form has to remember, see _book()
 FIND, WHEN, SPORT, LEAGUES, SIZE = "bc_find", "bc_when", "bc_sport", "bc_leagues", "bc_size"      # the search and the filters
@@ -654,6 +658,7 @@ def _confirm(r: W.Review, now_print: str) -> None:
             _reload("error", str(exc), *_more(exc))
         st.session_state.pop(PREPARED, None)            # a review is good for one request
         st.session_state[LAST] = done
+        st.session_state.setdefault(PRICES, {})[done.booking, done.attempt] = {x.leg.key: str(x.odds) for x in r.lines}
         _reload()
 
 
@@ -676,7 +681,35 @@ def _act(step) -> None:
     _reload("info", said)
 
 
-def _record(a: L.Record) -> None:
+@st.cache_data(ttl=600, max_entries=2, show_spinner=False)
+def _words(pool: pd.DataFrame) -> dict[str, list[tuple]]:
+    return W.words(pool)
+
+
+def _go_on(a: L.Record, ref: str, name: str, named: dict, newest: bool) -> None:
+    """What the owner can do with a finished code: open it, save its slip in My Slips to follow it live, or send it to somebody. If there is
+    a doubt about the code, only the first: that is how to compare it. For 1xBet no address is known that opens a code."""
+    sound, sporty = W.sound(a), a.bookmaker == W.SPORTYBET and W.usual(a.code)
+    legs, odds = W.again(a, named, NOW) if sound and sporty else (), a.total_odds or a.odds
+    with st.container(horizontal=True, key=f"bc_next_{ref}"):
+        if sporty:
+            slip.open_code(a.code, type="primary" if sound and newest else "secondary")
+        if legs and st.button("Save in My Slips", key=f"bc_save_{ref}", icon=":material/scoreboard:", width="stretch"):
+            prices = st.session_state.get(PRICES, {}).get((a.booking, a.attempt), {})      # of an earlier visit only the total is known
+            st.session_state[slip.NEW_CODE] = {"code": a.code, "legs": legs, "odds": odds, "prices": prices}
+            st.switch_page(slip.SPORTYBET)
+        if sound:
+            slip.send(share.code(name, a.code, a.picks, odds, slip.address(a.code) if sporty else ""), width="stretch")
+    if sporty and newest:
+        st.caption("If the betslip stays empty, paste the code there."
+                   + (" A slip in My Slips can be followed live, and you get a phone message when it is settled." if legs else
+                      " This slip can't be saved in My Slips any more: a match has started, or a pick is off the app's list."
+                      if sound and named else ""))
+    if not sound:
+        st.caption("Only a verified code without a warning can be sent or saved from here.")
+
+
+def _record(a: L.Record, named: dict, newest: bool) -> None:
     ref = hashlib.sha256(f"{a.booking}{a.attempt}".encode()).hexdigest()[:10]
     name, status = W.BOOKMAKERS.get(a.bookmaker, a.bookmaker), W.shown_status(a, NOW)
     color, label = VERIFIED[a.verified] if status == L.CREATED else STATE[status]
@@ -687,6 +720,7 @@ def _record(a: L.Record) -> None:
                 f'<div class="edge-meta">{"<br>".join(_e(x) for x in a.picks)}</div>')
         if status == L.CREATED:
             st.code(a.code, language=None)
+            _go_on(a, ref, name, named, newest)
             glass.stat_cards([("Combined odds", a.total_odds, "from the provider"), ("Odds you confirmed", a.odds),
                               ("Credits", a.credits)])
             if a.verified is False:
@@ -722,7 +756,7 @@ def _end_block(a: L.Record, ref: str) -> None:
                    "after the request.")
 
 
-def _history() -> None:
+def _history(pool: pd.DataFrame) -> None:
     """Every open request and the last ten, from the record. An outcome that could not be saved is shown from this visit."""
     rows, last = list(RECORDS), st.session_state.get(LAST)
     if last is not None:
@@ -731,8 +765,10 @@ def _history() -> None:
     rows = [x for i, x in enumerate(rows) if i < 10 or x.status in L.BLOCKING]
     if rows:
         st.subheader("Your codes")
+        newest = next((x for x in rows if x.status == L.CREATED), None)
+        named = _words(pool) if len(pool) and any(x.bookmaker == W.SPORTYBET and W.sound(x) for x in rows) else {}
         for a in rows:
-            _record(a)
+            _record(a, named, a is newest)
 
 
 def page() -> None:
@@ -781,7 +817,7 @@ def page() -> None:
             _show_review(review)
             _facts(_more(kept["done"])[1])                   # only if a part of the API key was left out
             _confirm(review, now_print)
-    _history()
+    _history(pool)
 
 
 # ---------------------------------------------------------------- the order of it all; above are only the steps

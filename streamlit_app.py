@@ -100,8 +100,8 @@ PERSONAL_NAV = {
           "combined probability, fair price, combined bookmaker price and a history check."),
         P("app_pages/mixed_slip.py", "My Slips", ":material/receipt:",
           "Mixed SportyBet slip: your Accumulator Builder legs as one basketball + football slip to recreate on SportyBet "
-          "Ghana, with saved slips and booking codes: a copy-ready checklist in SportyBet's own words, SportyBet odds you enter, checks for each leg and a link to reopen "
-          "a booking code. Not verified with SportyBet; no bets placed."),
+          "Ghana, with saved slips and booking codes: a copy-ready checklist in SportyBet's own words, SportyBet odds you enter, checks for each leg, your stake, and "
+          "buttons to open a booking code on SportyBet or send it by WhatsApp. Not verified with SportyBet; no bets placed."),
         P("app_pages/live_slips.py", "Live Slips", ":material/scoreboard:",
           "Follow your saved slips live: the score of every leg right now and whether it is won, winning, not there yet or "
           "lost, refreshed every 30 seconds while games are on. Free live scores; provisional, read-only."),
@@ -195,7 +195,8 @@ PERSONAL_NAV = {
           "combined odds target. Retrieves, filters and checks; read-only, saves nothing."),
         P("app_pages/booking_codes.py", "Booking Codes", ":material/confirmation_number:",
           "Owner only, with a password of its own: one booking code for picks of the Accumulator Builder, checked at the "
-          "bookmaker first. Costs provider credits and asks before it spends them; places no bets."),
+          "bookmaker first. Opens the code on SportyBet, saves it in My Slips or sends it by WhatsApp. Costs provider credits "
+          "and asks before it spends them; places no bets."),
     ],
     "Live Centre": [
         P("app_pages/live.py", "Live Matches", ":material/live_tv:",
@@ -275,6 +276,9 @@ if _go := st.session_state.pop("edge_search_go", ""):   # typed in the sidebar s
     st.session_state["search_q"] = _go
     st.session_state["edge_search_close"] = True   # on a phone the Search page closes the menu drawer
     st.switch_page("app_pages/search.py", query_params={"q": _go})
+
+if page.url_path != "mixed_slip":
+    st.session_state.pop("mix_on_top", None)   # My Slips shows a new slip first only until the user leaves the page
 
 with st.sidebar:
     st.caption("Probabilities are estimates, not guarantees. Informational only - not betting advice.")

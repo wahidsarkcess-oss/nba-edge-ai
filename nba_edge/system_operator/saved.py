@@ -179,7 +179,7 @@ def walkthrough(kind: str, slip: dict) -> list[str]:
         if price is not None:
             bits.append(f"stored reference price {float(price):.2f}")
         if sb is not None:
-            bits.append(f"SportyBet odds you entered {float(sb):.2f}")
+            bits.append(f"SportyBet odds {'when the code was made' if slip.get('made_by') else 'you entered'} {float(sb):.2f}")
         bits.append(f"result: {leg.get('status', 'pending')} (provisional, from the app's stored scores)")
         lines.append(" · ".join(bits))
     return lines

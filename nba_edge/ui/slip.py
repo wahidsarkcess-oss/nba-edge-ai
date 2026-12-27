@@ -5,7 +5,8 @@ the Accumulator Builder's own list. ``keep()``, called once per run by ``streaml
 (Streamlit forgets a widget's value on a page that does not draw the widget) and leaves them on this device in one small
 cookie, so closing the app does not lose them: only their keys and kick-off times, for a month at most (as far ahead as
 the Builder looks), and no leg whose game has started. ``booking_bar()`` leads from the picked legs to a booking code on
-every page. Nothing here predicts, saves an accumulator, asks for a code or bets.
+every page, and ``open_code()`` and ``send()`` from a finished slip to SportyBet and to WhatsApp. Nothing here predicts, saves
+an accumulator, asks for a code or bets.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ import pandas as pd
 import streamlit as st
 from streamlit.errors import StreamlitPageNotFoundError
 
+from nba_edge import mixed_slip as M
+from nba_edge import share
 from nba_edge import sportybet_names as N
 from nba_edge.leagues import LEAGUES
 
@@ -31,6 +34,7 @@ BOOKING = "app_pages/booking_codes.py"
 CODES = ("Soccer", "NBA", "NCAAB")    # the pool's sports that booking codes cover, as ``booking.workflow.PROVIDER_SPORT`` has them
 NO_CODES = {"NFL": "the NFL", "NHL": "the NHL", "Tennis": "tennis"}      # and what to call the others in a sentence
 STARTS = "edge_leg_starts"            # {key: kick-off, in minutes since 1970} of the legs picked on this visit
+NEW_CODE = "edge_new_code"            # the slip of a code that Booking Codes has left for My Slips to save, after a tap there
 COOKIE, COOKIE_DAYS = "edge_legs", 31
 _READ = "edge_legs_read"              # this visit has already read the cookie
 _UNDO = "edge_legs_undo"              # the last ``put_all`` tap: (the picks it was for, the legs before it, the legs after)
@@ -101,6 +105,27 @@ def booking_bar(page=None) -> None:
         if n and getattr(page, "url_path", None) != "booking_codes":
             picks = f"{n} pick{'s' if n > 1 else ''}" if n == len(mine) else f"{n} of {len(mine)} picks"
             link(BOOKING, f"**{picks}** · Get a booking code", ":material/confirmation_number:", help="")     # no tooltip on a tap
+
+
+# ---------------------------------------------------------------- from a finished slip to SportyBet and to WhatsApp
+def address(code: str) -> str:
+    """SportyBet Ghana's own address for this booking code, or an empty text if it can't be one."""
+    try:
+        return M.booking_code_link(code)
+    except ValueError:
+        return ""
+
+
+def open_code(code: str, **kw) -> None:
+    """The button that opens SportyBet Ghana with the slip of this booking code. It is only an address, which the user's own device
+    opens: the app places nothing, and does not know what SportyBet does with it."""
+    if where := address(code):
+        st.link_button("Open on SportyBet", where, icon=":material/open_in_new:", width="stretch", **kw)
+
+
+def send(text: str, **kw) -> None:
+    """The button that opens WhatsApp with this message ready to be sent. The app itself sends nothing (see ``nba_edge.share``)."""
+    st.link_button("WhatsApp", share.whatsapp(text), icon=":material/send:", **kw)
 
 
 # ---------------------------------------------------------------- one leg per match, and the button to add one

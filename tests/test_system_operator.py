@@ -2081,7 +2081,7 @@ def test_running_the_operator_changes_nothing(db, monkeypatch):
     def boom(*a, **k):
         raise AssertionError("the operator must not write")
     for mod, name in ((A, "save_slip"), (A, "delete_slip"), (A, "_write"), (S, "save"), (S, "remove"),
-                      (S, "set_return"), (storage, "write_json")):
+                      (S, "set_return"), (S, "set_stake"), (storage, "write_json")):
         monkeypatch.setattr(mod, name, boom)
     before = _snapshot(db)
     pool_before = _pool_fn(db)(5)
@@ -2133,7 +2133,7 @@ def test_operator_source_has_no_write_paths():
     src = "\n".join(p.read_text() for p in (ROOT / "nba_edge/system_operator").glob("*.py"))
     page = (ROOT / "app_pages/ai_operator.py").read_text()
     for text in (src, page):
-        for pat in (r"\bsave_slip\b", r"\bdelete_slip\b", r"write_json", r"\bS\.save\b", r"set_return",
+        for pat in (r"\bsave_slip\b", r"\bdelete_slip\b", r"write_json", r"\bS\.save\b", r"set_return", r"set_stake",
                     r"\bINSERT\b", r"\bUPDATE\b", r"\bDELETE\b", r"\.to_sql\(", r"\bexecute\(", r"requests\.",
                     r"urllib", r"anthropic", r"openai", r"place_bet"):
             assert not re.search(pat, text), pat
