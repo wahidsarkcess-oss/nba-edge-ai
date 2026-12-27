@@ -96,6 +96,10 @@ def _fill(new: list[tuple], size: int) -> None:
         st.session_state["acc_short"] = (len(now), size)
 
 
+def _next_days() -> None:
+    st.session_state["acc_days"] = slip.LISTED_DAYS
+
+
 def fill_row(v: pd.DataFrame, allp: pd.DataFrame, shut: set, past: tuple[int, int] | None) -> None:
     """One tap fills the slip up to 3, 5 or 10 legs from the list below: its strong favourites and then its most likely
     selections, one per match and from different leagues where there are enough. Nothing picked is taken out, and winners
@@ -118,6 +122,9 @@ def fill_row(v: pd.DataFrame, allp: pd.DataFrame, shut: set, past: tuple[int, in
             label = f"{size} legs{tail}".replace(" ", "\u00a0").replace("\u00a0fair", " fair")     # two lines on a phone
             st.button(label, key=f"acc_fill_{size}", on_click=_fill, args=(list(zip(new["key"], new["t"])), size),
                       disabled=new.empty)
+    if (v["t"] > pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=slip.LISTED_DAYS)).any():
+        st.caption(f"SportyBet's list reaches about {slip.LISTED_DAYS} days ahead.")
+        st.button(f"Only the next {slip.LISTED_DAYS} days", key="acc_week", icon=":material/date_range:", on_click=_next_days)
     if short := st.session_state.pop("acc_short", None):
         st.caption(f"Only {short[0]} instead of {short[1]}: the list has no more selections from other matches. Lower "
                    "the minimum chance or the smallest odds, or choose another kind for more.")

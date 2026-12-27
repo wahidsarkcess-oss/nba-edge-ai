@@ -134,11 +134,12 @@ for a code since then, the page says so.
 * **Data lookups left**, with the free plan: what your checks use. The page says how many of the 300 are left, until which day, and how many
   you can use on one day at most. When they are used up or their 14 days are over, it says that a check needs a plan.
 * **Data lookups**, without "left", with Starter, Pro or Tipster: how many your plan allows a day and a month. The provider doesn't tell how
-  many of them are left, so the app doesn't either. If a limit is reached, the check says so.
+  many of them are used or left. So the app counts what it asks for itself: "about 120 used today, counted by this app". See "How the app
+  saves and counts lookups" below.
 * **API plan credits:** only if you have some, with the Developer or the Scale plan. Nobody has seen yet how the provider tells the lookups
   of those plans, so the app shows some of the provider's own figures under the provider's own names and works nothing out.
 * **All figures of Manage Bet Codes:** this list opens with a tap. It has everything the provider told about your plan and its limits, the
-  lookups and the credits. How many lookups you have used today isn't in it.
+  lookups and the credits. How many lookups you have used today isn't in it, because the provider doesn't tell it.
 
 **Not available** means that the provider didn't tell it, or not as documented. The small print then names what is missing.
 
@@ -190,6 +191,9 @@ is and gets a mark, and **Check selections** waits until you have decided about 
   another pick of the match. This mark, too, goes away by itself if the chance rises again.
 * **Changed:** the pick has another kick-off, line, side or team now. The row shows it as it is now, and what it was when you chose
   it. **Keep** takes the pick as it is now.
+* **Too early** (SportyBet Ghana only): the match starts more than 7 days from now, and SportyBet's list may not have it yet. **Remove** costs
+  no lookup. **Keep** asks for it anyway, and is good until you remove the pick. If there are several, you can remove or keep all of them
+  with one tap. In the Builder, **Only the next 7 days** under the "Fill my slip" buttons leaves such matches out of the list.
 * **Not in your Builder:** the pick came from the Builder, and is no longer there: you removed it, or the Builder did because the
   match was off the list for a while. **Keep** makes it a pick of this page. If there are several, you can keep or remove all of
   them with one tap.
@@ -254,7 +258,13 @@ None of these can make a wrong code or spend anything by itself: before you pay,
   Builder.
 * **20 picks and one is not available:** no match can be added until you have removed that one.
 * **SportyBet Ghana, more than a week ahead:** the app has picks for a month, but the provider's list for SportyBet may reach only 7 days
-  ahead. A later match is refused then, and the page says so. Check it again closer to the day, or use the filter **Next 7 days**.
+  ahead. That is only known from the provider's documentation, so the page marks a later match and lets you decide. If you keep it and the
+  list doesn't have it, it is refused, and the page says so. Check it again closer to the day, or use the filter **Next 7 days**.
+* **The count of lookups is the app's own.** It can be too low or too high. It doesn't know what the provider's website or its Telegram bot
+  have used on your account. After a restart or an update of the app it knows only the codes of that day, from the booking record, at 3
+  lookups a pick: checks without a code from before are missing. A request without an answer counts as used, because nobody knows.
+* **A remembered match** can be out of date for up to 3 hours, for example if the bookmaker gives it another number. The odds step notices
+  that and refuses the pick. Check again then: the app looks the match up anew.
 * **SportyBet Ghana, competitions without a country:** its list says "Premier League" for England as well as for Ghana. The app then goes by
   the two teams and the kick-off, and refuses the pick if two matches fit. Among the 44 competitions it knows, no two clubs of one could pass
   for two of another with such a name. It can't rule that out for a league it doesn't know, so compare both names before you make a code.
@@ -343,6 +353,29 @@ SportyBet costs 4, 2 for each step, and a pick can get lost on the way.
 A check uses 2 lookups per pick: one for the provider's list of matches and one for the odds. It uses another one when a team has to be
 looked for under a second name, and one for every further 50 matches of a long list, three at most. Generating uses 1 more per pick,
 because the odds are checked again first. A slip of 5 picks therefore takes about 15 lookups from check to code.
+
+### How the app saves and counts lookups
+
+* **A match that was found is remembered for 3 hours**, for all visits, so that the next check asks only for its odds. That holds for the
+  same bookmaker and as long as the match has the same teams, competition and kick-off in the app, and has not started. The odds are asked
+  for every time, and again right before you pay, with every check as before. If the odds step refuses the pick, the app forgets the match.
+* **Picks that are too early** for SportyBet's list are marked before anything is asked. Removing them costs nothing.
+* **What that saves**, counted in the tests with made-up matches:
+
+  | From check to code | Before | Now |
+  |---|---|---|
+  | 5 picks checked a second time, for example because the 10 minutes were over | 10 for the check | 5 |
+  | 10 picks, of which 3 are too early | 34 | 21 |
+  | 10 picks, of which the odds step refuses 1 | 47 | 38 |
+
+  5 picks that are checked once and booked still take 15.
+* **The count** adds one for each match that is searched for, one for each further page of a long list and one for each pick whose odds are
+  asked for. A request that the provider has refused doesn't count. A day begins at midnight, Ghana time. The line under **Check selections**
+  says how many the next check will use, and how many were used today.
+* **Before a check that goes over your daily limit** there is a warning, if you have tapped **Show what is left** on this visit: only then the
+  app knows the limit. The button still works. If the provider has said that today's lookups are used up, the page says so until midnight.
+* **Where it is kept:** only in the memory of the running app, never in a file, the log or the booking record. A restart or an update of the
+  app starts it anew.
 
 ## What the provider's documentation says, and what it does not
 
@@ -443,14 +476,15 @@ new one, because the old one may have held an open request.
 
 `nba_edge/booking/owner.py` (the owner's password), `browse.py` (finding a match), `client.py` (the seven API calls and their errors),
 `answers.py` (what every answer has to pass first: its size, and that it doesn't repeat the API key), `matching.py` (whether a match of
-the bookmaker is that of a pick), `workflow.py` (the rules), `usage.py` (the credits and lookups that are left), `ledger.py` (the lasting
-record), `app_pages/booking_codes.py` (the page) and `scripts/booking_password_hash.py` (makes the hash). The buttons under a code are in
-`nba_edge/ui/slip.py`, the text for WhatsApp in `nba_edge/share.py`, and `app_pages/mixed_slip.py` saves the slip. The tests are
-`tests/test_booking_owner.py`, `test_booking_browser.py`, `test_booking_codes.py`, `test_booking_sportybet.py`,
-`test_booking_matching.py`, `test_booking_search_results.py`, `test_booking_long_lists.py`, `test_booking_plan_end.py`,
-`test_booking_paid_answers.py`, `test_booking_errors.py`, `test_booking_key_in_answers.py`, `test_booking_key_warnings.py`,
-`test_booking_nested_answers.py`, `test_booking_usage.py`, `test_booking_next_steps.py`, `test_booking_ledger.py` and
-`test_booking_page.py`. Every call to the provider and to GitHub is mocked there, and the password and the keys are made up.
+the bookmaker is that of a pick), `workflow.py` (the rules), `memory.py` (the matches that are remembered and the count of the lookups),
+`usage.py` (the credits and lookups that are left), `ledger.py` (the lasting record), `app_pages/booking_codes.py` (the page) and
+`scripts/booking_password_hash.py` (makes the hash). The buttons under a code are in `nba_edge/ui/slip.py`, the text for WhatsApp in
+`nba_edge/share.py`, and `app_pages/mixed_slip.py` saves the slip. The tests are `tests/test_booking_owner.py`, `test_booking_browser.py`,
+`test_booking_codes.py`, `test_booking_sportybet.py`, `test_booking_matching.py`, `test_booking_search_results.py`,
+`test_booking_long_lists.py`, `test_booking_plan_end.py`, `test_booking_paid_answers.py`, `test_booking_errors.py`,
+`test_booking_key_in_answers.py`, `test_booking_key_warnings.py`, `test_booking_nested_answers.py`, `test_booking_usage.py`,
+`test_booking_fewer_lookups.py`, `test_booking_next_steps.py`, `test_booking_ledger.py` and `test_booking_page.py`. Every call to the
+provider and to GitHub is mocked there, and the password and the keys are made up.
 
 `_try()` in the page takes a typed password out of the session, and `_drop_copies()` in `nba_edge/ui/password_gate.py` deletes one
 that was sent twice. `test_booking_page.py` and `test_password_gate.py` check that in Streamlit's own data, where a page can't look.

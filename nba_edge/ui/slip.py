@@ -33,6 +33,7 @@ BUILDER, SPORTYBET, LIVE = "app_pages/accumulator.py", "app_pages/mixed_slip.py"
 BOOKING, CHECK = "app_pages/booking_codes.py", "app_pages/slip_check.py"
 CODES = ("Soccer", "NBA", "NCAAB")    # the pool's sports that booking codes cover, as ``booking.workflow.PROVIDER_SPORT`` has them
 NO_CODES = {"NFL": "the NFL", "NHL": "the NHL", "Tennis": "tennis"}      # and what to call the others in a sentence
+LISTED_DAYS = 7                       # how far ahead SportyBet's list goes, as ``booking.workflow.AHEAD`` has it
 STARTS = "edge_leg_starts"            # {key: kick-off, in minutes since 1970} of the legs picked on this visit
 NEW_CODE = "edge_new_code"            # the slip of a code that Booking Codes has left for My Slips to save, after a tap there
 COOKIE, COOKIE_DAYS = "edge_legs", 31
