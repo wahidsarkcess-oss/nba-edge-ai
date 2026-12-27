@@ -216,7 +216,7 @@ def test_today_includes_late_fixtures_and_excludes_after_midnight(db):
 
 # ---------------------------------------------------------------- retrieval, order, traceability
 def test_proposal_keeps_pool_order_and_traces_every_selection(db):
-    pool = _pool_fn(db)(5)
+    pool = A.favourites_first(_pool_fn(db)(5))
     p = _run(db, "Give me 4 NBA and football selections at any odds").proposal
     ranks = list(p.selected["rank"])
     assert ranks == sorted(ranks) and len(ranks) == 4
@@ -322,8 +322,8 @@ def test_one_selection_per_match_keeps_the_highest_ranked(db):
     p = _run(db, "Give me 3 football selections today at any odds").proposal
     assert not p.selected["match_key"].duplicated().any()
     arsenal = p.selected[p.selected["match_key"] == "epl:501"].iloc[0]
-    assert arsenal["side"] == "dc1x"                                    # 90% ranks above the 72% home win
-    assert p.excluded.set_index("key").loc["epl:501:home", "reason_code"] == "same_match"
+    assert arsenal["side"] == "home"                                    # a strong favourite at 1.30 ranks above its 90% 1X
+    assert p.excluded.set_index("key").loc["epl:501:dc1x", "reason_code"] == "same_match"
 
 
 # ---------------------------------------------------------------- phase 1.1: the four approved behaviours
@@ -396,8 +396,10 @@ def test_psv_and_barcelona_double_chance_never_appear_twice(db, text):
     for pid in (1710, 1557):
         assert (sel["prediction_id"] == pid).sum() <= 1
     psv = sel[sel["prediction_id"] == 1710]
-    assert list(psv["side"]) == ["dc1x"]                         # 88% 1X ranks above the 82% 12
-    assert list(sel.loc[sel["prediction_id"] == 1557, "side"]) == ["dc1x"]
+    # the win at 1.40 ranks first; it is under 75%, and there the 88% 1X ranks above the 82% 12
+    kept = ["dc1x"] if "75%" in text else ["home"]
+    assert list(psv["side"]) == kept
+    assert list(sel.loc[sel["prediction_id"] == 1557, "side"]) == kept
 
 
 def test_the_highest_ranked_selection_is_kept_even_if_a_later_one_has_a_higher_probability(db):
@@ -411,7 +413,8 @@ def test_the_highest_ranked_selection_is_kept_even_if_a_later_one_has_a_higher_p
         order.remove(i)
         order.insert(order.index(j), i)
         return p.loc[order].reset_index(drop=True)
-    p = _run(db, "Show me 20 football selections at any odds", pool_fn=reordered).proposal
+    # from 75%, so that PSV's win (70%), a strong favourite, does not come before both
+    p = _run(db, "Show me 20 football selections over 75%, any odds", pool_fn=reordered).proposal
     psv = p.selected[p.selected["match_key"] == "eredivisie:9101"]
     assert list(psv["side"]) == ["dc12"] and float(psv["prob"].iloc[0]) == pytest.approx(0.82)
     codes = dict(zip(p.excluded["key"], p.excluded["reason_code"], strict=True))
@@ -500,10 +503,10 @@ def test_kept_selections_keep_their_ids_markets_probabilities_competitions_and_r
     pool = R.load_pool(R.window(P.parse("Show me 20 football selections").constraints, now=NOW), now=NOW,
                        pool_fn=_pool_fn(db)).set_index("key")
     sel = _run(db, "Show me 20 football selections at any odds").proposal.selected.set_index("key")
-    psv = sel.loc["eredivisie:9101:dc1x"]
+    psv = sel.loc["eredivisie:9101:home"]                               # a strong favourite: its win ranks first
     assert int(psv["prediction_id"]) == 1710 and psv["competition"] == "Eredivisie"
-    assert psv["market"] == "PSV Eindhoven or draw (1X)" and float(psv["prob"]) == pytest.approx(0.88)
-    assert int(sel.loc["laliga:9201:dc1x", "prediction_id"]) == 1557
+    assert psv["market"] == "PSV Eindhoven to win" and float(psv["prob"]) == pytest.approx(0.70)
+    assert int(sel.loc["laliga:9201:home", "prediction_id"]) == 1557
     for k, r in sel.iterrows():
         assert int(r["rank"]) == int(pool.loc[k, "rank"]) and float(r["prob"]) == pytest.approx(pool.loc[k, "prob"])
         assert r["market"] == pool.loc[k, "market"] and r["competition"] == pool.loc[k, "competition"]

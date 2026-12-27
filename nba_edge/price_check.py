@@ -153,6 +153,25 @@ def _fair(odds: list) -> tuple[float, ...] | None:
     return tuple(1 / o / s for o in v)
 
 
+# football results by the parts of the full-time market that they cover, under the pool's names
+RESULT_PARTS = {"home": ("home",), "away": ("away",), "dc1x": ("home", "draw"), "dc12": ("home", "away"), "dcx2": ("draw", "away")}
+
+
+def least_odds(ml_home, ml_draw, ml_away) -> dict[str, float]:
+    """{side: the lowest odds to take} of one football match for home, away and double chance: 1 / the bookmaker's chance without
+    its cut, rounded up to two decimals. All three prices must be numbers above 1; without them the answer is empty. The app's own
+    chance has no part in it: on past matches a price that beat only that was a bad sign (-7.7 per 100 staked, the others -5.2),
+    while one that beat other bookmakers without their cut came out near break-even or better."""
+    from nba_edge.market_intel.fair import market_fair
+    sides = ("home", "draw", "away")
+    prices = dict(zip(sides, pd.to_numeric(pd.Series([ml_home, ml_draw, ml_away], dtype=object), errors="coerce").astype(float)))
+    if not all(math.isfinite(x) and x > 1 for x in prices.values()):
+        return {}
+    fair = market_fair(prices, sides, method="power")["fair"]
+    # the inner rounding takes away the computer's own tiny errors: a chance of exactly 80% is 1.25 and not 1.26
+    return {side: math.ceil(round(100 / sum(fair[x] for x in parts), 6)) / 100 for side, parts in RESULT_PARTS.items()}
+
+
 def goals_mean(line, over, under) -> float | None:
     """Average goals implied by an over/under price at a half or whole line (quarter lines are not read)."""
     fair = _fair([over, under])

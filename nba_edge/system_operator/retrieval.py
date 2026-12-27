@@ -1,9 +1,10 @@
 """Retrieval: the Accumulator Builder's own pool, the requested date window in Africa/Accra time, and a trace of every
 leg back to the stored prediction record it came from.
 
-The pool is ``accumulator.pool(days)`` exactly as the Accumulator Builder uses it (same rows, same order: highest
-probability first, then kick-off). Nothing is added to it, re-scored or re-ordered here. Tracing reads the same
-tables the pool reads (``predictions`` for NBA, ``league_predictions`` for football result / double chance), keeps
+The pool is ``accumulator.pool(days)`` in the Accumulator Builder's own order (``accumulator.favourites_first``: strong
+football favourites to win, then the highest probability first, then kick-off). Nothing is added to it or re-scored
+here. Tracing reads the same tables the pool reads (``predictions`` for NBA, ``league_predictions`` for football result /
+double chance), keeps
 the latest record per game as the pool does, and checks that the leg still matches it:
 
   * NBA: the stored record's chance, adjusted for the model's live record by the pool's own function
@@ -85,10 +86,10 @@ def window(c: C.Constraints, now=None, tz: str | None = None) -> Window:
 
 
 def load_pool(w: Window, now=None, db_path: Path | None = None, pool_fn=None) -> pd.DataFrame:
-    """The existing pool for the window's day count, with ``rank``: each row's 1-based position in the pool's own
-    order. ``pool_fn(days)`` may stand in for ``accumulator.pool`` (the page passes its cached copy)."""
+    """The existing pool for the window's day count in the Builder's order, with ``rank``: each row's 1-based position in
+    that order. ``pool_fn(days)`` may stand in for ``accumulator.pool`` (the page passes its cached copy)."""
     p = pool_fn(w.pool_days) if pool_fn is not None else A.pool(w.pool_days, now=_utc(now), db_path=db_path)
-    p = p.reset_index(drop=True).copy()
+    p = A.favourites_first(p).reset_index(drop=True).copy()
     p.insert(0, "rank", range(1, len(p) + 1))
     return p
 

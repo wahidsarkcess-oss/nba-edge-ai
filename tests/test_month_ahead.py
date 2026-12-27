@@ -259,10 +259,10 @@ def test_the_builder_starts_with_a_month_and_with_picks_that_pay(pool):
     assert _filters(at) == "Filters: next month, 70% or more"
     assert _listed(at) == ["nba:8:home", "epl:1:o15", "epl:2:o15", "epl:3:u35", "laliga:4:u35", "serie_a:5:o15"]
     assert "6 selections, most likely first. 3 more are worth less than 1.25: tap Any to see them." in _said(at)
-    assert "Take a pick only when SportyBet pays more than its fair odds." in _said(at)
+    assert "Where a pick shows its lowest odds to take, leave it if SportyBet pays less." in _said(at)
     at.pills(key="acc_odds").set_value(0).run()
     assert _listed(at)[:3] == ["epl:1:u55", "epl:2:o05", "nba:9:home"] and len(_listed(at)) == 9
-    assert "9 selections, most likely first. Take" in _said(at)
+    assert "9 selections, most likely first. Where" in _said(at)
     at.pills(key="acc_odds").set_value(1.10).run()
     assert "7 selections, most likely first. 2 more are worth less than 1.10" in _said(at) and "nba:9:home" in _listed(at)
 
