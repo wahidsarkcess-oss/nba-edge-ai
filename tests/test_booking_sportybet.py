@@ -279,15 +279,22 @@ def _choose(at, bookmaker):
 
 
 UNSEEN = "nobody has confirmed here yet that its codes load in the Ghana app. Test the first code there before you rely on it."
-SEEN = "A first 1xBet Ghana code made here loaded in the Ghana app on December 26, 2026. Still compare every pick and price"
+SEEN = {key: f"A first {name} code made here loaded in the Ghana app on December {day}, 2026. Still compare every pick and price before "
+             "you use one." for key, name, day in ((SPORTY, "SportyBet Ghana", 27), (BOOK, "1xBet Ghana", 26))}
 
 
 def test_the_page_starts_with_sportybet_and_says_what_is_known(monkeypatch, fixtures):  # noqa: F811
     at = _open(monkeypatch, bookmaker=None)
     assert _where(at).options == ["SportyBet Ghana", "1xBet Ghana"] and _where(at).value == SPORTY and fixtures.calls == []
     assert _where(at).proto.required                                              # a second tap on it does not leave the page without one
-    assert f"The provider lists SportyBet Ghana, but {UNSEEN}" in _text(at) and SEEN not in _text(at)
-    assert SEEN in (text := _text(_choose(at, BOOK))) and UNSEEN not in text and fixtures.calls == []
+    assert SEEN[SPORTY] in (text := _text(at)) and SEEN[BOOK] not in text and UNSEEN not in text
+    assert SEEN[BOOK] in (text := _text(_choose(at, BOOK))) and SEEN[SPORTY] not in text and UNSEEN not in text and fixtures.calls == []
+
+
+def test_a_new_bookmaker_starts_with_the_word_that_nobody_has_tried_its_codes(monkeypatch, fixtures):  # noqa: F811
+    monkeypatch.setitem(W.BOOKMAKERS, "another_gh", "Another Bookmaker")
+    text = _text(_open(monkeypatch, bookmaker="another_gh"))
+    assert f"The provider lists Another Bookmaker, but {UNSEEN}" in text and "loaded in the Ghana app" not in text
 
 
 def test_the_owner_goes_from_picks_to_a_sportybet_code(monkeypatch, fixtures):  # noqa: F811
@@ -359,7 +366,7 @@ def test_the_choice_stays_while_another_page_is_open_and_goes_with_signing_out(m
     assert _where(at).value == SPORTY
     _choose(at, BOOK)
     for pages in ([BUILDER], [SLIPS, BUILDER], []):
-        assert _where(_go(at, *pages, BOOKING)).value == BOOK and SEEN in _text(at)
+        assert _where(_go(at, *pages, BOOKING)).value == BOOK and SEEN[BOOK] in _text(at)
     at.button(key="bc_logout").click().run()
     assert not at.segmented_control and "1xBet" not in _text(at)
     next(x for x in at.text_input if x.label == "Owner's password").set_value(PASSWORD)

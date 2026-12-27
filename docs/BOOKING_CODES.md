@@ -114,14 +114,14 @@ for a code since then, the page says so.
 
 * **Credits left:** how many you have and for how many codes that is enough, also whether they are the free ones, which are given only once,
   or those of a plan, which are new at midnight, Ghana time.
-* **Data lookups left:** what your checks use. With the free plan the page says how many of the 300 are left, until which day, and how many
-  you can use on one day at most. When they are used up or their 14 days are over, it says that a check needs a plan. How many you have
-  used today it can't say.
-* **Data lookups**, without "left": nobody has seen yet how the provider tells those of a paid plan. So the app shows some of the
-  provider's own figures under the provider's own names and works nothing out. What each plan allows is under "What it costs" below.
-* **API plan credits:** only if you have some, with the Developer or the Scale plan.
+* **Data lookups left**, with the free plan: what your checks use. The page says how many of the 300 are left, until which day, and how many
+  you can use on one day at most. When they are used up or their 14 days are over, it says that a check needs a plan.
+* **Data lookups**, without "left", with Starter, Pro or Tipster: how many your plan allows a day and a month. The provider doesn't tell how
+  many of them are left, so the app doesn't either. If a limit is reached, the check says so.
+* **API plan credits:** only if you have some, with the Developer or the Scale plan. Nobody has seen yet how the provider tells the lookups
+  of those plans, so the app shows some of the provider's own figures under the provider's own names and works nothing out.
 * **All figures of Manage Bet Codes:** this list opens with a tap. It has everything the provider told about your plan and its limits, the
-  lookups and the credits. If something is missing above, a picture of this list shows what the app has to learn.
+  lookups and the credits. How many lookups you have used today isn't in it.
 
 **Not available** means that the provider didn't tell it, or not as documented. The small print then names what is missing.
 
@@ -317,7 +317,8 @@ Read on the provider's website on 2026-12-26. Prices can change: look at `https:
 
 The free credits are given only once. **Starter** is the smallest plan with which this page can go on after them. The credits of a day are
 new at midnight, Ghana time, and what is left over is gone. The provider's website and its Telegram bot use the same ones. This page has
-only been used with the free plan so far. If it refuses to work with another one, look at **What to do** and **Details for support**.
+been used with the free plan and with Starter so far. If it refuses to work with another one, look at **What to do** and **Details for
+support**.
 
 A code for SportyBet Ghana costs the same as one for 1xBet Ghana. Made here it costs 2 credits. A 1xBet code that the provider converts for
 SportyBet costs 4, 2 for each step, and a pick can get lost on the way.
@@ -334,8 +335,8 @@ on. Strict mode means that every pick must resolve or no code is made. With `acc
 says: "This is Manage Bet Codes' own API. It is not SportyBet's official or internal API."
 
 Not said there: that the codes load in the bookmaker's **Ghana** app. The guide for 1xBet warns that codes from sister sites often fail to
-load because promotions or regional markets differ. A first code that was made here for 1xBet Ghana loaded in its Ghana app on 2026-12-26.
-For SportyBet Ghana a check has passed (2026-12-27), but no code was made yet: test the first one before you rely on it.
+load because promotions or regional markets differ. A first code that was made here for 1xBet Ghana loaded in its Ghana app on 2026-12-26,
+and a first one for SportyBet Ghana loaded in its Ghana app on 2026-12-27. Still compare every pick and price before you use a code.
 
 The app therefore checks the odds itself right before it asks for the code, and refuses any difference at all.
 
@@ -350,9 +351,14 @@ spelling of the teams first, for example "Man Utd", and in the other one only if
 
 Of what is left on your account (read on 2026-12-27) it describes the credits: how many are used, allowed and left, and whether they are
 given once or daily. Of the lookups (`data_metering`) and of the credits of an API plan (`api_credits`) it only says that they are in the
-answer. How it tells the lookups of a free account was seen on 2026-12-27. The page shows the names with spaces: "trial units used" and
-"trial units limit" are what counts, and after a check of 3 picks and the request for a code the first one was 9 higher. That is 3 per pick,
-as documented. "search units used" stayed 0, so it means something else. Which name stands for the lookups used today is not known yet.
+answer. How it tells the lookups was seen in the first real answers, on 2026-12-27. The page shows the names with spaces:
+
+* **With the free plan** "trial units used" and "trial units limit" are what counts. After a check of 3 picks and the request for a code the
+  first one was 9 higher. That is 3 per pick, as documented. "search units used" stayed 0.
+* **With Starter** "search daily limit" and "search monthly limit" are what the plan allows: 250 and 2,000, as documented. The provider's own
+  account page shows no more than these two for such a plan either. "search units used" was 0 before the first check. If it ever counts
+  something, the page shows it under this name, because the documentation doesn't say since when it counts.
+* **Today's lookups** have no name with either of them. "today credits" are the credits that were spent today.
 
 No key was available when this was built, so the app follows the documented field names and refuses an answer that looks different. The
 message then names the step and what is different: no code was requested, and the app needs a small change. The first checks with a real
@@ -360,8 +366,8 @@ key were on 2026-12-26. The key was accepted, and the search answered as documen
 too few for three of four picks. When it asked for more, every pick passed with its odds, but the app could not read when the provider's
 plan ends: "expires_at: a text". Most likely that time came without its time zone, which the documentation shows as a Z at the end. Since
 the app reads such a time, a check for 1xBet Ghana has passed and a first code was made. On 2026-12-27 a check for SportyBet Ghana passed
-as well, with all 3 picks. The request for its code was refused, because there were not enough credits left. Not seen yet: a code for
-SportyBet Ghana, a further page of a list, the look-up of a lost request, and how the provider tells the lookups of a paid plan.
+as well, with all 3 picks. The request for its code was refused, because there were not enough credits left. With the plan Starter a first
+code for SportyBet Ghana was made on the same day. Not seen yet: a further page of a list, and the look-up of a lost request.
 
 So a time without a time zone counts as UTC, which is Ghana time, but only if it lies where it has to lie then:
 

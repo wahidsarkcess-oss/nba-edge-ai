@@ -48,8 +48,7 @@ LEFT, DOUBLE = "Not in your Builder", "Same match"
 UNKNOWN = "A pick from your Accumulator Builder"      # one that was gone before this page could see it, see _unseen()
 OUTCOMES = {"home": "Home", "draw": "Draw", "away": "Away", "over": "Over", "under": "Under", "yes": "Yes", "no": "No",
             "1X": "1X (home or draw)", "12": "12 (home or away)", "2X": "2X (draw or away)"}
-SEEN = {W.ONEXBET: "A first 1xBet Ghana code made here loaded in the Ghana app on December 26, 2026. Still compare every pick and price "
-                   "before you use one."}                # the bookmakers whose codes the owner has seen loading in their Ghana app
+SEEN = {W.SPORTYBET: "December 27, 2026", W.ONEXBET: "December 26, 2026"}      # when the owner first saw a code loading in its Ghana app
 
 
 def _e(x) -> str:
@@ -186,35 +185,41 @@ def _set_up() -> tuple[W.BookingDesk, list[L.Record]] | None:
 
 
 # ---------------------------------------------------------------- what is left at the provider
-def _pot(name: str, pot: U.Pot, note: str = "") -> str:
-    """A card with the number that is left, if the provider tells it in the documented way, and with what else it says about it."""
+def _pot(name: str, pot: U.Pot, *notes: str, instead: str = "") -> str:
+    """A card with the number that is left, if the provider tells it in the documented way, and with what else it says about it.
+    ``instead``: what stands there if that number is not told."""
     left = "" if pot.left is None else f"{pot.left:,}" if pot.limit is None else f"{pot.left:,} of {pot.limit:,}"
-    others = " · ".join(f"{_e(what)} <b>{_e(x)}</b>".strip() for what, x in pot.others)
-    value = f'<div class="v">{left}</div>' if left else "" if others else '<div class="v na">Not available</div>'
+    others = "\u00a0· ".join(f"{_e(what)} <b>{_e(x)}</b>".strip() for what, x in pot.others)      # no line starts with the dot
+    value = f'<div class="v">{left or instead}</div>' if left or instead else "" if others else '<div class="v na">Not available</div>'
     return (f'<div class="glass-stat-card"><div class="k">{name}{" left" if left else ""}</div>{value}'
-            + "".join(f'<div class="edge-meta">{x}</div>' for x in (_e(note), others) if x) + "</div>")
+            + "".join(f'<div class="edge-meta">{x}</div>' for x in (*map(_e, notes), others) if x) + "</div>")
 
 
-def _trial(told: U.Left) -> str:
-    """How long the lookups of a free account last, or why there are none left."""
-    if told.trial is None:
-        return ""
-    ends, a_day = told.trial.ends, told.trial.a_day
+def _lookups(told: U.Left) -> str:
+    """The card of the lookups. For a free account: how many are left, how long they last, or why there are none. For a plan: how many it
+    allows, because the provider doesn't tell how many are used. Whatever it tells in another way comes as it is."""
+    if told.terms is None:
+        return _pot("Data lookups", told.lookups)
+    ends, a_day, a_month = told.terms.ends, told.terms.a_day, told.terms.a_month
+    if told.lookups.left is None:
+        notes = f"at most {a_month:,} a month", "how many are left is not told"
+        return _pot("Data lookups", told.lookups, *notes, instead=f"{a_day:,} a day")
     day = f"{ends:%a %b} {ends.day}" if ends else ""
     if ends and ends <= told.at:
-        return f"the free trial ended on {day}, so a check needs a plan now"
-    if not told.lookups.left:
-        return "the free trial is used up, so a check needs a plan now"
-    return "free trial" + (f" until {day}" if day else "") + (f", at most {a_day:,} a day" if a_day else "")
+        note = f"the free trial ended on {day}, so a check needs a plan now"
+    elif not told.lookups.left:
+        note = "the free trial is used up, so a check needs a plan now"
+    else:
+        note = "free trial" + (f" until {day}" if day else "") + (f", at most {a_day:,} a day" if a_day else "")
+    return _pot("Data lookups", told.lookups, note)
 
 
 def _told(told: U.Left) -> None:
-    """The credits, with what they are good for, and the lookups. Those of a plan come as the provider has them: nobody knows yet how it
-    tells them. The list has all figures, so that a picture of it shows what is still unknown."""
+    """The credits, with what they are good for, and the lookups. The list has all figures, so that a picture of it shows what is new."""
     n, others = told.codes, told.credits.others or told.lookups.others or told.api.others
-    note = [] if n is None else ["not enough for a code" if not n else f"enough for {n:,} code{'s' if n > 1 else ''}"]
-    note += {U.ONCE: ["free ones, given only once"], U.DAILY: ["new ones at midnight, Ghana time"]}.get(told.credits.period, [])
-    st.html('<div class="glass-stats">' + _pot("Credits", told.credits, " · ".join(note)) + _pot("Data lookups", told.lookups, _trial(told))
+    notes = [] if n is None else ["not enough for a code" if not n else f"enough for {n:,} code{'s' if n > 1 else ''}"]
+    notes += {U.ONCE: ["free ones, given only once"], U.DAILY: ["new ones at midnight, Ghana time"]}.get(told.credits.period, [])
+    st.html('<div class="glass-stats">' + _pot("Credits", told.credits, *notes) + _lookups(told)
             + (_pot("API plan credits", told.api) if told.api.told else "") + "</div>")
     old = any(x.at > told.at for x in RECORDS)
     st.caption(f"As of {kickoff_gh(told.at)}, Ghana time" + (": **before your last request for a code**. Tap Refresh." if old else
@@ -754,8 +759,11 @@ def page() -> None:
         bookmaker = st.segmented_control("Bookmaker", list(W.BOOKMAKERS), default=next(iter(W.BOOKMAKERS)), key="bc_bookmaker",
                                          format_func=W.BOOKMAKERS.get, required=True, label_visibility="collapsed",
                                          persist_state="session")
-        st.caption(SEEN.get(bookmaker) or f"The provider lists {W.BOOKMAKERS[bookmaker]}, but nobody has confirmed here yet that its codes "
-                   "load in the Ghana app. Test the first code there before you rely on it.")
+        name = W.BOOKMAKERS[bookmaker]
+        st.caption(f"A first {name} code made here loaded in the Ghana app on {SEEN[bookmaker]}. Still compare every pick and price before "
+                   "you use one." if bookmaker in SEEN else
+                   f"The provider lists {name}, but nobody has confirmed here yet that its codes load in the Ghana app. Test the first "
+                   "code there before you rely on it.")
         side = dict(zip(pool["key"], pool["side"], strict=True))
         now_print = W.fingerprint(bookmaker, ((k, side.get(k, "")) for k in picks))
         _check(picks, marked, pool, now_print, bookmaker)
