@@ -25,7 +25,8 @@ SEARCH = 'On SportyBet: search "Auburn" or "Lehigh", then Over/Under (incl. over
 
 
 def _put(db, gid="g", home=AUBURN, away=LEHIGH, *, t=TIP, p=.9, pred=(84., 70.), line=148.5, now=..., price=(1.2, 4.6),
-         now_price=..., book=("DraftKings", "DraftKings"), score=None, league="ncaab", neutral=0):
+         now_price=..., book=("DraftKings", "DraftKings"), score=None, league="ncaab", neutral=0,
+         made="2026-12-22T15:00:00+00:00"):
     """A game and its prediction. ``line`` and ``price`` were saved with the prediction; ``now`` and ``now_price`` are
     the bookmaker's latest (the same if left out). ``book``: the bookmaker then and now."""
     now, now_price = line if now is ... else now, price if now_price is ... else now_price
@@ -38,7 +39,7 @@ def _put(db, gid="g", home=AUBURN, away=LEHIGH, *, t=TIP, p=.9, pred=(84., 70.),
                                 "spread_home": -9.5, "total_line": now, "ml_home": now_price[0],
                                 "ml_away": now_price[1], "odds_provider": book[1]}], db)
     row = {k: v for k, v in game.items() if k != "season"} | {
-        "created_at": "2026-12-22T15:00:00+00:00", "model_version": "v1", "home_win_prob": p, "pred_home_pts": pred[0],
+        "created_at": made, "model_version": "v1", "home_win_prob": p, "pred_home_pts": pred[0],
         "pred_away_pts": pred[1], "pred_margin": pred[0] - pred[1], "pred_total": sum(pred), "spread_home": -9.5,
         "total_line": line, "ml_home": price[0], "ml_away": price[1], "odds_provider": book[0], "home_score": hs,
         "away_score": as_,

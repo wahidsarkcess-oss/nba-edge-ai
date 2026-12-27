@@ -16,7 +16,7 @@ from nba_edge.system_operator import parser as P
 from nba_edge.system_operator import proposal as PR
 from nba_edge.system_operator import saved as SV
 
-API = 6   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
+API = 7   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 READ_ONLY = ("Read-only: the operator retrieves and filters predictions the NBA Edge engines already made. It does not "
@@ -187,6 +187,8 @@ def headline(p: PR.Proposal) -> str:
         return "The system has no upcoming selections in this window yet, so there is nothing to retrieve."
     if n == 0 and c.named:
         return f"No {_wanted(c)} pick qualifies for {p.window.label}. No other team or league was used instead."
+    if n == 0 and c.clock is not None:      # the pool's own number counts the whole day
+        return f"No selection qualifies for {p.window.label}. Nothing was invented to fill the gap."
     if n == 0:
         return (f"None of the {p.pool_rows} pool selections in {p.window.label} passes your filters. Nothing was "
                 "invented to fill the gap.")
@@ -194,7 +196,9 @@ def headline(p: PR.Proposal) -> str:
     if c.count is not None:
         head += f" ({n} of {c.count} requested)"
     price = p.combined.get("independent_price")
-    if c.intent == "proposal":
+    if c.reach_odds is not None:
+        head += f"; worth odds of about {p.combined['worth']:.2f} together ({c.reach_odds:g} asked for)"
+    elif c.intent == "proposal":
         head += f"; combined odds {price:.2f}" if price else "; combined odds not available (unpriced selection)"
     return head + "."
 
@@ -206,7 +210,7 @@ def selected_table(p: PR.Proposal) -> pd.DataFrame:
     return pd.DataFrame({
         "Fixture": s["match"], "Market / system selection": s["market"], "System probability": s["prob"],
         "Reference odds": s["price"], "Kick-off (Accra)": [kickoff_gh(t) for t in s["t"]],
-        "Competition": s["competition"], "Sport": s["sport"].replace({"Soccer": "Football"}),
+        "Competition": s["competition"], "Sport": s["sport"].replace(C.SPORT_LABEL),
         "Confidence": s["confidence"].fillna("not stored"),
         "Price source": s["price_source"].where(s["price"].notna(), "no stored price"), "Why it passed": s["why"],
         "NBA raw probability": s["nba_raw_prob"], "Confidence basis": s["confidence_basis"], "Pool rank": s["rank"],

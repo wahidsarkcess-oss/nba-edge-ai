@@ -83,6 +83,14 @@ def _choice_changed() -> None:
         s["acc_min_usual"] = usual
 
 
+def _starts(chosen: list[str]) -> str:
+    """", evening or night starts" for the filters' title; nothing when every start is shown."""
+    said = [x.lower() for x in A.DAY_PARTS if x in chosen]
+    if not said or len(said) == len(A.DAY_PARTS):
+        return ""
+    return f", {', '.join(said[:-1])}{' or ' if len(said) > 1 else ''}{said[-1]} starts"
+
+
 def _note(r: dict, shut: set) -> str:
     return " · SportyBet probably locks this winner" if r["key"] in shut else ""
 
@@ -116,7 +124,8 @@ def fill_row(v: pd.DataFrame, allp: pd.DataFrame, shut: set, past: tuple[int, in
                       disabled=new.empty)
     if short := st.session_state.pop("acc_short", None):
         st.caption(f"Only {short[0]} instead of {short[1]}: the list has no more selections from other matches. Lower "
-                   "the minimum chance or the smallest odds, or choose another kind for more.")
+                   "the minimum chance or the smallest odds, or choose another kind"
+                   f"{' or start time' if _starts(st.session_state.get('acc_starts', [])) else ''} for more.")
 
 
 def add_list(v: pd.DataFrame, allp: pd.DataFrame, shut: set) -> None:
@@ -146,12 +155,15 @@ def build():
     top = st.empty()                          # the slip so far, filled in once its chance is known
     head = st.container()                     # the quick filter needs the pool, which needs the days chosen below it
     ahead = V.days_label(state.get("acc_days", V.POOL_DAYS)).removeprefix("1 ")
-    with st.expander(f"Filters: next {ahead}, {state.get('acc_min', USUAL_CHANCE):.0%} or more", icon=":material/tune:",
-                     key="acc_filters"):
+    with st.expander(f"Filters: next {ahead}, {state.get('acc_min', USUAL_CHANCE):.0%} or more"
+                     f"{_starts(state.get('acc_starts', []))}", icon=":material/tune:", key="acc_filters"):
         with st.container(horizontal=True, vertical_alignment="bottom"):
             days = st.select_slider("Days ahead", options=V.DAYS, value=V.POOL_DAYS, format_func=V.days_label,
                                     key="acc_days")
             min_p = st.slider("Minimum leg probability", 0.50, 0.99, 0.70, 0.01, format="%.2f", key="acc_min")
+        starts = st.pills("Kick-off, Ghana time", list(A.DAY_PARTS), selection_mode="multi", key="acc_starts",
+                          format_func=lambda x: f"{x} {A.DAY_PARTS[x][0]}-{A.DAY_PARTS[x][1]}",
+                          help="Nothing chosen shows every start. Most NBA and college games start at night.")
         more = st.container(horizontal=True, vertical_alignment="bottom")
     p, whole = _pool(days), _pool(V.POOL_DAYS)     # the filters are for the list: picked legs can be from any day
     if p.empty and not whole["key"].isin(slip.legs()).any():
@@ -186,6 +198,8 @@ def build():
     v = p[p["prob"] >= min_p]
     if kind != ALL:
         v = v[kinds.loc[v.index] == kind]
+    if starts:
+        v = v[A.day_part(v["t"]).isin(starts)]
     if nba_value and "beats_market" in v:
         v = v[(v["sport"] != "NBA") | v["beats_market"]]
     if sports:

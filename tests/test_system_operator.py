@@ -156,7 +156,7 @@ def test_parse_10_plus_combined_odds_needs_a_count():
     ("Build a mixed accumulator.", "How many selections"), ("Combine NBA and football.", "How many selections"),
     ("odds 2", "minimum or a maximum"), ("10 combined odds, 6 legs", "minimum or a maximum"),
     ("6 legs over 9 days", "1 to 5 days"), ("25 selections", "1 to 20"),
-    ("NFL picks today", "NBA and football predictions only"), ("4 picks this weekend", "today, tomorrow"),
+    ("NFL picks today", "NBA, football and college basketball predictions only"), ("4 picks this weekend", "today, tomorrow"),
     ("5 legs 7", "couldn't tell what '7'"), ("5 selections minimum odds 1.5 maximum odds 1.2", "above the maximum"),
     ("5 selections at least 30% probability", "minimum probability must be between 50% and 99%"),
 ])

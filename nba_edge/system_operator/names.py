@@ -402,7 +402,7 @@ _VOCAB = frozenset(
     settled came come lost lose losing pending stated all_time page pages section sections tab show explain covers cover covered
     ways twice eight eleven thirteen fourteen sixteen seventeen eighteen nineteen eighty ninety seventy sixty forty thirty
     asap both_teams score_first teams team league leagues cup country countries division nba ncaa ncaab nfl nhl mlb hockey tennis baseball
-    cricket rugby volleyball corner corners card cards booking bookings handicap handicaps asian spread spreads halves quarter
+    cbb cricket rugby volleyball corner corners card cards booking bookings handicap handicaps asian spread spreads halves quarter
     quarters overtime extra penalties penalty yellow lineup lineups injury injuries news starters accrual unders ods
     repeated repeat clear cleared clearing delete deleted deleting removed removing erased phone rid trashed binned lost gone wiped missing
     old save saving somewhere abeg nor abi charlie boss chief pal mate dude folks dear quickly solid juicy fire random fresh fold

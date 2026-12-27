@@ -362,13 +362,14 @@ def test_the_picked_legs(monkeypatch):
 
 
 # ---------------------------------------------------------------- the rest of the app
-def test_the_operator_leaves_them_out(db_path):
+def test_the_operator_leaves_them_out_unless_college_is_named(db_path):
+    """A request that names no sport stays with the NBA and football; tests/test_operator_college.py has the others."""
     _put(db_path, p=.95)
     said = engine.run("Show me all predictions today", now=NOW, db_path=db_path)
     got = said.proposal
     assert got is None or not any(":points" in k for k in got.selected.get("key", []))
     if got is not None and len(got.excluded):
-        assert set(got.excluded["reason_code"]) == {"unsupported_sport"}
+        assert set(got.excluded["reason_code"]) == {"sport_not_requested"}
 
 
 def test_an_update_reaches_a_running_app(monkeypatch):
