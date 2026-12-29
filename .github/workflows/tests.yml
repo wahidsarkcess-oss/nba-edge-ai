@@ -7,6 +7,7 @@ name: Tests
 # and pushes that only change docs or Markdown are skipped. Use "Run workflow" to test a branch by hand.
 on:
   push:
+    branches-ignore: ["research/**"]
     paths-ignore:
       - "docs/**"
       - "**.md"

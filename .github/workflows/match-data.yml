@@ -49,4 +49,4 @@ jobs:
           key: matches-${{ github.run_id }}
       - name: Test
         if: hashFiles('scripts/match_data_test.py') != ''
-        run: python scripts/match_data_test.py work/nba_edge.db work/matches.jsonl.gz
+        run: python scripts/match_data_test.py work/nba_edge.db work/matches.jsonl.gz > one.txt 2>&1 & python scripts/match_data_test2.py work/nba_edge.db work/matches.jsonl.gz > two.txt 2>&1; wait; cat one.txt two.txt
