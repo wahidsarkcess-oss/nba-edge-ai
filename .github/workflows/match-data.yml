@@ -1,0 +1,36 @@
+name: Match data check
+
+# A look at what ESPN's free football feed holds about past matches: corners, cards, shots, goal minutes, players.
+# Read-only: no secrets, no data store, no deploy, no schedule. It only leaves a file with the run. Runs on pushes to this branch only.
+on:
+  push:
+    branches: ["research/match-data"]
+    paths: ["scripts/match_data*.py", ".github/workflows/match-data.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: match-data
+  cancel-in-progress: true
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PYTHONUNBUFFERED: "1"
+      NBA_EDGE_STORAGE_REPO: ""
+      NBA_EDGE_NTFY_TOPIC: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+      - run: pip install --quiet requests==2.34.2
+      - run: python scripts/match_data_probe.py out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: match-data
+          path: out
+          retention-days: 7
