@@ -14,8 +14,7 @@ import numpy as np
 _edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 # how the goals of a half are spread over it, by clock: up to 10, 15 and 30 minutes and the rest (with stoppage time); then up to 60, 75
 # and the rest. Measured on past matches
-CUTS = {1: (0, 600, 900, 1800, None), 2: (2700, 3600, 4500, None)}
-SHAPE = {1: (.20, .11, .34, .35), 2: (.31, .32, .37)}
+SHAPE = {1: (.195, .105, .32, .38), 2: (.30, .29, .41)}
 
 
 def shares(share: float) -> dict[str, float]:
@@ -29,10 +28,11 @@ INTERVALS = ("1-15", "16-30", "31-45", "46-60", "61-75", "76-90")
 
 
 def interval(second: float, period: int) -> str:
-    """The quarter hour of a goal. Stoppage time belongs to the last one of its half."""
+    """The quarter hour of a goal, whose ``second`` is 60 times the minute that is shown for it: a goal in the 15th minute has 900. Stoppage
+    time belongs to the last quarter hour of its half."""
     if period == 1:
-        return "1-15" if second < 900 else "16-30" if second < 1800 else "31-45"
-    return "46-60" if second < 3600 else "61-75" if second < 4500 else "76-90"
+        return "1-15" if second <= 900 else "16-30" if second <= 1800 else "31-45"
+    return "46-60" if second <= 3600 else "61-75" if second <= 4500 else "76-90"
 
 
 def totals(g: np.ndarray) -> np.ndarray:

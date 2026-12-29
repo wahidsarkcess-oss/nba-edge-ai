@@ -58,6 +58,11 @@ def judge(name, p, y, groups=10):
 
 
 def goal_times(d):
+    t = np.array([(e[0], e[1]) for x in d["x"] for e in x["ev"] if e[2][0] == "G" and e[0] is not None and e[1] in (1, 2)])
+    one, two = t[t[:, 1] == 1][:, 0], t[t[:, 1] == 2][:, 0]
+    print("clock values that are whole minutes", (t[:, 0] % 60 == 0).mean(), "second half below 2760", (two < 2760).mean(), "first-half part", (t[:, 1] == 1).mean().round(4))
+    T.SHAPE = {1: tuple(np.histogram(one, [-1, 600.5, 900.5, 1800.5, 1e9])[0] / len(one)), 2: tuple(np.histogram(two, [-1, 3600.5, 4500.5, 1e9])[0] / len(two))}
+    print("shape", T.SHAPE, "own goals per goal", np.mean([e[2] == "GO" for x in d["x"] for e in x["ev"] if e[2][0] == "G"]).round(4))
     rows = defaultdict(lambda: ([], []))
 
     def add(name, p, y):
@@ -74,7 +79,7 @@ def goal_times(d):
         add("last goal home", first, order[-1:] == ["home"])
         add("last goal away", 1 - first - none, order[-1:] == ["away"])
         for name, limit in (("0-10", 600), ("1-15", 900), ("1-30", 1800)):
-            add(f"goal {name}", T.at_least(n, s[name]), any(x[0] < limit and x[1] == 1 for x in goals))
+            add(f"goal {name}", T.at_least(n, s[name]), any(x[0] <= limit and x[1] == 1 for x in goals))
         for q in T.INTERVALS:
             add(f"goal {q}", T.at_least(n, s[q]), q in at)
             add(f"2 goals {q}", T.at_least(n, s[q], 2), at.count(q) > 1)
@@ -91,7 +96,7 @@ def goal_times(d):
             add(f"{run} in a row any", (g * tn).sum(), max(runs.values()) >= run)
         behind = np.cumsum([1 if o == "home" else -1 for o in order]) if order else np.array([0])
         r.stats["hneverdown"].append((behind.min() >= 0 and behind[-1] > 0))
-        add("own goal", 1 - np.exp(-.034 * (n @ np.arange(len(n)))), any(x[3] == "GO" for x in goals))
+        add("own goal", 1 - np.exp(-.0298 * (n @ np.arange(len(n)))), any(x[3] == "GO" for x in goals))
     for k, (p, y) in rows.items():
         judge(k, p, y)
 
@@ -159,7 +164,8 @@ def look_at_players(P):
 
 def corner_order(d):
     """Given how many corners each team had: who took the first and last one, races and halves."""
-    d = d[(d["n_corner"] > 0)]
+    d = d[(d["n_corner"] > 0) & d["h_corners"].notna()]
+    d = d[[all(None not in c for c in x["corner"]) for x in d["x"]]]
     d = d[[sum(c[2] == "home" for c in x["corner"]) == h and len(x["corner"]) == h + a for x, h, a in zip(d["x"], d["h_corners"], d["a_corners"])]]
     h, a = d["h_corners"].to_numpy(int), d["a_corners"].to_numpy(int)
     seq = [[c[2] for c in sorted(x["corner"], key=lambda c: (c[1], c[0]))] for x in d["x"]]

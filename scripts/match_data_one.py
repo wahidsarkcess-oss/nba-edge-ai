@@ -79,7 +79,7 @@ def main():
     d[["goals_ok", "side_ok", "own", "yellow_ok", "red_ok"]] = goals
     for c in ("goals_ok", "side_ok", "yellow_ok", "red_ok"):
         q[c] = d.groupby("lg")[c].mean()
-    print(q.round(2).to_string())
+    print(q.round(2).to_string(), flush=True)
     print("own goals: side matches the score", d[d["own"].astype(bool)]["side_ok"].mean())
     s = d[[f"{t}_{k}" for k in STATS for t in "ha"]].astype(float)
     print(pd.DataFrame({"mean": s.mean(), "var": s.var()}).T.round(2).to_string())
