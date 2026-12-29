@@ -5,7 +5,7 @@ nothing new is requested for it. ``small`` keeps the few numbers that the market
 give stays unknown and is never taken for a zero.
 
     {"team": {"home": [corners, yellow cards, ...], "away": [...]},       in the order of TEAM
-     "ev":   [[minute, half, kind, side, [player, second player], foot]],  goals, cards and missed penalties; kinds as in KINDS
+     "ev":   [[minute, half, kind, side, [player, second player], foot]],  goals, cards and missed penalties; kinds as in KINDS, foot r, l or h
      "corner": [[minute, half, side]],                                     only where ESPN has a live commentary
      "shot": [[minute, half, side, player's name, kind]],                  the same
      "pl":   [[id, name, side, started, position, goals, assists, ...]]}   everybody who played, in the order of PLAYER
@@ -22,7 +22,7 @@ TEAM = ("wonCorners", "yellowCards", "redCards", "totalShots", "shotsOnTarget", 
 PLAYER = ("totalGoals", "goalAssists", "totalShots", "shotsOnTarget", "foulsCommitted", "offsides", "saves", "yellowCards", "redCards", "ownGoals")
 KINDS = {"Goal": "G", "Goal - Header": "GH", "Goal - Free-kick": "GF", "Goal - Volley": "GV", "Penalty - Scored": "GP", "Own Goal": "GO", "Yellow Card": "Y",
          "Red Card": "R", "Penalty - Saved": "PM", "Penalty - Missed": "PM", "Penalty - Hit Woodwork": "PM"}
-_FOOT = re.compile(r"(right footed|left footed|header|converts)")
+_FOOT = re.compile(r"(right foot|left foot|header|headed)")
 _MINUTE = re.compile(r"^\s*(\d+)")
 _CORNER, _BY = re.compile(r"^Corner,\s*(.+?)\.\s"), re.compile(r"\(([^()]+)\)")
 
