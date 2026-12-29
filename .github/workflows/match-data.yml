@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [two, three, four]
+        test: [look]
     env:
       PYTHONUNBUFFERED: "1"
       NBA_EDGE_STORAGE_REPO: ""
