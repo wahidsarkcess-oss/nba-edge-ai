@@ -13,7 +13,7 @@ from scipy.special import gammaln
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 warnings.filterwarnings("ignore")
-from match_data_test import APART, load
+from match_data_one import APART, load
 
 from nba_edge import counts as C
 from nba_edge import football_markets as F

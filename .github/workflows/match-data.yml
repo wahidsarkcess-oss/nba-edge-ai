@@ -17,7 +17,11 @@ concurrency:
 jobs:
   look:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [one, two, three, four]
     env:
       PYTHONUNBUFFERED: "1"
       NBA_EDGE_STORAGE_REPO: ""
@@ -38,15 +42,6 @@ jobs:
           path: work/matches.jsonl.gz
           key: matches-${{ github.run_id }}
           restore-keys: matches-
-      - name: Load past matches
-        if: hashFiles('scripts/match_data_test.py') == ''
-        run: python scripts/match_data_load.py work/nba_edge.db work/matches.jsonl.gz
-      - name: Keep them for the next run
-        if: hashFiles('scripts/match_data_test.py') == ''
-        uses: actions/cache/save@v4
-        with:
-          path: work/matches.jsonl.gz
-          key: matches-${{ github.run_id }}
       - name: Test
-        if: hashFiles('scripts/match_data_test.py') != ''
-        run: python scripts/match_data_test.py work/nba_edge.db work/matches.jsonl.gz > one.txt 2>&1 & python scripts/match_data_test2.py work/nba_edge.db work/matches.jsonl.gz > two.txt 2>&1; wait; cat one.txt two.txt
+        run: |
+          if [ -f scripts/match_data_${{ matrix.test }}.py ]; then python scripts/match_data_${{ matrix.test }}.py work/nba_edge.db work/matches.jsonl.gz; fi
