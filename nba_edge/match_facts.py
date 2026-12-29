@@ -54,7 +54,7 @@ def small(d: dict) -> dict | None:
     names = {n: c["homeAway"] for c in comp for k in ("displayName", "shortDisplayName", "name", "location") if (n := (c.get("team") or {}).get(k))}
     words = {s: set().union(*(_words(n) for n, x in names.items() if x == s)) for s in ("home", "away")}
 
-    def whose(*said) -> str | None:
+    def whose(*said) -> str | None:                                         # the text first: older matches have the wrong team beside it
         for n in said:
             if n in names:
                 return names[n]
@@ -81,10 +81,10 @@ def small(d: dict) -> dict | None:
         at, team = [_minute(p.get("clock") or c.get("time"), half), half], (p.get("team") or {}).get("displayName")
         if text.startswith("Corner,"):
             said = _CORNER.match(text)
-            out["corner"].append([*at, whose(team, said[1] if said else None)])
+            out["corner"].append([*at, whose(said[1] if said else None, team)])
         elif text.startswith(("Attempt", "Goal!", "Penalty saved", "Penalty missed")):
             who = ((p.get("participants") or [{}])[0].get("athlete") or {}).get("displayName")
-            out["shot"].append([*at, whose(team, *_BY.findall(text)[:1]), who, (p.get("type") or {}).get("text")])
+            out["shot"].append([*at, whose(*_BY.findall(text)[:1], team), who, (p.get("type") or {}).get("text")])
     for r in d.get("rosters") or []:
         for p in r.get("roster") or []:
             s, a = {x.get("name"): x.get("value") for x in p.get("stats") or []}, p.get("athlete") or {}

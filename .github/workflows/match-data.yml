@@ -37,7 +37,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: work/matches.jsonl.gz
-          key: facts2-all
+          key: facts3-all
       - name: Load past matches
         if: steps.before.outputs.cache-hit != 'true'
         run: python scripts/match_data_load.py work/nba_edge.db work/matches.jsonl.gz
@@ -46,7 +46,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: work/matches.jsonl.gz
-          key: facts2-all
+          key: facts3-all
   look:
     needs: load
     runs-on: ubuntu-latest
@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [look]
+        test: [two, three, four]
     env:
       PYTHONUNBUFFERED: "1"
       NBA_EDGE_STORAGE_REPO: ""
@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: work/matches.jsonl.gz
-          key: facts2-all
+          key: facts3-all
       - name: Test
         run: |
           if [ -f scripts/match_data_${{ matrix.test }}.py ]; then python scripts/match_data_${{ matrix.test }}.py work/nba_edge.db work/matches.jsonl.gz; fi
