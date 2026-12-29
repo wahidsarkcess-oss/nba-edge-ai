@@ -5,7 +5,7 @@ name: Match data check
 on:
   push:
     branches: ["research/match-data"]
-    paths: ["scripts/match_data*.py", ".github/workflows/match-data.yml"]
+    paths: ["scripts/match_data*.py", "nba_edge/**", ".github/workflows/match-data.yml"]
 
 permissions:
   contents: read
