@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 
 _edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 TEAM = ("wonCorners", "yellowCards", "redCards", "totalShots", "shotsOnTarget", "foulsCommitted", "offsides", "saves", "penaltyKickShots", "penaltyKickGoals")
@@ -42,7 +43,17 @@ def _minute(clock: dict | None, half: int | None) -> int | None:
 
 
 def _words(name: str | None) -> set[str]:
-    return set(re.findall(r"\w{3,}", str(name or "").lower()))
+    """The words of a team's name without accents: the commentary writes Atletico and Alaves where the feed has Atlético and Alavés."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", str(name or "").lower()) if not unicodedata.combining(c))
+    return set(re.findall(r"\w{3,}", plain))
+
+
+def _when(clock: dict | None, period: dict | None) -> list[int | None]:
+    """[minute, half] of a line of the commentary. Older ones often leave the half out; the minute shows it: 45'+2' is in the first."""
+    half, minute = _num((period or {}).get("number")), _minute(clock, None)
+    if half is None and minute is not None:
+        half = 1 if minute <= 45 else 2
+    return [_minute(clock, half), half]
 
 
 def small(d: dict) -> dict | None:
@@ -77,8 +88,7 @@ def small(d: dict) -> dict | None:
             out["ev"].append([_minute(e.get("clock"), half), half, kind, side.get(str((e.get("team") or {}).get("id"))), who, foot[1][0] if foot else ""])
     for c in d.get("commentary") or []:
         text, p = c.get("text") or "", c.get("play") or {}
-        half = _num((p.get("period") or {}).get("number"))
-        at, team = [_minute(p.get("clock") or c.get("time"), half), half], (p.get("team") or {}).get("displayName")
+        at, team = _when(p.get("clock") or c.get("time"), p.get("period")), (p.get("team") or {}).get("displayName")
         if text.startswith("Corner,"):
             said = _CORNER.match(text)
             out["corner"].append([*at, whose(said[1] if said else None, team)])
