@@ -37,6 +37,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from nba_edge import football_markets as F
 from nba_edge import sportybet_names as N
 from nba_edge.accumulator import points_line
 from nba_edge.db import read_sql
@@ -130,11 +131,13 @@ def _split_key(key) -> tuple[str, str, str]:
 
 
 def _source(leg: dict) -> str:
-    """'model' (match-winner models), 'goals record' (soccer goals markets with a saved goals prediction) or
+    """'model' (match-winner models), 'score model' (the markets of ``football_markets``), 'goals record' (soccer goals markets with a saved goals prediction) or
     'goals screener' (soccer goals markets estimated live)."""
     src = leg.get("source")
     if isinstance(src, str) and src:
         return src
+    if F.known(_split_key(leg.get("key"))[2]):
+        return F.SOURCE
     return "model" if _split_key(leg.get("key"))[2] in ("pick", "points", "home", "draw", "away", "dc1x", "dc12",
                                                         "dcx2") else "goals screener"
 
@@ -165,6 +168,8 @@ def calibration_group(sport, side, source) -> tuple[str, str] | None:
     if sport in TWO_WAY_SPORTS:
         return (sport, "over/under" if points_line(side) else "winner")
     if sport == "Soccer":
+        if F.known(side):                                  # tested on past matches, but the app keeps no record of them yet
+            return None
         if source in ("goals screener", "goals record"):   # the same estimator, saved or not
             return ("Soccer goals", str(side))
         if side in ("home", "draw", "away"):
@@ -288,6 +293,8 @@ def calibration_table(rows: pd.DataFrame) -> dict:
 
 def calibration_check(leg: dict, table: dict) -> tuple[str, str]:
     group = calibration_group(leg.get("sport"), leg.get("side"), _source(leg))
+    if leg.get("sport") == "Soccer" and F.known(leg.get("side")):
+        return UNKNOWN, "This market passed a test on past matches. The app has no record of its own picks in it yet."
     if group is None:
         return UNKNOWN, "No settled record for this kind of leg."
     c = table.get(group)

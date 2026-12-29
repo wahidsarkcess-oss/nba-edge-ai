@@ -204,6 +204,14 @@ def acc_pool(db: str, days: int) -> pd.DataFrame:
     return p if days >= POOL_DAYS else p[p["t"] <= now + timedelta(days=days)].reset_index(drop=True)
 
 
+def with_picked(db: str, pool: pd.DataFrame, keys) -> pd.DataFrame:
+    """The shared pool with the picked ones of the other football markets (``football_markets``) at its end, for the pages that show the
+    picked legs. Nobody has picked one: the same table, and nothing is read."""
+    from nba_edge import football_markets as F
+    asked = tuple(k for k in keys if isinstance(k, str) and F.known(k.rpartition(":")[2]))
+    return F.with_picked(pool, asked) if asked else pool
+
+
 @st.cache_data(ttl=60, show_spinner=False)
 def saved_accumulators(db: str) -> tuple[dict | None, str | None]:
     """Record of the saved accumulators (read-only). Locally the shared storage is usually not configured."""

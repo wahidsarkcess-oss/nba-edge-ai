@@ -6,11 +6,12 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import accumulator as A
+from nba_edge import football_markets as F
 from nba_edge import share
 from nba_edge import sportybet_names as N
 from nba_edge.leagues import playable
 from nba_edge.mixed_slip import kickoff_gh
-from nba_edge.ui import cards, slip
+from nba_edge.ui import cards, more_markets, slip
 from nba_edge.ui import terminal_view as V
 
 st.caption("Pick legs from any sport, see the chance that they all win, save them and get a phone message when they "
@@ -164,7 +165,8 @@ def build():
                                     key="acc_days")
             min_p = st.slider("Minimum leg probability", 0.50, 0.99, 0.70, 0.01, format="%.2f", key="acc_min")
         more = st.container(horizontal=True, vertical_alignment="bottom")
-    p, whole = _pool(days), _pool(V.POOL_DAYS)     # the filters are for the list: picked legs can be from any day
+    p, base = _pool(days), _pool(V.POOL_DAYS)      # the filters are for the list: picked legs can be from any day
+    whole = V.with_picked(V.key(), base, slip.legs())
     if p.empty and not whole["key"].isin(slip.legs()).any():
         st.info("No upcoming selections in this window yet.", icon=":material/info:")
         return
@@ -236,12 +238,15 @@ def build():
     allp, shown = whole.set_index("key"), (seen if len(p) == len(whole) else N.rows(whole)).set_index("key")
     # legs live in session state so they survive filter changes and can be added with a tap (phones)
     state["acc_legs"] = [k for k in state.get("acc_legs", []) if k in allp.index]
+    more_markets.panel(base, allp)
     if len(v):
         past = PAST_STRONG if strong else PAST
         fill_row(v, allp, shut, past[least] if kind in (ALL, "Football goals") and (v["sport"] == "Soccer").any() else None)
         add_list(v, allp, shut)
     with st.expander("About these selections", icon=":material/info:"):
         st.markdown(
+            "- **More football markets** has team goals, halves, handicaps, combinations and correct scores for one match at a time. They are "
+            "never put on your slip by \"Fill my slip\". A market that can give the stake back shows the chance to win when it doesn't.\n"
             "- Football goals markets reach a month ahead. Winners, results and the other sports appear about 24-36 "
             "hours before the start, a tennis match once its start time is out. SportyBet may open a match that is weeks "
             "away later than the app shows it.\n- Fair "
@@ -362,6 +367,8 @@ def build():
                   ":material/confirmation_number:")
     if none := slip.no_codes(legs["sport"]):
         st.caption(f"{none} That leaves out {', '.join(named.loc[~named['sport'].isin(slip.CODES), 'market'])}.")
+    if (other := named["side"].map(F.known)).any():
+        st.caption(f"{slip.NO_CODE_MARKET} That leaves out {', '.join(named.loc[other, 'market'])}.")
     slip.link(slip.SPORTYBET, "Put these legs on SportyBet (My Slips)", ":material/receipt:")
     if len(legs) > 3:
         slip.link(slip.CHECK, "One long slip or several short ones?", ":material/call_split:", query_params={"part": "split"})

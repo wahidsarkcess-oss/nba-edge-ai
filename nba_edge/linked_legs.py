@@ -11,7 +11,8 @@ leg's own chance (from the goals screener or the match model), so the combined c
     product of the legs' own chances x (score model's joint chance / product of the score model's leg chances)
 
 capped at the smallest leg chance. The ratio carries only how the legs move together; with no link it is 1.
-Only full-time football markets can be linked; first-half markets and other sports keep one leg per match.
+Only full-time football markets can be linked, also those of ``nba_edge.football_markets`` that never give the stake back;
+first-half markets and other sports keep one leg per match.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from nba_edge import football_markets as F
 from nba_edge.leagues import LEAGUES
 
 LINKABLE = ("home", "draw", "away", "dc1x", "dc12", "dcx2", "o05", "o15", "o25", "u35", "u45", "u55", "btts")
@@ -32,11 +34,11 @@ def masks(n: int) -> dict[str, np.ndarray]:
     hg, ag = np.arange(n)[:, None], np.arange(n)[None, :]
     out = {"home": hg > ag, "draw": hg == ag, "away": hg < ag}
     out |= _hits(hg, ag) | _extra_hits(hg, ag)
-    return {k: np.broadcast_to(v, (n, n)) for k, v in out.items() if k in LINKABLE}
+    return {k: np.broadcast_to(v, (n, n)) for k, v in out.items() if k in LINKABLE} | F.masks(n)
 
 
 def can_link(sport, side) -> bool:
-    return sport == "Soccer" and side in LINKABLE
+    return sport == "Soccer" and (side in LINKABLE or F.can_link(side))
 
 
 def joint(grid: np.ndarray, sides) -> tuple[float, float]:

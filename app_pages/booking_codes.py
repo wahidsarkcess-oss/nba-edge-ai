@@ -27,6 +27,7 @@ import streamlit as st
 
 from nba_edge import access
 from nba_edge import accumulator as A
+from nba_edge import football_markets as F
 from nba_edge import share
 from nba_edge.booking import browse as B
 from nba_edge.booking import client as C
@@ -566,7 +567,7 @@ def _choose(pool: pd.DataFrame) -> tuple[dict[str, str], int]:
     """Picks of the pool, together with those of the Accumulator Builder, which this page never changes. Returns the chosen ones as
     {key: name}, and how many of them the owner has to decide about first."""
     st.subheader("1. Your picks")
-    kept, (listed, same) = _kept(), _listed(pool)
+    kept, (listed, same) = _kept(), _listed(pool[~pool["side"].map(F.known)])      # what no code can have is not offered here
     waiting = _take_over()
     chosen, seen = kept["picks"], kept["seen"]
     now = {r["key"]: r for r in B.shown(pool[pool["key"].isin(chosen)].drop_duplicates("key")).to_dict("records")}
@@ -576,6 +577,7 @@ def _choose(pool: pd.DataFrame) -> tuple[dict[str, str], int]:
     marks = _marks(mine, now, seen, same, _too_early(mine, kept["early"]), [k for k in kept["brought"] if k not in kept["builder"]])
     gone, full = [k for k, (mark, _) in marks.items() if mark == GONE], len(chosen) >= W.MAX_LEGS
     none = {k: slip.no_codes([r["sport"]]) for k, r in mine.items() if k not in gone and r["sport"] not in W.PROVIDER_SPORT}
+    other = {k: slip.NO_CODE_MARKET for k, r in mine.items() if k not in gone and F.known(r.get("side"))}
     with st.container():                                      # always one block and one line above the matches: if something came
         if marks:                                             # or went there, the browser would show them from the top again
             _notice(marks)
@@ -585,9 +587,11 @@ def _choose(pool: pd.DataFrame) -> tuple[dict[str, str], int]:
                    + (f"  \n{waiting} more from your Accumulator Builder {'comes' if waiting == 1 else 'come'} in when there is room."
                       if waiting else "")
                    + (f"  \n{slip.no_codes(mine[k]['sport'] for k in none)} "
-                      f"Remove {'that pick' if len(none) == 1 else 'those picks'} below." if none else ""))
+                      f"Remove {'that pick' if len(none) == 1 else 'those picks'} below." if none else "")
+                   + (f"  \n{slip.NO_CODE_MARKET} Remove {'that pick' if len(other) == 1 else 'those picks'} below." if other else ""))
     else:
         st.caption("No picks chosen yet. Tap Add beside a match.")
+    none |= other
     found = _browse(listed, same, [now[k] for k in chosen if k not in gone], full)
     offered = mine | {r["key"]: r for r in found if r["key"] not in mine}
     names = _apart({k: " · ".join(filter(None, _parts(r))) for k, r in offered.items()}, chosen)
@@ -850,6 +854,7 @@ def page() -> None:
     _usage()
     try:
         pool = V.acc_pool(V.key(), V.POOL_DAYS)              # the one cached pool of every page that shows selections
+        pool = V.with_picked(V.key(), pool, [*slip.legs(), *_kept()["picks"]])
     except Exception as exc:  # noqa: BLE001 - earlier codes are still shown
         st.error(f"The accumulator pool can't be read right now ({type(exc).__name__}).", icon=":material/error:")
         pool = pd.DataFrame(columns=A.COLS)
