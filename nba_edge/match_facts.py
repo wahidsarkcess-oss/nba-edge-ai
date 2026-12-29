@@ -175,7 +175,7 @@ def goals(f: dict | None, home, away) -> list[list] | None:
 def penalties(f: dict | None, home, away) -> tuple[int, int] | None:
     """(awarded, scored) of both teams together. None unless the team numbers and the events agree."""
     box = [_box(f, x) for x in ("penalties", "penalty_goals")] if f else [None]
-    if None in box or goals(f, home, away) is None:
+    if None in box or goals(f, home, away) is None or count(f, "shots") is None:
         return None
     ev = [e[2] for e in f["ev"]]
     n = ev.count("GP") + ev.count("PM"), ev.count("GP")

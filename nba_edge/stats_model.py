@@ -26,7 +26,8 @@ LEAGUE_GAMES = 60          # matches of the league with known numbers
 # weights of: 1, log own rating, log other team's rating, log the league's usual number, log own goals, log other goals, 1 at home
 TEAM_WEIGHTS = {k: (0., 1., 0., 0., 0., 0., 0.) for k in COUNTED if k != "red"}   # placeholder
 RED = (.11, 200.)          # red cards of a team per match, and how many matches that is worth against the league's own number
-PENALTY = (.145, .115, 100.)   # penalties awarded and scored per team and match, and how many matches that is worth
+PENALTY = (.29, .23, 200)      # penalties awarded and scored per match, and how many matches that is worth against the league's own number
+FEW_GOALS = 0.2            # expected goals below this count as this many
 SPREAD = {"corners": (31.1, 12.8), "bookings": (34.7, 1e4), "yellow": (74.3, 1e4), "red": (30., 30.), "shots": (38.2, 24.6), "sot": (43., 46.9)}
 MOST = {"corners": 26, "bookings": 22, "yellow": 16, "red": 8, "shots": 60, "sot": 30}
 FIRST_HALF = {"corners": .476, "bookings": .344}
@@ -43,9 +44,16 @@ def expected(what: str, home: float, away: float, league_home: float, league_awa
     return [one(home, away, league_home, home_goals, away_goals, 1), one(away, home, league_away, away_goals, home_goals, 0)]
 
 
+def penalties(seen: Sequence[tuple[int, int]]) -> list[float]:
+    """[awarded, scored] per match, from those of a league's matches."""
+    return [(sum(x[i] for x in seen) + PENALTY[2] * PENALTY[i]) / (len(seen) + PENALTY[2]) for i in (0, 1)]
+
+
 # ---------------------------------------------------------------- players
 RATED = ("goals", "assists", "shots", "sot", "fouls", "offsides", "saves", "card")
 SIZE = {"goals": 6.9, "assists": 2.2, "shots": 4.6, "sot": 4.3, "fouls": 6.8, "offsides": .9, "saves": 8.4, "card": 200.}
+BASE = {}      # placeholder
+PLAYER_WEIGHTS = {}
 FACTOR = {"first": 1., "last": 1., "h1": .43, "h2": .57, "both": 1., "ten": .083, "or": 1., "and": 1., "freekick": .007, "sot1": .45, "sot2": .55, "each": 1., "booked": 1.}
 FEET = {p: (.2, .5, .3) for p in "GDMAF"}      # placeholder
 FOOT_PULL = 6
@@ -77,6 +85,17 @@ def regular(matches: Iterable[dict[str, list]]) -> dict[str, list[list]]:
 
 def did(p: list, what: str) -> int:
     return int(bool(p[DID["yellow"]] or p[DID["red"]])) if what == "card" else p[DID[what]] or 0
+
+
+def player(rows: Sequence[list], where: str, goals_for: float, goals_against: float) -> dict[str, float]:
+    """{kind: how many to expect of it in the next match if he starts}. Saves only for a goalkeeper, and the rest only for the others."""
+    x = np.log([goals_for, goals_against])
+    out = {}
+    for k, r in zip(RATED, rates(rows, BASE[where])):
+        if (k == "saves") == (where == "G"):
+            w = PLAYER_WEIGHTS[k]
+            out[k] = float(np.exp(w[0] + w[1] * np.log(r + 1e-3) + w[2:] @ x))
+    return out
 
 
 def rates(rows: Sequence[list], usual: Sequence[float]) -> list[float]:

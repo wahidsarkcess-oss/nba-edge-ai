@@ -27,7 +27,20 @@ def spreads(yh, ya, mh, ma):
     t, m, q = yh + ya, mh + ma, mh / (mh + ma)
     nb = lambda s: -np.mean(gammaln(t + s) - gammaln(s) + s * np.log(s / (s + m)) + t * np.log(m / (s + m)))  # noqa: E731
     bb = lambda k: -np.mean(betaln(yh + q * k, ya + (1 - q) * k) - betaln(q * k, (1 - q) * k))  # noqa: E731
-    return [float(np.exp(minimize(lambda x: f(np.exp(x[0])), [np.log(a)], method="Nelder-Mead").x[0])) for f, a in ((nb, 30.), (bb, 30.))]
+    size, tie = [float(np.exp(minimize(lambda x: f(np.exp(x[0])), [np.log(a)], method="Nelder-Mead").x[0])) for f, a in ((nb, 30.), (bb, 30.))]
+    even, tie, size = 0.0, min(tie, 1e4), min(size, 1e4)
+    if tie > 500:
+        best = {}
+        for e in np.arange(0, 1.6, .1):                       # the split alone, given the total
+            ll = 0.0
+            for u in np.unique(t[t > 0]):
+                k = t == u
+                h = np.arange(u + 1)[None]
+                w = gammaln(u + 1) - gammaln(h + 1) - gammaln(u - h + 1) + h * np.log(q[k])[:, None] + (u - h) * np.log(1 - q[k])[:, None] - e * (h - q[k][:, None] * u) ** 2 / u
+                ll += (np.take_along_axis(w, yh[k].astype(int)[:, None], 1)[:, 0] - np.log(np.exp(w).sum(1))).sum()
+            best[e] = ll
+        even = float(max(best, key=best.get))
+    return size, tie, even
 
 
 def main():
@@ -56,11 +69,12 @@ def main():
         Xh, Xa = f(x["h"], x["a"], x["lh"], gh, ga, 1.), f(x["a"], x["h"], x["la"], ga, gh, 0.)
         w_ = glm(np.vstack([Xh[early], Xa[early]]), np.r_[yh[early], ya[early]])
         mh, ma = np.exp(Xh @ w_), np.exp(Xa @ w_)
-        size, tie = spreads(yh[early], ya[early], mh[early], ma[early])
-        size, tie = min(size, 1e4), min(tie, 1e4)
-        print(f"## {s} n {early.sum()} + {(~early).sum()} weights {w_.round(3).tolist()} size {size:.1f} tie {tie:.1f}")
+        size, tie, even = spreads(yh[early], ya[early], mh[early], ma[early])
+        full_w = glm(np.vstack([Xh, Xa]), np.r_[yh, ya])
+        print(f"ALL {s} TEAM_WEIGHTS {tuple(full_w.round(3).tolist())} SPREAD {tuple(round(v, 2) for v in spreads(yh, ya, np.exp(Xh @ full_w), np.exp(Xa @ full_w)))}")
+        print(f"## {s} n {early.sum()} + {(~early).sum()} weights {w_.round(3).tolist()} size {size:.1f} tie {tie:.1f} even {even:.1f}")
         n = {"corners": 26, "yellow": 16, "bookings": 22, "shots": 60, "sot": 30, "red": 8}[s]
-        J = np.array([C.joint(a, b, size, tie, n) for a, b in zip(mh[~early], ma[~early])])
+        J = np.array([C.joint(a, b, size, tie, even, n) for a, b in zip(mh[~early], ma[~early])])
         Yh, Ya = yh[~early], ya[~early]
         h, a = np.indices((n + 1, n + 1))
         P = lambda m: (J * m).sum((1, 2))  # noqa: E731
@@ -69,7 +83,7 @@ def main():
         for v in range(tlo, thi + 1, 2 if s == "shots" else 1):
             judge(f"{s} home over {v}.5", P(h > v), Yh > v)
             judge(f"{s} away over {v}.5", P(a > v), Ya > v)
-        for v in (-3.5, -2.5, -1.5, -.5, .5, 1.5, 2.5, 3.5):
+        for v in () if s in ("shots", "sot", "red", "yellow") else (-3.5, -2.5, -1.5, -.5, .5, 1.5, 2.5, 3.5):
             judge(f"{s} home {v:+}", P(h - a + v > 0), Yh - Ya + v > 0)
         judge(f"{s} level", P(h == a), Yh == Ya)
         judge(f"{s} both", P((h > 0) & (a > 0)), (Yh > 0) & (Ya > 0))
@@ -80,10 +94,17 @@ def main():
             full = np.isfinite(first).all(1)
             order = [A.corner_order(z) or [] for z in d.loc[i, "x"]] if s == "corners" else None
             share = first[early & full].sum() / (yh + ya)[early & full].sum()
+            zero = (first[early & full].sum(1) == 0).mean()        # how much the matches differ, from those without one in the first half
+            tot = (yh + ya)[early & full]
+            off = min(np.arange(0, .25, .01), key=lambda v: abs((((1 - share - v) ** tot + (1 - share + v) ** tot) / 2).mean() - zero))
+            tz = (yh + ya)[full]
+            all_share = first[full].sum() / tz.sum()
+            all_off = min(np.arange(0, .25, .01), key=lambda v: abs((((1 - all_share - v) ** tz + (1 - all_share + v) ** tz) / 2).mean() - (first[full].sum(1) == 0).mean()))
+            print(f"ALL {s} FIRST_HALF ({all_share:.3f}, {all_off:.2f}) used {off:.2f}")
             u = full[~early]
             print(f"{s} first-half share {share:.4f}, matches {full.sum()}")
-            one, F1 = np.array([C.thin(q, share) for q in J[u]]), first[~early][u]
-            two, F2 = np.array([C.thin(q, 1 - share) for q in J[u]]), np.column_stack([Yh, Ya])[u] - F1
+            one, F1 = np.array([C.thin(q, share, off) for q in J[u]]), first[~early][u]
+            two, F2 = np.array([C.thin(q, 1 - share, off) for q in J[u]]), np.column_stack([Yh, Ya])[u] - F1
             for t, K, Z in (("1st half", one, F1), ("2nd half", two, F2)):
                 Q = lambda m: (K * m).sum((1, 2))  # noqa: E731, B023
                 for v in range(1 if s == "corners" else 0, 8 if s == "corners" else 5):

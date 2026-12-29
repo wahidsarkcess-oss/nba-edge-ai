@@ -156,11 +156,20 @@ def main():
     never = defaultdict(list)
     goal_times(d[fine].assign(stats=[never] * sum(fine)))
     print("home wins and is never behind:", np.mean(never["hneverdown"]).round(4))
-    pens = d[d["h_pens"].notna()]
-    print("penalties by box score", (pens["h_pens"] + pens["a_pens"]).mean().round(4), "by events", np.mean([sum(e[2] in ("GP", "PM") for e in x["ev"]) for x in pens["x"]]).round(4),
-          "same", np.mean([sum(e[2] in ("GP", "PM") for e in x["ev"]) == h + a for x, h, a in zip(pens["x"], pens["h_pens"], pens["a_pens"])]).round(4),
-          "any", ((pens["h_pens"] + pens["a_pens"]) > 0).mean().round(4), "scored any", ((pens["h_pengoals"] + pens["a_pengoals"]) > 0).mean().round(4))
-    print(pens.assign(y=(pens["h_pens"] + pens["a_pens"]) > 0).groupby("lg")["y"].agg(["size", "mean"]).round(3).T.to_string())
+    pens = d.assign(p=[A.penalties(x, r, q) for x, r, q in zip(d["x"], d["hs"], d["as_"])])
+    print("penalties known", pens["p"].notna().mean())
+    pens = pens[pens["p"].notna()]
+    n = np.array(pens["p"].tolist(), float)
+    print("per match", n.mean(0).round(4))
+    pens = pens.assign(a=n[:, 0], s=n[:, 1])
+    said = []
+    for _, x in pens.groupby("lg"):
+        x = x.sort_values("day")
+        c = np.arange(len(x))
+        said.append(pd.DataFrame({"i": x.index, "pa": (np.r_[0, x["a"].cumsum()[:-1]] + 200 * n[:, 0].mean()) / (c + 200), "ps": (np.r_[0, x["s"].cumsum()[:-1]] + 200 * n[:, 1].mean()) / (c + 200)}))
+    said = pd.concat(said).set_index("i").loc[pens.index]
+    judge("penalty", 1 - np.exp(-said["pa"]), pens["a"] > 0)
+    judge("penalty scored", 1 - np.exp(-said["ps"]), pens["s"] > 0)
     corner_order(d)
 
 

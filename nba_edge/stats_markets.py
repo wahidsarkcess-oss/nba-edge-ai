@@ -57,8 +57,8 @@ class Before:
             if half is None:
                 self.__dict__[key] = C.joint(*self.numbers[what], *M.SPREAD[what], M.MOST[what])
             else:
-                share = M.FIRST_HALF[what]
-                self.__dict__[key] = C.thin(self.table(what), share if half == 1 else 1 - share)
+                share, off = M.FIRST_HALF[what]
+                self.__dict__[key] = C.thin(self.table(what), share if half == 1 else 1 - share, off)
         return self.__dict__[key]
 
 
@@ -300,6 +300,11 @@ def _part(m: dict, share: float) -> float:
     return float(M.count_tail(m["goals"] * share, M.SIZE["goals"], 1))
 
 
+def _his_feet(a: After, p: list) -> list | None:
+    """The same, when the commentary says how every goal of the match was scored."""
+    return _his(a, p) if a.goals is not None and all(x[5] or x[3] == "GO" for x in a.goals) else None
+
+
 def _his_shots(a: After, p: list) -> dict[int, int] | None:
     """{half: his shots on target}, when the commentary has as many as his own numbers."""
     if a.corners is None:                                        # no complete commentary
@@ -339,8 +344,8 @@ def _players() -> Iterable[Player]:
     yield from _at_least("assist", "Player Assists", "assists", "assists", (1,), "players")
     for foot, mark, name, words in (("header", "h", "Player to Score a Header", "to score a header"), ("right", "r", "Player to Score with Right Foot", "to score with the right foot"),
                                     ("left", "l", "Player to Score with Left Foot", "to score with the left foot")):
-        yield Player(f"goal-{foot}", PLAYERS, name, "{player}", f"{{player}} {words}", "times", lambda b, m, foot=foot: _part(m, m[foot]),
-                     by(lambda g, mark=mark: any(x[5] == mark for x in g)))
+        yield Player(f"goal-{foot}", PLAYERS, name, "{player}", f"{{player}} {words}", "feet", lambda b, m, foot=foot: _part(m, m[foot]),
+                     lambda a, p, mark=mark: _if(_his_feet(a, p), lambda g: any(x[5] == mark for x in g)))
     yield Player("goal-freekick", PLAYERS, "Player to Score a Free Kick", "{player}", "{player} to score from a free kick", "times",
                  lambda b, m: _part(m, M.FACTOR["freekick"]), by(lambda g: any(x[3] == "GF" for x in g)))
     yield from _at_least("shots", "Player Shots", "shots", "shots", (1, 2, 3, 4), "players", SHOTS)
@@ -401,15 +406,16 @@ def has(numbers: dict, needs: str) -> bool:
     return needs in (numbers.get("checked") or ())
 
 
-def offers(b: Before) -> dict[str, tuple[str, float]]:
-    """{code: (label, chance)} of every market that this match has. Without the ones that are as good as certain or as good as impossible."""
+def offers(b: Before, every: bool = False) -> dict[str, tuple[str, float]]:
+    """{code: (label, chance)} of every market that this match has. Without the ones that are as good as certain or as good as impossible.
+    ``every``: with those that failed the test."""
     out = {}
-    for m in MARKETS.values():
-        if has(b.numbers, m.needs) and (b.grid is not None or m.needs not in ("times",)):
+    for m in (_EVERY if every else MARKETS).values():
+        if has(b.numbers, m.needs) and (b.grid is not None or m.needs != "times"):
             out[m.code] = m.label, m.chance(b)
     for x in b.numbers.get("players") or []:
-        for k in PLAYER_MARKETS.values():
-            if not has(b.numbers, k.needs) or (b.grid is None and k.needs == "times") or (x["pos"] == "G") != k.kind.startswith("saves") and k.group != CARDS:
+        for k in (EVERY_PLAYER if every else PLAYER_MARKETS).values():
+            if not has(b.numbers, k.needs) or (b.grid is None and k.needs == "times") or (x["pos"] == "G") != k.kind.startswith("saves"):
                 continue
             out[player_code(k.kind, x["id"], x["name"])] = k.label.replace("{player}", x["name"]), k.chance(b, x)
     return {c: (label, p) for c, (label, p) in out.items() if FAR <= p <= 1 - FAR}
