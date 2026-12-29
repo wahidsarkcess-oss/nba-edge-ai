@@ -27,12 +27,11 @@ def shares(share: float) -> dict[str, float]:
 INTERVALS = ("1-15", "16-30", "31-45", "46-60", "61-75", "76-90")
 
 
-def interval(second: float, period: int) -> str:
-    """The quarter hour of a goal, whose ``second`` is 60 times the minute that is shown for it: a goal in the 15th minute has 900. Stoppage
-    time belongs to the last quarter hour of its half."""
-    if period == 1:
-        return "1-15" if second <= 900 else "16-30" if second <= 1800 else "31-45"
-    return "46-60" if second <= 3600 else "61-75" if second <= 4500 else "76-90"
+def interval(minute: float, half: int) -> str:
+    """The quarter hour of a goal, by the minute that is shown for it. Stoppage time belongs to the last quarter hour of its half."""
+    if half == 1:
+        return "1-15" if minute <= 15 else "16-30" if minute <= 30 else "31-45"
+    return "46-60" if minute <= 60 else "61-75" if minute <= 75 else "76-90"
 
 
 def totals(g: np.ndarray) -> np.ndarray:

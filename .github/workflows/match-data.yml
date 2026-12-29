@@ -15,7 +15,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PYTHONUNBUFFERED: "1"
+      NBA_EDGE_STORAGE_REPO: ""
+      NBA_EDGE_NTFY_TOPIC: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+      - run: pip install --quiet requests==2.34.2 pandas==3.1.1 numpy==2.5.4 scipy==1.18.1
+      - name: The app's public database copy (read only)
+        run: |
+          mkdir -p work
+          curl -fsSL "https://github.com/${{ github.repository }}/releases/download/data-store/nba_edge.db.gz" | gunzip > work/nba_edge.db
+      - name: Matches loaded before
+        id: before
+        uses: actions/cache/restore@v4
+        with:
+          path: work/matches.jsonl.gz
+          key: facts2-all
+      - name: Load past matches
+        if: steps.before.outputs.cache-hit != 'true'
+        run: python scripts/match_data_load.py work/nba_edge.db work/matches.jsonl.gz
+      - name: Keep them for the next run
+        if: steps.before.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: work/matches.jsonl.gz
+          key: facts2-all
   look:
+    needs: load
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -37,11 +70,11 @@ jobs:
           mkdir -p work
           curl -fsSL "https://github.com/${{ github.repository }}/releases/download/data-store/nba_edge.db.gz" | gunzip > work/nba_edge.db
       - name: Matches loaded before
+        id: before
         uses: actions/cache/restore@v4
         with:
           path: work/matches.jsonl.gz
-          key: matches-${{ github.run_id }}
-          restore-keys: matches-
+          key: facts2-all
       - name: Test
         run: |
           if [ -f scripts/match_data_${{ matrix.test }}.py ]; then python scripts/match_data_${{ matrix.test }}.py work/nba_edge.db work/matches.jsonl.gz; fi

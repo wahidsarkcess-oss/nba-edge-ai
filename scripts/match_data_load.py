@@ -3,7 +3,6 @@ app's public database copy lists. What is there already is not asked for again. 
 
 import gzip
 import json
-import re
 import sqlite3
 import sys
 import threading
@@ -15,58 +14,20 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nba_edge.leagues import LEAGUES, SOCCER
+from nba_edge.match_facts import KINDS, small
 
 URL = "https://site.api.espn.com/apis/site/v2/sports/{}/summary"
-TEAM = ("wonCorners", "yellowCards", "redCards", "totalShots", "shotsOnTarget", "foulsCommitted", "offsides", "saves", "penaltyKickShots", "penaltyKickGoals")
-PLAYER = ("totalGoals", "goalAssists", "totalShots", "shotsOnTarget", "foulsCommitted", "offsides", "saves", "yellowCards", "redCards", "ownGoals")
-KINDS = {"Goal": "G", "Goal - Header": "GH", "Goal - Free-kick": "GF", "Goal - Volley": "GV", "Penalty - Scored": "GP", "Own Goal": "GO", "Yellow Card": "Y",
-         "Red Card": "R", "Penalty - Saved": "PM", "Penalty - Missed": "PM", "Penalty - Hit Woodwork": "PM"}
-_FOOT = re.compile(r"(right footed|left footed|header|converts)")
 _local = threading.local()
+KNOWN = {*KINDS, "Kickoff", "Halftime", "Start 2nd Half", "End Regular Time", "Substitution", "Start Delay", "End Delay"}
 
 
-def num(x):
-    try:
-        return int(float(x))
-    except (TypeError, ValueError):
-        return None
-
-
-def small(d: dict) -> dict | None:
-    comp = ((d.get("header") or {}).get("competitions") or [{}])[0].get("competitors") or []
-    side = {str((c.get("team") or {}).get("id")): c.get("homeAway") for c in comp}
-    name = {(c.get("team") or {}).get("displayName"): c.get("homeAway") for c in comp}
-    if set(side.values()) != {"home", "away"}:
-        return None
-    out = {"ht": {}, "team": {}, "ev": [], "corner": [], "shot": [], "pl": [], "com": len(d.get("commentary") or [])}
-    for c in comp:
-        out["ht"][c["homeAway"]] = [num(x.get("displayValue")) for x in c.get("linescores") or []]
-    for t in (d.get("boxscore") or {}).get("teams") or []:
-        s = {x.get("name"): x.get("displayValue") for x in t.get("statistics") or []}
-        if s:
-            out["team"][side.get(str(t["team"]["id"]))] = [num(s.get(k)) for k in TEAM]
-    for e in d.get("keyEvents") or []:
-        kind = KINDS.get((e.get("type") or {}).get("text"))
-        if kind and not e.get("shootout"):
-            foot = _FOOT.search(e.get("text") or "")
-            who = [str((p.get("athlete") or {}).get("id")) for p in e.get("participants") or []][:2]
-            out["ev"].append([num((e.get("clock") or {}).get("value")), num((e.get("period") or {}).get("number")), kind,
-                              side.get(str((e.get("team") or {}).get("id"))), who, foot[1][0] if foot else ""])
-    for c in d.get("commentary") or []:
-        text, p = c.get("text") or "", c.get("play") or {}
-        at = [num((p.get("clock") or c.get("time") or {}).get("value")), num((p.get("period") or {}).get("number"))]
-        if text.startswith("Corner,"):
-            out["corner"].append([*at, name.get((p.get("team") or {}).get("displayName"))])
-        elif text.startswith(("Attempt", "Goal!", "Penalty saved", "Penalty missed")):
-            who = ((p.get("participants") or [{}])[0].get("athlete") or {}).get("displayName")
-            out["shot"].append([*at, name.get((p.get("team") or {}).get("displayName")), who, (p.get("type") or {}).get("text")])
-    for r in d.get("rosters") or []:
-        for p in r.get("roster") or []:
-            s = {x.get("name"): x.get("value") for x in p.get("stats") or []}
-            a = p.get("athlete") or {}
-            if p.get("starter") or p.get("subbedIn"):
-                out["pl"].append([str(a.get("id")), a.get("displayName"), r.get("homeAway"), int(bool(p.get("starter"))),
-                                  (p.get("position") or {}).get("abbreviation"), *[num(s.get(k)) for k in PLAYER]])
+def facts(d):
+    out = small(d)
+    if out:
+        comp = d["header"]["competitions"][0]["competitors"]
+        out["ht"] = {c["homeAway"]: [x.get("displayValue") for x in c.get("linescores") or []] for c in comp}
+        out["com"] = len(d.get("commentary") or [])
+        out["kinds"] = sorted({(e.get("type") or {}).get("text") or "" for e in d.get("keyEvents") or []} - KNOWN)
     return out
 
 
@@ -90,7 +51,7 @@ def main(db: Path, out: Path) -> None:
             try:
                 x = _local.s.get(URL.format(LEAGUES[r[0]]["espn_path"]), params={"event": r[1]}, headers={"User-Agent": "nba-edge-ai/0.4"}, timeout=40)
                 x.raise_for_status()
-                return r, small(x.json())
+                return r, facts(x.json())
             except (requests.RequestException, ValueError, KeyError, TypeError):
                 if wait:
                     time.sleep(wait)

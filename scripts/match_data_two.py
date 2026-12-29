@@ -1,7 +1,7 @@
 """Second look, still only at matches before July 2026: goal minutes, order, own goals, penalties, corners in their order, players."""
 import sys
 import warnings
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -18,6 +18,7 @@ from match_data_one import APART, load
 from nba_edge import counts as C
 from nba_edge import football_markets as F
 from nba_edge import goal_times as T
+from nba_edge import match_facts as A
 from nba_edge.leagues import goals as G
 from nba_edge.leagues import model as M
 from nba_edge.leagues import store
@@ -60,8 +61,8 @@ def judge(name, p, y, groups=10):
 def goal_times(d):
     t = np.array([(e[0], e[1]) for x in d["x"] for e in x["ev"] if e[2][0] == "G" and e[0] is not None and e[1] in (1, 2)])
     one, two = t[t[:, 1] == 1][:, 0], t[t[:, 1] == 2][:, 0]
-    print("clock values that are whole minutes", (t[:, 0] % 60 == 0).mean(), "second half below 2760", (two < 2760).mean(), "first-half part", (t[:, 1] == 1).mean().round(4))
-    T.SHAPE = {1: tuple(np.histogram(one, [-1, 600.5, 900.5, 1800.5, 1e9])[0] / len(one)), 2: tuple(np.histogram(two, [-1, 3600.5, 4500.5, 1e9])[0] / len(two))}
+    print("by minute", np.bincount(np.r_[one, two].astype(int)).tolist(), "first-half part", (t[:, 1] == 1).mean().round(4))
+    T.SHAPE = {1: tuple(np.histogram(one, [-1, 10.5, 15.5, 30.5, 1e9])[0] / len(one)), 2: tuple(np.histogram(two, [-1, 60.5, 75.5, 1e9])[0] / len(two))}
     print("shape", T.SHAPE, "own goals per goal", np.mean([e[2] == "GO" for x in d["x"] for e in x["ev"] if e[2][0] == "G"]).round(4))
     rows = defaultdict(lambda: ([], []))
 
@@ -70,7 +71,7 @@ def goal_times(d):
         rows[name][1].append(bool(y))
     for r in d.itertuples():
         g, share = r.grid, r.share
-        goals = sorted((e[0], e[1], e[3], e[2]) for e in r.x["ev"] if e[2][0] == "G")
+        goals = A.goals(r.x, r.hs, r.as_)
         order, at = [x[2] for x in goals], [T.interval(x[0], x[1]) for x in goals]
         n, s, h, a = T.totals(g), T.shares(share), g.sum(1), g.sum(0)
         first, none = float((g * T.first_table(11)).sum()), float(g[0, 0])
@@ -78,7 +79,7 @@ def goal_times(d):
         add("first goal away", 1 - first - none, order[:1] == ["away"])
         add("last goal home", first, order[-1:] == ["home"])
         add("last goal away", 1 - first - none, order[-1:] == ["away"])
-        for name, limit in (("0-10", 600), ("1-15", 900), ("1-30", 1800)):
+        for name, limit in (("0-10", 10), ("1-15", 15), ("1-30", 30)):
             add(f"goal {name}", T.at_least(n, s[name]), any(x[0] <= limit and x[1] == 1 for x in goals))
         for q in T.INTERVALS:
             add(f"goal {q}", T.at_least(n, s[q]), q in at)
@@ -164,11 +165,11 @@ def look_at_players(P):
 
 def corner_order(d):
     """Given how many corners each team had: who took the first and last one, races and halves."""
-    d = d[(d["n_corner"] > 0) & d["h_corners"].notna()]
-    d = d[[all(None not in c for c in x["corner"]) for x in d["x"]]]
-    d = d[[sum(c[2] == "home" for c in x["corner"]) == h and len(x["corner"]) == h + a for x, h, a in zip(d["x"], d["h_corners"], d["a_corners"])]]
+    o = [A.corner_order(x) for x in d["x"]]
+    print("corner order known", pd.Series([q is not None for q in o]).groupby(d["lg"].to_numpy()).mean().round(2)[lambda x: x > 0].to_dict())
+    d = d.assign(o=o)[[q is not None for q in o]]
     h, a = d["h_corners"].to_numpy(int), d["a_corners"].to_numpy(int)
-    seq = [[c[2] for c in sorted(x["corner"], key=lambda c: (c[1], c[0]))] for x in d["x"]]
+    seq = d["o"].tolist()
     print(len(d), "matches with every corner listed; first-half part", np.mean([c[1] == 1 for x in d["x"] for c in x["corner"]]).round(4),
           "home", np.mean([c[1] == 1 for x in d["x"] for c in x["corner"] if c[2] == "home"]).round(4))
     judge("first corner home", h / (h + a), [s[0] == "home" for s in seq])
@@ -188,8 +189,14 @@ def main():
         got = {(x[0], x[1]): x[2:] for part in ex.map(grids, [(lg, db) for lg in d["lg"].unique()]) for x in part}
     at = [got.get((lg, i)) for lg, i in zip(d["lg"], d["id"])]
     d["grid"], d["share"], d["mu_h"], d["mu_a"] = zip(*[x or (None, np.nan, np.nan, np.nan) for x in at])
-    fine = [r.grid is not None and sum(e[2][0] == "G" for e in r.x["ev"]) == r.hs + r.as_ and sum(e[2][0] == "G" and e[3] == "home" for e in r.x["ev"]) == r.hs
-            for r in d.rename(columns={"as": "as_"}).itertuples()]
+    d = d.rename(columns={"as": "as_"})
+    fine = [r.grid is not None and A.goals(r.x, r.hs, r.as_) is not None for r in d.itertuples()]
+    print("matches with every goal", np.mean([A.goals(r.x, r.hs, r.as_) is not None for r in d.itertuples()]))
+    q = [(A.goals(r.x, r.hs, r.as_), r.x["ht"]) for r in d.itertuples()]
+    q = [(sum(e[1] == 1 for e in g), float(h["home"][0]) + float(h["away"][0]), len(g)) for g, h in q if g and h.get("home") and h.get("away") and h["home"][0] and h["away"][0]]
+    q = np.array(q)
+    print("first-half part by events and by half-time scores", q[:, 0].sum() / q[:, 2].sum(), q[:, 1].sum() / q[:, 2].sum(), "same", (q[:, 0] == q[:, 1]).mean(), len(q))
+    print("other events", Counter(k for x in d["x"] for k in x["kinds"]).most_common(20))
     never = defaultdict(list)
     goal_times(d[fine].assign(stats=[never] * sum(fine)))
     print("home wins and is never behind:", np.mean(never["hneverdown"]).round(4))
