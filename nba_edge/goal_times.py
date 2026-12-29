@@ -14,6 +14,8 @@ import numpy as np
 _edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 # how the goals of a half are spread over it, by clock: up to 10, 15 and 30 minutes and the rest (with stoppage time); then up to 60, 75
 # and the rest. Measured on past matches
+LATER = 0.0      # placeholder
+OWN = 0.0298     # own goals per goal
 SHAPE = {1: (.195, .105, .32, .38), 2: (.30, .29, .41)}
 
 

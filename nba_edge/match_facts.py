@@ -170,3 +170,13 @@ def goals(f: dict | None, home, away) -> list[list] | None:
     if any(x[0] is None or x[1] not in (1, 2) or x[2] not in SIDES for x in g) or _tally((x[2], 1) for x in g) != (home, away):
         return None
     return sorted(g, key=lambda x: (x[1], x[0]))
+
+
+def penalties(f: dict | None, home, away) -> tuple[int, int] | None:
+    """(awarded, scored) of both teams together. None unless the team numbers and the events agree."""
+    box = [_box(f, x) for x in ("penalties", "penalty_goals")] if f else [None]
+    if None in box or goals(f, home, away) is None:
+        return None
+    ev = [e[2] for e in f["ev"]]
+    n = ev.count("GP") + ev.count("PM"), ev.count("GP")
+    return n if n == (sum(box[0]), sum(box[1])) else None

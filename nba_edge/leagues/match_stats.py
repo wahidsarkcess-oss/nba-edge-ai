@@ -1,0 +1,201 @@
+"""Corners, cards, shots, goal minutes and players of football matches: stored after a match, and what to expect before one.
+
+After a match   ``save`` keeps the facts of its summary (``match_facts``). The football update asks for that summary anyway to know the half-time
+                score (``daily.fetch_halftime``), so new matches need no extra request; ``missing`` lists earlier ones, which are added a few
+                at a time until every league has the last ``DAYS`` days.
+Before a match  ``predict`` works out the numbers behind ``stats_markets`` for every match that has a result prediction, once, and stores them
+                with their date. They are never changed afterwards.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import zlib
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from nba_edge import match_facts as A
+from nba_edge import stats_model as M
+from nba_edge.db import get_connection, init_db, read_sql
+from nba_edge.leagues import model
+
+_edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
+VERSION = "match-stats-v1"
+DAYS = 400                 # matches older than this don't count for the ratings
+OLDER_PER_CYCLE = 40       # earlier matches that one update adds per league
+TEAM_GAMES = 5             # a team needs this many matches with known numbers
+SEEN, SURE = 20, 0.9       # a kind of number is offered in a league where it was complete in 90% of its last matches (at least 20)
+LAST = 40
+
+
+# ---------------------------------------------------------------- after a match
+def pack(facts: dict) -> bytes:
+    return zlib.compress(json.dumps(facts, separators=(",", ":"), ensure_ascii=False).encode())
+
+
+def unpack(blob) -> dict:
+    return json.loads(zlib.decompress(blob))
+
+
+def save(league: str, summaries: dict[str, dict], db_path: Path | None = None) -> int:
+    """Keep the facts of these match summaries, {game id: summary}. One that says nothing is kept as empty, so it is not asked for again."""
+    stamp = datetime.now(UTC).isoformat(timespec="seconds")
+    rows = [(league, i, pack(A.small(s) or {}), stamp) for i, s in summaries.items() if s]
+    if rows:
+        with get_connection(db_path) as conn:
+            conn.executemany("INSERT OR REPLACE INTO match_facts VALUES (?,?,?,?)", rows)
+    return len(rows)
+
+
+def missing(league: str, db_path: Path | None = None, limit: int = OLDER_PER_CYCLE, now: datetime | None = None) -> list[str]:
+    """Finished matches of the last ``DAYS`` days without stored facts, the newest first."""
+    since = ((now or datetime.now(UTC)) - timedelta(days=DAYS)).date().isoformat()
+    return read_sql("""SELECT g.game_id FROM league_games g LEFT JOIN match_facts f ON f.league = g.league AND f.game_id = g.game_id
+                       WHERE g.league = ? AND g.status = 'final' AND g.game_date >= ? AND f.game_id IS NULL
+                       ORDER BY g.game_date DESC, g.game_id DESC LIMIT ?""", (league, since, limit), path=db_path)["game_id"].tolist()
+
+
+_GAME = "g.league, g.game_id, g.game_date, g.season, g.home_id, g.away_id, g.neutral, g.home_score, g.away_score, f.facts"
+
+
+def _read(where: str, params: tuple, db_path: Path | None) -> list[dict]:
+    r = read_sql(f"SELECT {_GAME} FROM match_facts f JOIN league_games g ON g.league = f.league AND g.game_id = f.game_id WHERE g.status = 'final' AND "
+                 f"g.home_score IS NOT NULL AND {where} ORDER BY g.game_date, g.game_id", params, path=db_path)
+    return [x | {"facts": unpack(x["facts"])} for x in r.to_dict("records")]
+
+
+def facts_of(games: Iterable[tuple[str, str]], db_path: Path | None = None) -> dict[tuple[str, str], dict]:
+    """{(league, game id): facts} of these matches, as far as they are stored."""
+    ids = sorted({i for _, i in games})
+    if not ids:
+        return {}
+    r = read_sql(f"SELECT league, game_id, facts FROM match_facts WHERE game_id IN ({','.join('?' * len(ids))})", tuple(ids), path=db_path)
+    return {(x.league, x.game_id): unpack(x.facts) for x in r.itertuples(index=False)}
+
+
+# ---------------------------------------------------------------- before a match
+def frame(games: list[dict]) -> pd.DataFrame:
+    """The counts of these matches as columns h_corners, a_corners and so on; unknown ones are missing."""
+    rows = []
+    for g in games:
+        n = {k: A.count(g["facts"], k) or (np.nan, np.nan) for k in M.COUNTED}
+        rows.append({k: g[k] for k in ("season", "home_id", "away_id", "neutral")} | {"date": pd.Timestamp(g["game_date"]), "status": "final"}
+                    | {f"h_{k}": v[0] for k, v in n.items()} | {f"a_{k}": v[1] for k, v in n.items()})
+    d = pd.DataFrame(rows)
+    return d.assign(neutral=d["neutral"].fillna(0)) if rows else d
+
+
+class Teams:
+    """The ratings of a league's teams before one day, for every kind of count."""
+
+    def __init__(self, d: pd.DataFrame, day: pd.Timestamp, season: int):
+        d = d[(d["date"] < day) & (d["date"] >= day - pd.Timedelta(days=DAYS))] if len(d) else d
+        self.fits, self.usual, self.games = {}, {}, {}
+        for k in M.COUNTED:
+            p = d.dropna(subset=[f"h_{k}"]) if len(d) else d
+            if len(p) < M.LEAGUE_GAMES:
+                continue
+            self.usual[k] = float(p[f"h_{k}"].mean()), float(p[f"a_{k}"].mean())
+            self.games[k] = pd.concat([p["home_id"], p["away_id"]]).value_counts().to_dict()
+            if k in M.TEAM_WEIGHTS:
+                self.fits[k] = model.fit(p, day, season, M.RATING, (f"h_{k}", f"a_{k}"))
+
+    def expect(self, home: str, away: str, neutral: int, home_goals: float, away_goals: float) -> dict[str, list[float]]:
+        """{kind: [home, away]} for the kinds that both teams have enough matches of."""
+        out = {}
+        for k, (lh, la) in self.usual.items():
+            if min(self.games[k].get(home, 0), self.games[k].get(away, 0)) < TEAM_GAMES or not (lh + la):
+                continue
+            x = self.fits[k].predict(home, away, neutral, M.RATING) if self.fits.get(k) else None
+            out[k] = M.expected(k, x["pred_home_pts"] if x else 0, x["pred_away_pts"] if x else 0, lh, la, home_goals, away_goals)
+        return out
+
+
+def checked(games: list[dict]) -> list[str]:
+    """Which kinds of results the last matches of a league had complete, so that a pick can be graded."""
+    late = games[-LAST:]
+    if len(late) < SEEN:
+        return []
+    from nba_edge.stats_markets import After
+    a = [After(g["facts"], g["home_score"], g["away_score"]) for g in late]
+    known = {"times": lambda x: x.goals is not None, "corners": lambda x: x.count("corners") is not None, "corner_order": lambda x: x.corners is not None,
+             "cards": lambda x: x.cards is not None, "shots": lambda x: x.count("shots") is not None, "sot": lambda x: x.count("sot") is not None,
+             "penalties": lambda x: x.penalties is not None, "players": lambda x: bool(x.players) and x.count("shots") is not None}
+    return [k for k, f in known.items() if np.mean([bool(f(x)) for x in a]) >= SURE]
+
+
+def squad(team: str, before: str, db_path: Path | None = None) -> list[tuple[dict, list]]:
+    """[(rows of the players, goals)] of the team's last matches in any competition, the oldest first; only matches with player numbers."""
+    r = read_sql(f"SELECT {_GAME} FROM league_games g JOIN match_facts f ON f.league = g.league AND f.game_id = g.game_id WHERE g.status = 'final' AND "
+                 "g.home_score IS NOT NULL AND (g.home_id = ? OR g.away_id = ?) AND g.game_date < ? ORDER BY g.game_date DESC, g.game_id DESC LIMIT ?",
+                 (team, team, before, M.KEEP + 10), path=db_path)
+    out = []
+    for x in r.to_dict("records"):
+        f = unpack(x["facts"])
+        rows, side = A.players(f), "home" if x["home_id"] == team else "away"
+        if rows and A.count(f, "shots") is not None:
+            out.append(({i: p for i, p in rows.items() if p[2] == side}, A.goals(f, x["home_score"], x["away_score"]) or []))
+    return out[:M.KEEP][::-1]
+
+
+def people(history: list[tuple[dict, list]], side: str, goals_for: float, goals_against: float) -> list[dict]:
+    """The regular starters of one team with what to expect from each if he starts."""
+    out = []
+    for i, rows in M.regular([x for x, _ in history]).items():
+        where = M.position(rows)
+        out.append({"id": i, "name": rows[-1][1] or "Unknown", "side": side, "pos": where}
+                   | {k: round(v, 4) for k, v in (M.player(rows, where, goals_for, goals_against) | M.scored_with((g for _, g in history), i, where)).items()})
+    return out
+
+
+def predict(league: str, db_path: Path | None = None, now: datetime | None = None) -> int:
+    """Store the numbers for every upcoming match with a result prediction that has none yet. Returns how many were stored."""
+    init_db(db_path)
+    now = now or datetime.now(UTC)
+    todo = read_sql("""SELECT p.game_id, p.pred_home_pts, p.pred_away_pts, g.game_date, g.season, g.home_id, g.away_id, g.neutral
+                       FROM league_predictions p JOIN league_games g ON g.league = p.league AND g.game_id = p.game_id
+                       WHERE p.league = ? AND g.status = 'scheduled' AND g.tipoff_utc > ? AND p.pred_home_pts IS NOT NULL
+                         AND NOT EXISTS (SELECT 1 FROM match_stats_predictions s WHERE s.league = p.league AND s.game_id = p.game_id)
+                       ORDER BY p.prediction_id""", (league, now.strftime("%Y-%m-%dT%H:%M")), path=db_path)
+    todo = todo.drop_duplicates("game_id", keep="last")
+    if todo.empty:
+        return 0
+    since = (now - timedelta(days=DAYS + 5)).date().isoformat()
+    games = _read("g.league = ? AND g.game_date >= ?", (league, since), db_path)
+    can = checked(games)
+    if not can:                                                           # not enough stored yet: asked again at the next update
+        return 0
+    d, rows, stamp = frame(games), [], now.isoformat(timespec="seconds")
+    penalties = [x for g in games if (x := A.penalties(g["facts"], g["home_score"], g["away_score"]))]
+    for (day, season), some in todo.groupby(["game_date", "season"]):
+        teams = Teams(d, pd.Timestamp(day), int(season))
+        for r in some.itertuples():
+            goals = max(float(r.pred_home_pts), 0.2), max(float(r.pred_away_pts), 0.2)
+            numbers = teams.expect(r.home_id, r.away_id, int(r.neutral or 0), *goals)
+            x = {k: [round(v, 4) for v in numbers[k]] for k in numbers}
+            if "penalties" in can:
+                x["penalties"] = M.penalties(penalties)
+            x["checked"] = [k for k in can if {"corner_order": "corners", "cards": "bookings"}.get(k, k) in x or k in ("times", "players")]
+            if "players" in can:
+                x["players"] = [p for side, team, own, other in (("home", r.home_id, *goals), ("away", r.away_id, *goals[::-1]))
+                                for p in people(squad(team, day, db_path), side, own, other)]
+            rows.append((league, r.game_id, stamp, VERSION, json.dumps(x, separators=(",", ":"), ensure_ascii=False)))
+    with get_connection(db_path) as conn:
+        return conn.executemany("INSERT OR IGNORE INTO match_stats_predictions VALUES (?,?,?,?,?)", rows).rowcount
+
+
+def saved(match_keys: Iterable[str], db_path: Path | None = None) -> dict[str, dict]:
+    """{match key: the stored numbers} of these matches."""
+    ids = sorted({k.partition(":")[2] for k in match_keys})
+    if not ids:
+        return {}
+    try:
+        r = read_sql(f"SELECT league, game_id, numbers FROM match_stats_predictions WHERE game_id IN ({','.join('?' * len(ids))})", tuple(ids), path=db_path)
+    except Exception:  # noqa: BLE001 - a database without the table has none of these markets
+        return {}
+    return {f"{x.league}:{x.game_id}": json.loads(x.numbers) for x in r.itertuples(index=False)}

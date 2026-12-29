@@ -44,8 +44,7 @@ def grids(job):
             shown = {k: row[f"p_{k}"] for k in SHOWN} | {"home": x["home_win_prob"], "draw": x["draw_prob"], "away": 1 - x["home_win_prob"] - x["draw_prob"]}
             g = F.grid(x["pred_home_pts"], x["pred_away_pts"], shown)
             if g is not None:
-                k = np.arange(11)
-                out.append((lg, r.game_id, g, F.first_half_share(g, row["p_h1o05"]), float(g.sum(1) @ k), float(g.sum(0) @ k)))
+                out.append((lg, r.game_id, g, F.first_half_share(g, row["p_h1o05"]), max(x["pred_home_pts"], .2), max(x["pred_away_pts"], .2)))
     return out
 
 
@@ -59,6 +58,11 @@ def judge(name, p, y, groups=10):
 
 
 def goal_times(d):
+    k = np.arange(21)
+    part = lambda f: np.mean([f(r) for r in d.itertuples()])  # noqa: E731
+    want = part(lambda r: any(z[1] == 1 for z in A.goals(r.x, r.hs, r.as_)))
+    LATER = next(v for v in np.arange(0, .1, .001) if part(lambda r, v=v: 1 - T.totals(r.grid) @ (1 - min(r.share + v, .65)) ** k) >= want)
+    print("LATER", LATER, "first-half goal", want)
     t = np.array([(e[0], e[1]) for x in d["x"] for e in x["ev"] if e[2][0] == "G" and e[0] is not None and e[1] in (1, 2)])
     one, two = t[t[:, 1] == 1][:, 0], t[t[:, 1] == 2][:, 0]
     print("by minute", np.bincount(np.r_[one, two].astype(int)).tolist(), "first-half part", (t[:, 1] == 1).mean().round(4))
@@ -73,6 +77,7 @@ def goal_times(d):
         g, share = r.grid, r.share
         goals = A.goals(r.x, r.hs, r.as_)
         order, at = [x[2] for x in goals], [T.interval(x[0], x[1]) for x in goals]
+        share = min(share + LATER, .65)
         n, s, h, a = T.totals(g), T.shares(share), g.sum(1), g.sum(0)
         first, none = float((g * T.first_table(11)).sum()), float(g[0, 0])
         add("first goal home", first, order[:1] == ["home"])
@@ -112,55 +117,6 @@ def glm(X, y):
 
 
 NAMES = ["goals", "assists", "shots", "sot", "fouls", "offsides", "saves", "yellow", "red", "own"]
-
-
-def players(d):
-    """One row per appearance of a regular: his record before the match, and what he did."""
-    hist, team, rows, pos = defaultdict(lambda: deque(maxlen=30)), defaultdict(lambda: deque(maxlen=6)), [], defaultdict(lambda: np.ones(11))
-    for r in d.itertuples():
-        for side, t, mine, other in (("home", r.h, r.mu_h, r.mu_a), ("away", r.a, r.mu_a, r.mu_h)):
-            pl = [p for p in r.x["pl"] if p[2] == side]
-            if len(pl) < 11:
-                continue
-            for p in pl:
-                h, where = hist[p[0]], ("G" if p[4] == "G" else "D" if (p[4] or "")[:1] in ("D", "C", "L", "R") and "M" not in (p[4] or "") else "F" if "F" in (p[4] or "") or "S" == p[4] else "M")
-                v = np.array([x or 0 for x in p[5:15]], float)
-                if len(h) >= 8 and sum(p[0] in m for m in team[t]) >= 4 and np.isfinite(mine):
-                    a, base = np.array([x[1] for x in h]), pos[where]
-                    rate = (a.sum(0) + 10 * base[:10] / base[10]) / (len(h) + 10)
-                    rows.append((r.Index, r.lg, r.day, p[0], p[1], where, p[3], np.mean([x[0] for x in h]), mine, other, *rate, *v))
-            for p in pl:
-                where = "G" if p[4] == "G" else "D" if (p[4] or "")[:1] in ("D", "C", "L", "R") and "M" not in (p[4] or "") else "F" if "F" in (p[4] or "") or "S" == p[4] else "M"
-                v = np.array([x or 0 for x in p[5:15]], float)
-                hist[p[0]].append((p[3], v))
-                pos[where] = pos[where] + np.r_[v, 1]
-            team[t].append({p[0] for p in pl})
-    return pd.DataFrame(rows, columns=["i", "lg", "day", "pid", "name", "pos", "start", "starts", "mine", "other", *[f"r_{x}" for x in NAMES], *[f"y_{x}" for x in NAMES]])
-
-
-def tail(m, size, k):
-    """P(count >= k) of a negative binomial."""
-    j = np.arange(k)[:, None]
-    p = np.exp(gammaln(j + size) - gammaln(size) - gammaln(j + 1) + size * np.log(size / (size + m)) + j * np.log(m / (size + m)))
-    return 1 - p.sum(0)
-
-
-def look_at_players(P):
-    print(len(P), "appearances of regulars;", P["pid"].nunique(), "players; positions", P["pos"].value_counts().to_dict(), "started", P["start"].mean().round(3))
-    P["day"] = pd.to_datetime(P["day"])
-    cut = P["day"].quantile(.5)
-    for s, ks in (("goals", (1, 2)), ("assists", (1,)), ("shots", (1, 2, 3)), ("sot", (1, 2)), ("fouls", (1, 2, 3)), ("offsides", (1,)), ("yellow", (1,)), ("saves", (2, 3, 4, 5))):
-        q = P[(P["pos"] == "G") == (s == "saves")]
-        X = np.column_stack([np.ones(len(q)), np.log(q[f"r_{s}"] + 1e-4), np.log(q["mine"]), np.log(q["other"]), q["starts"]])
-        y, early = q[f"y_{s}"].to_numpy(float), (q["day"] < cut).to_numpy()
-        b = glm(X[early], y[early])
-        m = np.exp(X @ b)
-        size = max((m[early] ** 2).mean() / max(((y[early] - m[early]) ** 2).mean() - m[early].mean(), 1e-4), .5)
-        print(s, "weights", b.round(2).tolist(), "size", round(size, 1))
-        for k in ks:
-            judge(f"  player {s} {k}+", tail(m[~early], size, k), y[~early] >= k)
-            top = m[~early] >= np.quantile(m[~early], .9)
-            judge(f"  player {s} {k}+ (top tenth)", tail(m[~early][top], size, k), y[~early][top] >= k, 5)
 
 
 def corner_order(d):
@@ -206,7 +162,6 @@ def main():
           "any", ((pens["h_pens"] + pens["a_pens"]) > 0).mean().round(4), "scored any", ((pens["h_pengoals"] + pens["a_pengoals"]) > 0).mean().round(4))
     print(pens.assign(y=(pens["h_pens"] + pens["a_pens"]) > 0).groupby("lg")["y"].agg(["size", "mean"]).round(3).T.to_string())
     corner_order(d)
-    look_at_players(players(d))
 
 
 if __name__ == "__main__":
