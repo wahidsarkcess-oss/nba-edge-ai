@@ -1,25 +1,26 @@
-"""The football update of the live version on a copy of the database, with real answers from ESPN. Nothing is written back."""
+"""How the stored match numbers of the live version fill in, update by update, on a copy of the database. Nothing is written back."""
+import json
 import sys
-import time
-import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nba_edge.db import read_sql
-from nba_edge.leagues import SOCCER, daily
+from nba_edge.db import get_connection, read_sql
+from nba_edge.leagues import SOCCER, daily, match_stats
 
 db = Path(sys.argv[1])
-for name in ("epl", "laliga", "championship", "ucl", *list(SOCCER)[:6]):
-    if name not in SOCCER:
-        continue
-    for _ in range(2):
-        t = time.time()
-        try:
-            out = daily.cycle(name, db, force=True)
-        except Exception:
-            traceback.print_exc(limit=6)
-            continue
-        n = read_sql("SELECT COUNT(*) n, SUM(LENGTH(facts)) size, SUM(counts LIKE '%null%') part FROM match_facts WHERE league=?", (name,), path=db).iloc[0]
-        p = read_sql("SELECT COUNT(*) n FROM match_stats_predictions WHERE league=?", (name,), path=db)["n"].iloc[0]
-        print(name, f"{time.time() - t:.0f}s", {k: v for k, v in out.items() if "error" in k or k in ("halftime", "stats_predicted", "predicted")},
-              "stored", dict(n), "matches with numbers", p, flush=True)
+have = read_sql("SELECT p.league, COUNT(DISTINCT p.game_id) n FROM league_predictions p JOIN league_games g ON g.league=p.league AND g.game_id=p.game_id WHERE g.status='scheduled' AND g.tipoff_utc > strftime('%Y-%m-%dT%H:%M','now') GROUP BY 1 ORDER BY n DESC", path=db)
+have = have[have["league"].isin(list(SOCCER))]
+print("upcoming", dict(zip(have["league"], have["n"])))
+for name in list(have["league"])[:3]:
+    for i in range(1, 11):
+        out = daily.fetch_halftime(name, db)
+        with get_connection(db) as c:
+            c.execute("DELETE FROM match_stats_predictions WHERE league=?", (name,))
+        n = match_stats.predict(name, db)
+        if i in (1, 2, 3, 4, 6, 10):
+            r = read_sql("SELECT numbers FROM match_stats_predictions WHERE league=? ORDER BY game_id", (name,), path=db)
+            x = [json.loads(v) for v in r["numbers"]]
+            stored = read_sql("SELECT COUNT(*) n FROM match_facts WHERE league=?", (name,), path=db)["n"].iloc[0]
+            print(name, "update", i, "stored", stored, "matches", n, "keys", {k: sum(bool(y.get(k)) for y in x) for k in sorted({k for y in x for k in y})})
+            for y in x[:2]:
+                print("   ", json.dumps({k: v for k, v in y.items() if k not in ("players", "home_players", "away_players")})[:330])
