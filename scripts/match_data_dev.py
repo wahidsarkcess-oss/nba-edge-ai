@@ -1,4 +1,4 @@
-"""The app code on matches from November 2025 to May 2026.
+"""The final test: the app's own code on the matches since July 2026, which no number was chosen on."""
 import runpy
 import sys
 from pathlib import Path
