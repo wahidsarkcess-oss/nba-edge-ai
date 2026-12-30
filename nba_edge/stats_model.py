@@ -37,7 +37,7 @@ SPREAD = {"corners": (60.64, 13.0, 0.0), "bookings": (31.97, 1e4, 0.6), "yellow"
           "sot": (80.99, 42.35, 0.0)}                                         # size, tie and even of ``counts.joint``
 MOST = {"corners": 26, "bookings": 22, "yellow": 16, "red": 8, "shots": 60, "sot": 30}
 FIRST_HALF = {"corners": (0.474, 0.07), "bookings": (0.337, 0.09)}              # part that falls in it, and how much matches differ in that
-PENALTY = (0.212, 0.151, 200)   # penalties awarded and scored per match, and how many matches that is worth against the league's own number
+PENALTY = (0.293, 0.232, 200)   # penalties awarded and scored per match, and how many matches that is worth against the league's own number
 LATELY_DAYS, PLAYER_DAYS, LEVEL_PULL = 90, 270, 150   # see ``Levels``; the pull is in matches
 FEW_GOALS = 0.2                 # expected goals below this count as this many
 
@@ -94,18 +94,18 @@ def penalties(seen: Sequence[tuple[int, int]]) -> list[float]:
 # ---------------------------------------------------------------- players
 RATED = ("goals", "assists", "shots", "sot", "fouls", "offsides", "saves", "card")
 # what a starter does in a match, by position: G, D (defence), M (midfield), A (attacking midfield and wings), F (forward)
-BASE = {"G": (0.0005, 0.0039, 0.0032, 0.0014, 0.0189, 0.0, 2.9061, 0.0701), "D": (0.0389, 0.0421, 0.5187, 0.1419, 0.9414, 0.0379, 0.0, 0.1927),
-        "M": (0.0804, 0.0834, 0.9767, 0.2982, 1.1151, 0.0466, 0.0, 0.187), "A": (0.1757, 0.1322, 1.6349, 0.5834, 0.9552, 0.0939, 0.0, 0.1352),
-        "F": (0.277, 0.0987, 1.9471, 0.7661, 1.1366, 0.1431, 0.0, 0.1327)}
+BASE = {"G": (0.0005, 0.0039, 0.0032, 0.0014, 0.0189, 0.0, 2.9061, 0.0701), "D": (0.0389, 0.0422, 0.5198, 0.142, 0.9433, 0.0829, 0.0, 0.193),
+        "M": (0.0804, 0.0834, 0.9767, 0.2982, 1.1151, 0.1061, 0.0, 0.187), "A": (0.1757, 0.1322, 1.6349, 0.5834, 0.9552, 0.1869, 0.0, 0.1352),
+        "F": (0.2811, 0.0994, 1.9686, 0.7763, 1.1352, 0.3256, 0.0, 0.1327)}
 # weights of: 1, log of the player's own rate, log of the team's expected goals, log of the other team's
 PLAYER_WEIGHTS = {"goals": (-0.387, 0.83, 0.355, -0.163), "assists": (-0.974, 0.626, 0.481, -0.15), "shots": (-0.014, 1.018, 0.213, -0.141),
-                  "sot": (-0.056, 0.952, 0.245, -0.148), "fouls": (-0.005, 1.042, -0.018, 0.014), "offsides": (0.383, 1.198, 0.073, 0.065),
+                  "sot": (-0.056, 0.952, 0.245, -0.148), "fouls": (-0.005, 1.042, -0.018, 0.014), "offsides": (0.105, 1.095, 0.095, 0.041),
                   "saves": (0.583, 0.406, -0.14, 0.313), "card": (-0.666, 0.608, -0.107, 0.078)}
-SIZE = {"goals": 19.27, "assists": 3.39, "shots": 10.79, "sot": 10.27, "fouls": 24.37, "offsides": 1.51, "saves": 14.86, "card": 1000.0}
+SIZE = {"goals": 19.27, "assists": 3.39, "shots": 10.79, "sot": 10.27, "fouls": 24.37, "offsides": 2.06, "saves": 14.86, "card": 1000.0}
 # parts of a player's goals (shots on target) that fall into a half and so on, and corrections for what goes together or for being taken off
 FACTOR = {"first": 1.095, "last": 0.85, "h1": 0.51, "h2": 0.486, "ten": 0.091, "both": 1.062, "or": 0.975, "and": 1.201, "freekick": 0.0078,
-          "header": 0.892, "right": 0.916, "left": 0.861, "sot1": 0.486, "sot2": 0.429, "each": 1.033, "booked": 1.145}
-FEET = {"G": (0.0, 0.6, 0.4), "D": (0.397, 0.331, 0.271), "M": (0.127, 0.557, 0.316), "A": (0.077, 0.543, 0.38), "F": (0.156, 0.557, 0.287)}
+          "header": 0.892, "right": 0.905, "left": 0.87, "sot1": 0.486, "sot2": 0.429, "each": 1.033, "booked": 1.145}
+FEET = {"G": (0.0, 0.6, 0.4), "D": (0.397, 0.331, 0.271), "M": (0.127, 0.557, 0.316), "A": (0.077, 0.543, 0.38), "F": (0.159, 0.568, 0.273)}
 FOOT_PULL = 6              # goals: a player's own share of headers and so on is pulled that much towards the usual one above
 KEEP, LATELY, OF_LATELY, STARTS, PULL = 30, 5, 3, 6, 10    # matches of the team that are looked at; a regular started 3 of the last 5 and 6 in all
 
