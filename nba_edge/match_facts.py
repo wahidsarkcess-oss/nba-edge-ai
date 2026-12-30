@@ -69,7 +69,6 @@ def small(d: dict) -> dict | None:
         for n in said:
             if n in names:
                 return names[n]
-        for n in said:
             hit = {s: len(_words(n) & (words[s] - words[o])) for s, o in (("home", "away"), ("away", "home"))}
             if hit["home"] != hit["away"]:
                 return max(hit, key=hit.get)
@@ -116,7 +115,7 @@ def _box(f: dict, what: str) -> tuple[int, int] | None:
 
 
 def players(f: dict) -> dict[str, list]:
-    """{player id: his row} of everybody who played; {} when a line-up is missing."""
+    """{player id: row} of everybody who played; {} when a line-up is missing."""
     rows = {p[0]: p for p in f.get("pl") or []}
     return rows if all(sum(p[2] == s for p in rows.values()) >= 11 for s in SIDES) else {}
 

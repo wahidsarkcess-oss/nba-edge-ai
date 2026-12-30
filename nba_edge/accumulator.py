@@ -33,7 +33,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from nba_edge import football_markets as F
+from nba_edge import more_football as F
 from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES, TENNIS
@@ -499,7 +499,8 @@ def delete_slip(slip_id: str) -> None:
 
 def _leg_status(leg: dict, games: dict, ht: dict, nba: dict) -> str:
     """won / lost / void / pending for one leg, from stored final scores. ``ht``: the goals of the first half, both teams together. The
-    markets of ``football_markets`` need them by team, as ``home_ht`` and ``away_ht`` of the game."""
+    markets of ``football_markets`` need them by team, as ``home_ht`` and ``away_ht`` of the game, and those of ``stats_markets`` its
+    ``facts`` (``match_facts``)."""
     from nba_edge.leagues.goals import _extra_hits, _hits
     league, game_id, code = leg["key"].split(":", 2)
     if league == "nba":
@@ -534,7 +535,7 @@ def _leg_status(leg: dict, games: dict, ht: dict, nba: dict) -> str:
         return "won" if h >= 1 else "lost"
     results |= {k: bool(v) for k, v in (_hits(hs, as_) | _extra_hits(hs, as_)).items()}
     if F.known(side):
-        return F.result(side, hs, as_, (g.get("home_ht"), g.get("away_ht")))
+        return F.result(side, hs, as_, (g.get("home_ht"), g.get("away_ht")), g.get("facts"))
     if side not in results:
         return "void"
     return "won" if results[side] else "lost"
@@ -552,6 +553,12 @@ def grade(slips: list[dict], db_path: Path | None = None) -> list[dict]:
     for r in h.itertuples(index=False):
         if (r.league, r.game_id) in games:
             games[r.league, r.game_id] |= {"home_ht": r.home_ht, "away_ht": r.away_ht}
+    asked = {(league, game_id) for s in slips for x in s["legs"] if F.STATS == F.source(x["side"]) for league, game_id, _ in [x["key"].split(":", 2)]}
+    if asked:                                       # only these need the match's own numbers: corners, cards, players and so on
+        from nba_edge.leagues import match_stats
+        for k, facts in match_stats.facts_of(asked, db_path).items():
+            if k in games:
+                games[k]["facts"] = facts
     f = read_sql("SELECT game_id, status, home_score, away_score FROM fixtures", path=db_path)
     nba = {r.game_id: r._asdict() for r in f.itertuples(index=False)}
     out = []

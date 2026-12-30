@@ -2,7 +2,7 @@
 
 Every goal gets its minute on its own, from the shape measured on past matches (``SHAPE``), and which team scores next is as likely as the
 goals left would have it: with a 2-1 the first goal is the home team's in two of three cases. ``share`` is the part of the goals that
-falls in the first half, which ``football_markets`` works out for the match."""
+falls in the first half."""
 
 from __future__ import annotations
 
@@ -12,11 +12,10 @@ from functools import lru_cache
 import numpy as np
 
 _edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
-# how the goals of a half are spread over it, by clock: up to 10, 15 and 30 minutes and the rest (with stoppage time); then up to 60, 75
-# and the rest. Measured on past matches
-LATER = 0.0      # placeholder
-OWN = 0.0298     # own goals per goal
-SHAPE = {1: (.195, .105, .32, .38), 2: (.30, .29, .41)}
+# how the goals of a half are spread over it: up to minute 10, 15 and 30 and the rest with stoppage time; then up to 60, 75 and the rest
+SHAPE = {1: (0.181, 0.102, 0.312, 0.405), 2: (0.296, 0.283, 0.421)}
+LATER = 0.039    # more of the goals fall in the first half than ``football_markets`` has it: with this added, a goal there is as likely as it was
+OWN = 0.0296     # own goals per goal
 
 
 def shares(share: float) -> dict[str, float]:

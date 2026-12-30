@@ -4,7 +4,7 @@ Where a chance comes from
   Goal times   from the chance of every final score (``football_markets.grid``, which agrees with the chances the app shows) and from how the
                goals of past matches are spread over the minutes (``goal_times``).
   Corners, cards, shots   from how many each team should have in this match (``stats_model``) and how much matches differ (``counts``).
-  Players      from what a regular starter did in the matches that he started lately (``stats_model``).
+  Players      from what a regular starter did in the matches started lately (``stats_model``).
 The numbers for a match are worked out once by the football update, together with the result prediction, and stored with their date
 (``leagues.match_stats``). A match, a team or a player without enough numbers has none of these markets.
 
@@ -13,7 +13,7 @@ passed (docs/audit/13_FOOTBALL_STATS.md). A pick is graded from the match's own 
 
 How they are counted: 90 minutes with stoppage time. A second yellow card counts as the red one alone, and cards for coaches and players off
 the pitch don't count. In the card markets a yellow card is 1 and a red one 2, except where the name says yellow or red. A player's
-pick is void when he does not start.
+pick is void when that player does not start.
 
 No bookmaker price is known for any of these markets, and none is made up. No network requests."""
 
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
@@ -268,12 +269,12 @@ def _special() -> Iterable[Market]:
 # ---------------------------------------------------------------- players
 @dataclass(frozen=True)
 class Player:
-    """A kind of player pick. ``chance`` takes the match and his expected numbers in it, ``won`` the finished match and his row of
-    ``match_facts``, which is only asked for when he started."""
+    """A kind of player pick. ``chance`` takes the match and the player's expected numbers in it, ``won`` the finished match and the player's row of
+    ``match_facts``, which is only asked for after a start."""
     kind: str
     group: str
     name: str
-    pick: str                            # {player} is filled with his name
+    pick: str                            # {player} is filled with the name
     label: str
     needs: str
     chance: Callable[[Before, dict], float]
@@ -288,7 +289,7 @@ def _at_least(kind: str, name: str, what: str, words: str, upto: Iterable[int], 
 
 
 def _his(a: After, p: list) -> list | None:
-    """His goals without own goals, when the events have as many as his own numbers."""
+    """The player's goals without own goals, when the events have as many as the player's own numbers."""
     if a.goals is None:
         return None
     g = [x for x in a.goals if x[3] != "GO" and x[4][:1] == [p[0]]]
@@ -296,7 +297,7 @@ def _his(a: After, p: list) -> list | None:
 
 
 def _part(m: dict, share: float) -> float:
-    """P(he scores in a part of the match with this share of his goals)."""
+    """P(the player scores in a part of the match with this share of the player's goals)."""
     return float(M.count_tail(m["goals"] * share, M.SIZE["goals"], 1))
 
 
@@ -306,7 +307,7 @@ def _his_feet(a: After, p: list) -> list | None:
 
 
 def _his_shots(a: After, p: list) -> dict[int, int] | None:
-    """{half: his shots on target}, when the commentary has as many as his own numbers."""
+    """{half: shots on target of the player}, when the commentary has as many as the player's own numbers."""
     if a.corners is None:                                        # no complete commentary
         return None
     at = [x[1] for x in a.facts["shot"] if x[2] == p[2] and x[3] == p[1] and x[4]
@@ -344,7 +345,7 @@ def _players() -> Iterable[Player]:
     yield from _at_least("assist", "Player Assists", "assists", "assists", (1,), "players")
     for foot, mark, name, words in (("header", "h", "Player to Score a Header", "to score a header"), ("right", "r", "Player to Score with Right Foot", "to score with the right foot"),
                                     ("left", "l", "Player to Score with Left Foot", "to score with the left foot")):
-        yield Player(f"goal-{foot}", PLAYERS, name, "{player}", f"{{player}} {words}", "feet", lambda b, m, foot=foot: _part(m, m[foot]),
+        yield Player(f"goal-{foot}", PLAYERS, name, "{player}", f"{{player}} {words}", "feet", lambda b, m, foot=foot: _part(m, m[foot] * M.FACTOR[foot]),
                      lambda a, p, mark=mark: _if(_his_feet(a, p), lambda g: any(x[5] == mark for x in g)))
     yield Player("goal-freekick", PLAYERS, "Player to Score a Free Kick", "{player}", "{player} to score from a free kick", "times",
                  lambda b, m: _part(m, M.FACTOR["freekick"]), by(lambda g: any(x[3] == "GF" for x in g)))
@@ -366,7 +367,7 @@ def _players() -> Iterable[Player]:
 
 
 def _first_booked(b: Before, m: dict) -> float:
-    """He gets a card, and none of the other cards comes before it."""
+    """The player gets a card, and none of the other cards comes before it."""
     others = max(sum(b.numbers["yellow"]) + sum(b.numbers["red"]) - m["card"], 0.1)
     return float(M.count_tail(m["card"], M.SIZE["card"], 1) * (1 - np.exp(-others)) / others * M.FACTOR["booked"])
 
@@ -378,18 +379,22 @@ MARKETS: dict[str, Market] = {c: m for c, m in _EVERY.items() if c not in FAILED
 EVERY_PLAYER: dict[str, Player] = {p.kind: p for p in _players()}
 FAILED_PLAYER: tuple[str, ...] = ()
 PLAYER_MARKETS: dict[str, Player] = {k: p for k, p in EVERY_PLAYER.items() if k not in FAILED_PLAYER}
-_CODE = re.compile(r"player-([a-z0-9-]+?)_(\d+)_([^:]+)")
+_CODE = re.compile(r"player-([a-z0-9-]+)_(\d+)_([A-Za-z0-9._-]+)")
+_PLAIN = str.maketrans({"ø": "o", "Ø": "O", "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "ð": "d", "Ð": "D", "ı": "i", "ß": "ss", "æ": "ae", "Æ": "Ae", "œ": "oe", "þ": "th",
+                        "Þ": "Th", "'": "--", "’": "--", " ": "_"})
 
 
 def player_code(kind: str, i: str, name: str) -> str:
-    """The code of a player pick. It carries his name, so that a saved pick can always say who it is about."""
-    return f"player-{kind}_{i}_{name.replace(':', ' ')}"
+    """The code of a player pick. It carries the player's name, so that a saved pick can always say who it is about; in plain letters, which are
+    the only ones that a picked leg keeps on the phone."""
+    plain = unicodedata.normalize("NFKD", name.translate(_PLAIN)).encode("ascii", "ignore").decode()
+    return f"player-{kind}_{i}_{re.sub(r'[^A-Za-z0-9._-]', '', plain) or 'Unknown'}"
 
 
 def parse(side) -> tuple[Player, str, str] | None:
-    """(kind of pick, player id, his name) of a player pick's code."""
+    """(kind of pick, player id, name) of a player pick's code."""
     m = _CODE.fullmatch(side) if isinstance(side, str) else None
-    return (EVERY_PLAYER[m[1]], m[2], m[3]) if m and m[1] in EVERY_PLAYER else None
+    return (EVERY_PLAYER[m[1]], m[2], m[3].replace("--", "'").replace("_", " ")) if m and m[1] in EVERY_PLAYER else None
 
 
 def known(side) -> bool:

@@ -103,17 +103,16 @@ class Teams:
                 continue
             self.usual[k] = float(p[f"h_{k}"].mean()), float(p[f"a_{k}"].mean())
             self.games[k] = pd.concat([p["home_id"], p["away_id"]]).value_counts().to_dict()
-            if k in M.TEAM_WEIGHTS:
-                self.fits[k] = model.fit(p, day, season, M.RATING, (f"h_{k}", f"a_{k}"))
+            self.fits[k] = model.fit(p, day, season, M.RATINGS.get(k, M.RATING), (f"h_{k}", f"a_{k}"))
 
     def expect(self, home: str, away: str, neutral: int, home_goals: float, away_goals: float) -> dict[str, list[float]]:
         """{kind: [home, away]} for the kinds that both teams have enough matches of."""
         out = {}
         for k, (lh, la) in self.usual.items():
-            if min(self.games[k].get(home, 0), self.games[k].get(away, 0)) < TEAM_GAMES or not (lh + la):
+            if min(self.games[k].get(home, 0), self.games[k].get(away, 0)) < TEAM_GAMES or not self.fits.get(k):
                 continue
-            x = self.fits[k].predict(home, away, neutral, M.RATING) if self.fits.get(k) else None
-            out[k] = M.expected(k, x["pred_home_pts"] if x else 0, x["pred_away_pts"] if x else 0, lh, la, home_goals, away_goals)
+            x = self.fits[k].predict(home, away, neutral, M.RATING)
+            out[k] = M.expected(k, x["pred_home_pts"], x["pred_away_pts"], lh, la, home_goals, away_goals)
         return out
 
 
@@ -149,7 +148,7 @@ def squad(team: str, before: str, db_path: Path | None = None) -> list[tuple[dic
 
 
 def people(history: list[tuple[dict, list]], side: str, goals_for: float, goals_against: float) -> list[dict]:
-    """The regular starters of one team with what to expect from each if he starts."""
+    """The regular starters of one team with what to expect from each after a start."""
     out = []
     for i, rows in M.regular([x for x, _ in history]).items():
         where = M.position(rows)
