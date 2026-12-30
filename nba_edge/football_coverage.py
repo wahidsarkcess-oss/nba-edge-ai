@@ -72,7 +72,9 @@ _TABLE: dict[str, list[Row]] = {
                     "1st Half Total Corners Over/Under", "2nd Half Total Corners Over/Under", "1st Half Home Team Corners Over/Under",
                     "1st Half Away Team Corners Over/Under", "2nd Half Home Team Corners Over/Under", "2nd Half Away Team Corners Over/Under")
     + _all("Both teams.", "First Corner", "Last Corner")
-    + _all("Both teams. It loses if neither gets there.", "Race to 3 Corners", "Race to 5 Corners", "Race to 7 Corners", "Race to 9 Corners")
+    + _all("Both teams. It loses if neither gets there.", "Race to 3 Corners", "Race to 5 Corners")
+    + [Row("Race to 7 Corners", NEW, "Only the away team. The home team did not pass the test on past matches. It loses if neither gets there."),
+       Row("Race to 9 Corners", NEW, "Both teams. It loses if neither gets there.")]
     + [Row("Corner Handicap", NEW, "From -3.5 to +3.5, for both teams."), Row("Exact Corner Count", NEW, "4 to 15 corners.")],
     "Cards": [
         Row("Total Yellow Cards Over/Under", NEW, _LINES),
@@ -96,15 +98,16 @@ _TABLE: dict[str, list[Row]] = {
        Row("Player Saves", NEW, f"1 to 6 or more, for goalkeepers. {_START}")]
     + _all(_NO_DATA.format("steals"), "Player Steals", state=NOT)
     + _all(_START, "Player to Be Carded", "First Player Booked", "Player to Score a Header", "Player to Score with Right Foot", "Player to Score with Left Foot",
-           "Player to Score a Free Kick", "Player to Score in First 10 Minutes"),
+           "Player to Score in First 10 Minutes")
+    + [Row("Player to Score a Free Kick", NOT, "Left out. The chance is under 2% for every player, so the app could not test it.")],
     "Time": [
         *_all("Yes and no.", "Goal in First 10 Minutes", "Goal in First 15 Minutes", "Goal in First 30 Minutes"),
         Row("Goal in Last 15 Minutes", NEW, "Yes and no. From the 76th minute, with stoppage time."),
         Row("Goal in Both Halves", NEW, "Yes and no."),
         Row("Goal in Each Half", SAME, "The same as Goal in Both Halves."),
         Row("When Will the First Goal Be Scored?", NEW, "In which quarter of an hour, or no goal."),
-        Row("When Will the Nth Goal Be Scored?", NEW, "The second and the third goal, by quarter of an hour."),
-        Row("Over/Under Goals in Specific Time Intervals", NEW, "0.5 and 1.5 goals in each quarter of an hour."),
+        Row("When Will the Nth Goal Be Scored?", NEW, "The second and the third goal, by quarter of an hour, or no second goal."),
+        Row("Over/Under Goals in Specific Time Intervals", NEW, "0.5 and 1.5 goals in each quarter of an hour, but no 0.5 from minute 61 to 75."),
         Row("Team to Score in Specific Time Intervals", NEW, "Both teams, in each quarter of an hour."),
     ],
     "Handicap": [

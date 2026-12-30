@@ -1,8 +1,9 @@
 """Football markets on what happens in a match besides its score: corners, cards, shots, when the goals fall, and players.
 
 Where a chance comes from
-  Goal times   from the chance of every final score (``football_markets.grid``, which agrees with the chances the app shows) and from how the
-               goals of past matches are spread over the minutes (``goal_times``).
+  Goal times   from the chance of every final score (``football_markets.grid``, which agrees with the chances the app shows), moved a little when
+               matches lately had more or fewer goals than expected, and from how the goals of past matches are spread over the minutes
+               (``goal_times``).
   Corners, cards, shots   from how many each team should have in this match (``stats_model``) and how much matches differ (``counts``).
   Players      from what a regular starter did in the matches started lately (``stats_model``).
 The numbers for a match are worked out once by the football update, together with the result prediction, and stored with their date
@@ -45,7 +46,8 @@ class Before:
     final score; ``share``: the part of the goals that falls in the first half."""
 
     def __init__(self, numbers: dict, grid: np.ndarray | None, share: float):
-        self.numbers, self.grid, self.share = numbers, grid, min(share + T.LATER, 0.65)
+        self.numbers, self.share = numbers, min(share + T.LATER, 0.65)
+        self.grid = None if grid is None else T.with_more(grid, numbers.get("more_goals", 1.0))
 
     @cached_property
     def goals(self) -> np.ndarray:
@@ -358,7 +360,7 @@ def _players() -> Iterable[Player]:
                  lambda b, m: min(1.0, float(np.prod([M.count_tail(m["sot"] * M.FACTOR[f"sot{h}"], M.SIZE["sot"], 1) for h in (1, 2)])) * M.FACTOR["each"]),
                  lambda a, p: _if(_his_shots(a, p), lambda n: n[1] > 0 and n[2] > 0))
     yield from _at_least("fouls", "Player Fouls", "fouls", "fouls", (1, 2, 3), "players")
-    yield from _at_least("offsides", "Player Offsides", "offsides", "offsides", (1, 2), "players")
+    yield from _at_least("offsides", "Player Offsides", "offsides", "offsides", (1, 2), "offsides")
     yield from _at_least("saves", "Player Saves", "saves", "saves", range(1, 7), "players")
     yield Player("card", CARDS, "Player to Be Carded", "{player}", "{player} to get a card", "cards", lambda b, m: float(M.count_tail(m["card"], M.SIZE["card"], 1)),
                  lambda a, p: M.did(p, "card") > 0)
@@ -374,10 +376,14 @@ def _first_booked(b: Before, m: dict) -> float:
 
 ALL: tuple[Market, ...] = tuple(m for make in (_times, _corners, _cards, _shots, _special) for m in make())
 _EVERY: dict[str, Market] = {m.code: m for m in ALL}
-FAILED: tuple[str, ...] = ()
+# These did not pass the test on past matches (docs/audit/13_FOOTBALL_STATS.md), so the app does not offer them. The last one was never likely
+# enough to be tested.
+FAILED: tuple[str, ...] = ("nth3-none", "in61-75-o05", "in61-75-u05", "h1corners-home-o25", "h1corners-home-u25", "h1corners-away-o15",
+                           "h1corners-away-u15", "h2corners-o55", "h2corners-u55", "h2corners-o65", "h2corners-u65", "h2corners-home-o45",
+                           "h2corners-home-u45", "race7-home", "h1cards-o55", "h1cards-u55", "nth3-1-15")
 MARKETS: dict[str, Market] = {c: m for c, m in _EVERY.items() if c not in FAILED}
 EVERY_PLAYER: dict[str, Player] = {p.kind: p for p in _players()}
-FAILED_PLAYER: tuple[str, ...] = ()
+FAILED_PLAYER: tuple[str, ...] = ("goal-freekick",)             # under 2% for every player, so it was never tested
 PLAYER_MARKETS: dict[str, Player] = {k: p for k, p in EVERY_PLAYER.items() if k not in FAILED_PLAYER}
 _CODE = re.compile(r"player-([a-z0-9-]+)_(\d+)_([A-Za-z0-9._-]+)")
 _PLAIN = str.maketrans({"ø": "o", "Ø": "O", "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "ð": "d", "Ð": "D", "ı": "i", "ß": "ss", "æ": "ae", "Æ": "Ae", "œ": "oe", "þ": "th",

@@ -69,7 +69,6 @@ def small(d: dict) -> dict | None:
         for n in said:
             if n in names:
                 return names[n]
-        for n in said:
             hit = {s: len(_words(n) & (words[s] - words[o])) for s, o in (("home", "away"), ("away", "home"))}
             if hit["home"] != hit["away"]:
                 return max(hit, key=hit.get)
@@ -146,8 +145,8 @@ def _tally(rows) -> tuple[int, int]:
 
 
 def count(f: dict | None, what: str, half: int | None = None) -> tuple[int, int] | None:
-    """(home, away) number of ``what``: corners, shots, sot (shots on target), yellow, red or bookings (a yellow card is 1, a red one 2), in the
-    match or in one half. None when it is not known for sure."""
+    """(home, away) number of ``what``: corners, shots, sot (shots on target), offsides, yellow, red or bookings (a yellow card is 1, a red
+    one 2), in the match or in one half. None when it is not known for sure."""
     if not f:
         return None
     if what in ("yellow", "red", "bookings"):
@@ -157,7 +156,7 @@ def count(f: dict | None, what: str, half: int | None = None) -> tuple[int, int]
         worth = {"yellow": {"Y": 1, "R": 0}, "red": {"Y": 0, "R": 1}, "bookings": {"Y": 1, "R": 2}}[what]
         return _tally((x[2], worth[x[4]]) for x in c if half in (None, x[0]))
     all_ = _box(f, what)
-    if all_ is None or (sum(_box(f, "shots") or (0,)) == 0) or (what == "corners" and sum(all_) == 0):          # nobody had a shot, no corner: not filled in
+    if all_ is None or (sum(_box(f, "shots") or (0,)) == 0) or (what in ("corners", "offsides") and sum(all_) == 0):   # not filled in
         return None
     if half is None:
         return all_
@@ -183,10 +182,9 @@ def goals(f: dict | None, home, away) -> list[list] | None:
 
 
 def penalties(f: dict | None, home, away) -> tuple[int, int] | None:
-    """(awarded, scored) of both teams together. None unless the team numbers and the events agree."""
-    box = [_box(f, x) for x in ("penalties", "penalty_goals")] if f else [None]
-    if None in box or goals(f, home, away) is None or count(f, "shots") is None:
+    """(awarded, scored) of both teams together, by the events. None unless these give the final score. The team numbers are not used: since
+    June 2026 they miss half of the penalties."""
+    if not f or not f.get("ev") or goals(f, home, away) is None:
         return None
     ev = [e[2] for e in f["ev"]]
-    n = ev.count("GP") + ev.count("PM"), ev.count("GP")
-    return n if n == (sum(box[0]), sum(box[1])) else None
+    return ev.count("GP") + ev.count("PM"), ev.count("GP")

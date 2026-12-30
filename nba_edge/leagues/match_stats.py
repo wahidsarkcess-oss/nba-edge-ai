@@ -22,7 +22,7 @@ import pandas as pd
 from nba_edge import match_facts as A
 from nba_edge import stats_model as M
 from nba_edge.db import get_connection, init_db, read_sql
-from nba_edge.leagues import model
+from nba_edge.leagues import SOCCER, model
 
 _edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 VERSION = "match-stats-v1"
@@ -31,7 +31,8 @@ OLDER_PER_CYCLE = 40       # earlier matches that one update adds per league
 TEAM_GAMES = 5             # a team needs this many matches with known numbers
 SEEN, SURE = 20, 0.9       # a kind of number is offered in a league where it was complete in 90% of its last matches (at least 20)
 LAST = 40
-NEEDS = {"times": (), "feet": (), "players": (), "corner_order": ("corners",), "cards": ("bookings", "yellow", "red")}   # else: itself
+OFFSIDES = 0.75            # one match in twenty has no offside at all, which looks the same as not counted
+NEEDS = {"times": (), "feet": (), "players": (), "offsides": (), "corner_order": ("corners",), "cards": ("bookings", "yellow", "red")}   # else: itself
 
 
 # ---------------------------------------------------------------- after a match
@@ -46,10 +47,14 @@ def unpack(blob) -> dict:
 def save(league: str, summaries: dict[str, dict], db_path: Path | None = None) -> int:
     """Keep the facts of these match summaries, {game id: summary}. One that says nothing is kept as empty, so it is not asked for again."""
     stamp = datetime.now(UTC).isoformat(timespec="seconds")
-    rows = [(league, i, pack(A.small(s) or {}), stamp) for i, s in summaries.items() if s]
+    rows = []
+    for i, s in summaries.items():
+        if s:
+            f = A.small(s) or {}
+            rows.append((league, i, pack(f), json.dumps(counted(f)), stamp))
     if rows:
         with get_connection(db_path) as conn:
-            conn.executemany("INSERT OR REPLACE INTO match_facts VALUES (?,?,?,?)", rows)
+            conn.executemany("INSERT OR REPLACE INTO match_facts VALUES (?,?,?,?,?)", rows)
     return len(rows)
 
 
@@ -80,12 +85,16 @@ def facts_of(games: Iterable[tuple[str, str]], db_path: Path | None = None) -> d
 
 
 # ---------------------------------------------------------------- before a match
+def counted(facts: dict) -> dict[str, tuple[int, int] | None]:
+    return {k: A.count(facts, k) for k in M.COUNTED}
+
+
 def frame(games: list[dict]) -> pd.DataFrame:
-    """The counts of these matches as columns h_corners, a_corners and so on; unknown ones are missing."""
+    """The counts of these matches (``counts`` or else ``facts``) as columns h_corners, a_corners and so on; unknown ones are missing."""
     rows = []
     for g in games:
-        n = {k: A.count(g["facts"], k) or (np.nan, np.nan) for k in M.COUNTED}
-        rows.append({k: g[k] for k in ("season", "home_id", "away_id", "neutral")} | {"date": pd.Timestamp(g["game_date"]), "status": "final"}
+        n = {k: v or (np.nan, np.nan) for k, v in (json.loads(g["counts"]) if g.get("counts") else counted(g["facts"])).items()}
+        rows.append({k: g[k] for k in ("league", "season", "home_id", "away_id", "neutral")} | {"date": pd.Timestamp(g["game_date"]), "status": "final"}
                     | {f"h_{k}": v[0] for k, v in n.items()} | {f"a_{k}": v[1] for k, v in n.items()})
     d = pd.DataFrame(rows)
     return d.assign(neutral=d["neutral"].fillna(0)) if rows else d
@@ -94,9 +103,9 @@ def frame(games: list[dict]) -> pd.DataFrame:
 class Teams:
     """The ratings of a league's teams before one day, for every kind of count."""
 
-    def __init__(self, d: pd.DataFrame, day: pd.Timestamp, season: int):
+    def __init__(self, d: pd.DataFrame, day: pd.Timestamp, season: int, levels: M.Levels, league: str):
         d = d[(d["date"] < day) & (d["date"] >= day - pd.Timedelta(days=DAYS))] if len(d) else d
-        self.fits, self.usual, self.games = {}, {}, {}
+        self.fits, self.usual, self.games, self.levels, self.league = {}, {}, {}, levels, league
         for k in M.COUNTED:
             p = d.dropna(subset=[f"h_{k}"]) if len(d) else d
             if len(p) < M.LEAGUE_GAMES:
@@ -109,10 +118,11 @@ class Teams:
         """{kind: [home, away]} for the kinds that both teams have enough matches of."""
         out = {}
         for k, (lh, la) in self.usual.items():
-            if min(self.games[k].get(home, 0), self.games[k].get(away, 0)) < TEAM_GAMES or not lh * la or not self.fits.get(k):
+            if min(self.games[k].get(home, 0), self.games[k].get(away, 0)) < TEAM_GAMES or not self.fits.get(k):
                 continue
             x = self.fits[k].predict(home, away, neutral, M.RATING)
-            out[k] = M.expected(k, x["pred_home_pts"], x["pred_away_pts"], lh, la, home_goals, away_goals)
+            now = self.levels.team(k, self.league)
+            out[k] = [v * now for v in M.expected(k, x["pred_home_pts"], x["pred_away_pts"], lh, la, home_goals, away_goals)]
         return out
 
 
@@ -123,10 +133,14 @@ def checked(games: list[dict]) -> list[str]:
         return []
     from nba_edge.stats_markets import After
     a = [After(g["facts"], g["home_score"], g["away_score"]) for g in late]
-    known = {"times": lambda x: x.goals is not None, "feet": lambda x: x.goals is not None and all(z[5] or z[3] == "GO" for z in x.goals), "corners": lambda x: x.count("corners") is not None, "corner_order": lambda x: x.corners is not None,
+    known = {"times": lambda x: x.goals is not None, "feet": lambda x: x.goals is not None and all(z[5] or z[3] == "GO" for z in x.goals),
+             "corners": lambda x: x.count("corners") is not None, "corner_order": lambda x: x.corners is not None,
              "cards": lambda x: x.cards is not None, "shots": lambda x: x.count("shots") is not None, "sot": lambda x: x.count("sot") is not None,
              "penalties": lambda x: x.penalties is not None, "players": lambda x: bool(x.players) and x.count("shots") is not None}
-    return [k for k, f in known.items() if np.mean([bool(f(x)) for x in a]) >= SURE]
+    out = [k for k, f in known.items() if np.mean([bool(f(x)) for x in a]) >= SURE]
+    if "players" in out and np.mean([x.count("offsides") is not None for x in a]) >= OFFSIDES:
+        out.append("offsides")
+    return out
 
 
 def did(game: dict) -> dict[str, tuple[dict, list]]:
@@ -135,6 +149,8 @@ def did(game: dict) -> dict[str, tuple[dict, list]]:
     if not rows or A.count(game["facts"], "shots") is None:
         return {}
     goals = A.goals(game["facts"], game["home_score"], game["away_score"]) or []
+    if A.count(game["facts"], "offsides") is None:
+        rows = {i: M.without_offsides(p) for i, p in rows.items()}
     return {side: ({i: p for i, p in rows.items() if p[2] == side}, goals) for side in A.SIDES}
 
 
@@ -147,13 +163,13 @@ def squad(team: str, before: str, db_path: Path | None = None) -> list[tuple[dic
     return out[:M.KEEP][::-1]
 
 
-def people(history: list[tuple[dict, list]], side: str, goals_for: float, goals_against: float) -> list[dict]:
+def people(history: list[tuple[dict, list]], side: str, goals_for: float, goals_against: float, levels: M.Levels) -> list[dict]:
     """The regular starters of one team with what to expect from each after a start."""
     out = []
     for i, rows in M.regular([x for x, _ in history]).items():
         where = M.position(rows)
         out.append({"id": i, "name": rows[-1][1] or "Unknown", "side": side, "pos": where}
-                   | {k: round(v, 4) for k, v in (M.player(rows, where, goals_for, goals_against) | M.scored_with((g for _, g in history), i, where)).items()})
+                   | {k: round(v, 4) for k, v in (M.player(rows, where, goals_for, goals_against, levels) | M.scored_with((g for _, g in history), i, where)).items()})
     return out
 
 
@@ -164,16 +180,40 @@ def penalty_rates(games: list[dict]) -> list[float]:
 
 
 def numbers(teams: Teams, can: list[str], penalties: list[float], home: str, away: str, neutral: int, home_goals: float, away_goals: float,
-            squads: dict[str, list]) -> dict:
-    """The numbers behind ``stats_markets`` for one match. ``squads``: {"home": ``squad`` of the home team, "away": ...}."""
+            squads: dict[str, list], more_goals: float = 1.0) -> dict:
+    """The numbers behind ``stats_markets`` for one match. ``squads``: {"home": ``squad`` of the home team, "away": ...}. ``more_goals``: see
+    ``goals_level``."""
     goals = max(float(home_goals), M.FEW_GOALS), max(float(away_goals), M.FEW_GOALS)
     x: dict = {k: [round(v, 4) for v in n] for k, n in teams.expect(home, away, neutral, *goals).items()}
+    x["more_goals"] = round(more_goals, 4)
     if "penalties" in can:
         x["penalties"] = [round(v, 4) for v in penalties]
     x["checked"] = [k for k in can if all(n in x for n in NEEDS.get(k, (k,)))]
     if "players" in can:
-        x["players"] = [p for side, own, other in (("home", *goals), ("away", *goals[::-1])) for p in people(squads[side], side, own, other)]
+        x["players"] = [p for side, own, other in (("home", *goals), ("away", *goals[::-1])) for p in people(squads[side], side, own, other, teams.levels)]
     return x
+
+
+def recent(before: str, db_path: Path | None = None) -> pd.DataFrame:
+    """``frame`` of the stored matches of every league in the ``DAYS`` days before a day."""
+    since = (pd.Timestamp(before) - pd.Timedelta(days=DAYS)).date().isoformat()
+    r = read_sql("SELECT g.league, g.game_date, g.season, g.home_id, g.away_id, g.neutral, f.counts FROM match_facts f JOIN league_games g ON g.league = f.league "
+                 "AND g.game_id = f.game_id WHERE g.status = 'final' AND g.game_date >= ? AND g.game_date < ?", (since, before), path=db_path)
+    return frame(r.to_dict("records"))
+
+
+def goals_level(scored: float, expected: float) -> float:
+    """How many goals fell lately for every one that the result predictions expected, in all leagues together. The goal times use it, because
+    the predictions follow a change of the whole game slowly."""
+    return min(max(scored / expected, 0.85), 1.15) if expected > 500 else 1.0
+
+
+def _goals_level(before: str, db_path: Path | None) -> float:
+    since = (pd.Timestamp(before) - pd.Timedelta(days=M.LATELY_DAYS)).date().isoformat()
+    r = read_sql("SELECT SUM(home_score + away_score) scored, SUM(pred_home_pts + pred_away_pts) expected FROM league_predictions WHERE settled_at IS NOT NULL "
+                 f"AND game_date >= ? AND game_date < ? AND league IN ({','.join('?' * len(SOCCER))})", (since, before, *SOCCER), path=db_path)
+    scored, expected = r.iloc[0].fillna(0)
+    return goals_level(float(scored), float(expected))
 
 
 def predict(league: str, db_path: Path | None = None, now: datetime | None = None) -> int:
@@ -196,10 +236,11 @@ def predict(league: str, db_path: Path | None = None, now: datetime | None = Non
     d, rows, stamp = frame(games), [], now.isoformat(timespec="seconds")
     penalties = penalty_rates(games)
     for (day, season), some in todo.groupby(["game_date", "season"]):
-        teams = Teams(d, pd.Timestamp(day), int(season))
+        teams = Teams(d, pd.Timestamp(day), int(season), M.Levels(recent(day, db_path), pd.Timestamp(day)), league)
+        more = _goals_level(day, db_path)
         for r in some.itertuples():
             x = numbers(teams, can, penalties, r.home_id, r.away_id, int(r.neutral or 0), r.pred_home_pts, r.pred_away_pts,
-                        {side: squad(team, day, db_path) if "players" in can else [] for side, team in (("home", r.home_id), ("away", r.away_id))})
+                        {side: squad(team, day, db_path) if "players" in can else [] for side, team in (("home", r.home_id), ("away", r.away_id))}, more)
             rows.append((league, r.game_id, stamp, VERSION, json.dumps(x, separators=(",", ":"), ensure_ascii=False)))
     with get_connection(db_path) as conn:
         return conn.executemany("INSERT OR IGNORE INTO match_stats_predictions VALUES (?,?,?,?,?)", rows).rowcount

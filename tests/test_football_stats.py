@@ -203,7 +203,7 @@ def test_results(side, said):
 @pytest.mark.parametrize(("kind", "player", "said"), [
     ("goal", "1009", "won"), ("goal", "1008", "lost"), ("goal-first", "1009", "won"), ("goal-last", "2009", "won"), ("goal-h1", "1009", "won"), ("goal-h2", "1009", "lost"),
     ("goal-both", "1009", "lost"), ("goal-10", "1009", "lost"), ("goal-or-assist", "1010", "won"), ("goal-and-assist", "1009", "lost"), ("assist1", "1010", "won"),
-    ("goal-right", "1009", "won"), ("goal-left", "2009", "won"), ("goal-header", "1009", "lost"), ("goal-freekick", "1009", "lost"), ("shots3", "1009", "won"),
+    ("goal-right", "1009", "won"), ("goal-left", "2009", "won"), ("goal-header", "1009", "lost"), ("shots3", "1009", "won"),
     ("shots4", "1009", "lost"), ("sot2", "1009", "won"), ("saves4", "2001", "won"), ("saves5", "2001", "lost"), ("card", "1006", "won"), ("card-first", "2004", "won"),
     ("card-first", "1006", "lost"), ("goal", "7777", "void")])
 def test_results_of_players(kind, player, said):
@@ -227,7 +227,7 @@ def test_shots_on_target_by_half_need_the_whole_commentary():
 
 def test_a_pick_waits_while_its_own_numbers_are_missing():
     f = _played(lines=[])
-    assert S.result("corners-first-home", 1, 1, f) == "pending" and S.result("corners-o35", 1, 1, f) == "won" and S.result("race5-home", 1, 1, f) == "lost"
+    assert S.result("corners-first-home", 1, 1, f) == "pending" and S.result("corners-u65", 1, 1, f) == "won" and S.result("race5-home", 1, 1, f) == "lost"
     assert S.result("first-home", 3, 1, f) == "pending"                                          # the events don't give the final score
 
 
@@ -322,7 +322,8 @@ def test_one_request_per_match_gives_the_half_time_score_and_the_facts(league, m
     def summary(lg, gid):
         asked.append(gid)
         return summaries[gid]
-    monkeypatch.setattr(daily, "HALFTIME_WARMUP", 0)                                             # half-time scores: only recent matches, and none is
+    with get_connection(path) as con:                                                            # half-time scores were collected before
+        con.executemany("INSERT INTO league_halftime VALUES ('epl', ?, 1, 0, 'now')", [(i,) for i in summaries])
     monkeypatch.setattr(match_stats, "DAYS", 40000)
     assert daily.fetch_halftime("epl", path, limit=30, summary=summary) == 0 and len(asked) == 30 and len(set(asked)) == 30
     daily.fetch_halftime("epl", path, limit=200, summary=summary)
@@ -418,7 +419,7 @@ def test_the_builder_shows_the_new_kinds_and_a_picked_player_is_a_leg(with_stats
     assert "corners" in said and more_markets.CARDS not in said
     assert more_markets.CARDS in _said(_page("accumulator", more_box=True, more_group=S.CARDS))
     at = _page("accumulator", more_box=True, more_group=S.PLAYERS, more_market="Anytime Goalscorer")
-    assert "João O'Brien to score" in _said(at) and "the stake comes back" in _said(at)
+    assert "João O&#x27;Brien to score" in _said(at) and "the stake comes back" in _said(at)
     at.button(key=f"more_add_{KEY}:{GOAL}").click().run()
     assert not at.exception and at.session_state["acc_legs"] == [f"{KEY}:{GOAL}"] and slip.NO_CODE_MARKET in _said(at)
 
@@ -426,3 +427,46 @@ def test_the_builder_shows_the_new_kinds_and_a_picked_player_is_a_leg(with_stats
 def test_a_match_without_them_shows_the_goal_markets_alone(pages):  # noqa: F811
     at = _page("accumulator", more_box=True, more_group=S.CORNERS)                               # the kind that was chosen for another match
     assert at.session_state["more_group"] != S.CORNERS and "corners in" not in _said(at)
+
+
+# ---------------------------------------------------------------- changes of the game as a whole
+def _counts(before: int, lately: int, day=pd.Timestamp("2026-12-01")) -> pd.DataFrame:
+    """A match a day for 300 days, half of them in each league: ``before`` shots, and ``lately`` in the last 90 days."""
+    rows = [{"date": day - pd.Timedelta(days=k), "league": ["a", "b"][k % 2], **{f"{s}_{c}": np.nan for s in "ha" for c in SM.COUNTED},
+             "h_shots": n / 2, "a_shots": n / 2} for k in range(1, 301) for n in [lately if k <= SM.LATELY_DAYS else before]]
+    return pd.DataFrame(rows)
+
+
+def test_more_shots_everywhere_lately_raise_what_is_expected():
+    day = pd.Timestamp("2026-12-01")
+    same, more = SM.Levels(_counts(24, 24), day), SM.Levels(_counts(24, 28), day)
+    assert same.team("shots", "a") == pytest.approx(1) and same.player("shots") == pytest.approx(1)
+    assert 1 < more.team("shots", "a") < 28 / 24 and more.team("shots", "new") == pytest.approx(more.all_["shots"]) and more.player("shots") > 1
+    assert more.team("corners", "a") == 1 and more.player("goals") == 1                    # nothing known, nothing changed
+
+
+def test_the_level_sees_no_match_of_the_day_or_later():
+    day = pd.Timestamp("2026-12-01")
+    later = _counts(24, 24).assign(date=lambda d: d["date"] + pd.Timedelta(days=301), h_shots=40)
+    assert SM.Levels(pd.concat([_counts(24, 28), later]), day).all_ == SM.Levels(_counts(24, 28), day).all_
+    assert SM.Levels(_counts(24, 28).iloc[:0], day).team("shots", "a") == 1
+
+
+def test_more_goals_move_the_goal_times_and_keep_a_whole_distribution():
+    g = _grid()
+    more, n = T.with_more(g, 1.1), np.add.outer(np.arange(g.shape[0]), np.arange(g.shape[1]))
+    assert more.sum() == pytest.approx(1) and (more >= 0).all() and (more * n).sum() == pytest.approx(1.1 * (g / g.sum() * n).sum(), rel=1e-3)
+    assert T.with_more(g, 1.0) is g and match_stats.goals_level(3000, 2000) == 1.15 and match_stats.goals_level(9, 3) == 1.0
+
+
+def test_penalties_come_from_the_events_when_the_team_numbers_miss_them():
+    events = [("Penalty - Scored", "20'", 1, "1", ["1009"], ""), ("Penalty - Missed", "60'", 2, "2", ["2009"], "")]
+    f = MF.small(_summary(events=events, box={"home": {"penaltyKickShots": 0}}))
+    assert MF.penalties(f, 1, 0) == (2, 1) and MF.penalties(f, 2, 0) is None and MF.penalties(None, 1, 0) is None
+
+
+def test_no_offside_at_all_is_taken_as_not_counted():
+    assert MF.count(MF.small(_summary()), "offsides") == (1, 1)
+    assert MF.count(MF.small(_summary(box={"home": {"offsides": 0}, "away": {"offsides": 0}})), "offsides") is None
+    row = SM.without_offsides([1] * 20)
+    assert row[SM.DID["offsides"]] is None and sum(x is None for x in row) == 1 and len(row) == 20
