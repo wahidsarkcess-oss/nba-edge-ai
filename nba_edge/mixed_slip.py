@@ -40,7 +40,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from nba_edge import accumulator as A
-from nba_edge import football_markets as F
+from nba_edge import more_football as F
 from nba_edge import sportybet_names as N
 from nba_edge.bookmaker import SportyBetGhanaManual
 from nba_edge.db import read_sql
@@ -230,7 +230,7 @@ def sportybet_wording(sport: str | None, side: str | None, match: str | None,
         table = {side: (playable.MARKET, f"{points[0].title()} {points[1]:g}")}
     if sport == "Soccer" and match and F.known(side):
         _, pick = F.describe(side, match)
-        return f"Football > {competition or 'its league'}", f"{F.MARKETS[side].name}{NAME_UNCHECKED}", pick
+        return f"Football > {competition or 'its league'}", f"{F.name(side)}{NAME_UNCHECKED}", pick
     if side not in table or not match:
         return None, None, None
     home, away = _teams(sport, match)

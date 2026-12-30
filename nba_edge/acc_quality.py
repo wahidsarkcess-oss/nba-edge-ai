@@ -37,7 +37,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from nba_edge import football_markets as F
+from nba_edge import more_football as F
 from nba_edge import sportybet_names as N
 from nba_edge.accumulator import points_line
 from nba_edge.db import read_sql
@@ -137,7 +137,7 @@ def _source(leg: dict) -> str:
     if isinstance(src, str) and src:
         return src
     if F.known(_split_key(leg.get("key"))[2]):
-        return F.SOURCE
+        return F.source(_split_key(leg.get("key"))[2])
     return "model" if _split_key(leg.get("key"))[2] in ("pick", "points", "home", "draw", "away", "dc1x", "dc12",
                                                         "dcx2") else "goals screener"
 

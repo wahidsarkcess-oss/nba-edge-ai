@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from nba_edge import football_markets as F
+from nba_edge import more_football as F
 from nba_edge.leagues import LEAGUES
 
 LINKABLE = ("home", "draw", "away", "dc1x", "dc12", "dcx2", "o05", "o15", "o25", "u35", "u45", "u55", "btts")

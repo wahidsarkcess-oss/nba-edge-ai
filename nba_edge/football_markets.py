@@ -334,19 +334,26 @@ def matches(pool: pd.DataFrame) -> pd.DataFrame:
     return s[s["side"].eq("home") & s["match_key"].isin(both)].sort_values(["t", "competition", "match"], kind="stable")
 
 
+def grids(match_keys: Iterable[str], pool: pd.DataFrame, db_path: Path | None = None) -> Iterable[tuple[str, pd.Series, np.ndarray, dict]]:
+    """(match key, its row for the home win, the chance of every final score, the chances the app shows) of these matches. The ``pool`` must
+    hold the match's own picks; a match without them, or without scores that agree with them, is left out."""
+    listed = ("home", "draw", "away", "o05", "o15", "o25", "u35", "u45", "u55", "btts", "h1o05")
+    keys = list(dict.fromkeys(match_keys))
+    own = pool[pool["match_key"].isin(keys) & pool["sport"].eq("Soccer") & pool["side"].isin(listed)] if len(pool) else pool
+    goals = _expected(sorted(set(own["match_key"])) if len(own) else [], db_path)
+    for key, x in own.groupby("match_key", sort=False) if len(own) else ():
+        shown = dict(zip(x["side"], x["prob"].astype(float)))
+        g = grid(*goals[key], shown) if key in goals else None
+        if g is not None:
+            yield key, x[x["side"] == "home"].iloc[0], g, shown
+
+
 def picks(match_keys: Iterable[str], pool: pd.DataFrame, db_path: Path | None = None) -> pd.DataFrame:
     """Every market of these matches as rows like those of the ``pool``, with source ``SOURCE`` and no price. The ``pool`` must hold
     the match's own picks; a match without them, or without scores that agree with them, gives no row."""
     from nba_edge.accumulator import COLS
-    keys = list(dict.fromkeys(match_keys))
-    own = pool[pool["match_key"].isin(keys) & pool["sport"].eq("Soccer") & ~pool["side"].map(known)] if len(pool) else pool
-    goals, rows = _expected(sorted(set(own["match_key"])) if len(own) else [], db_path), []
-    for key, x in own.groupby("match_key", sort=False):
-        shown = dict(zip(x["side"], x["prob"].astype(float)))
-        g = grid(*goals[key], shown) if key in goals else None
-        if g is None:
-            continue
-        r = x[x["side"] == "home"].iloc[0]
+    rows = []
+    for key, r, g, shown in grids(match_keys, pool, db_path):
         home, _, away = str(r["match"]).partition(" vs ")
         for code, (win, back) in chances(g, shown.get("h1o05")).items():
             m = MARKETS[code]
@@ -369,6 +376,11 @@ def with_picked(pool: pd.DataFrame, keys: Iterable[str], db_path: Path | None = 
     if not asked:
         return pool
     more = picks([k.rpartition(":")[0] for k in asked], pool, db_path)
+    return append(pool, more, asked)
+
+
+def append(pool: pd.DataFrame, more: pd.DataFrame, asked: list[str]) -> pd.DataFrame:
+    """The ``pool`` with the rows of ``more`` whose key was ``asked`` at its end, in its own columns."""
     more = more[more["key"].isin(asked)]
     if more.empty:
         return pool

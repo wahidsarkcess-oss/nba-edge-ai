@@ -677,6 +677,31 @@ CREATE TABLE IF NOT EXISTS league_halftime (
     PRIMARY KEY (league, game_id)
 );
 
+-- what happened in a finished soccer match besides its score (corners, cards, shots, goal minutes, players): nba_edge/match_facts.py,
+-- as zlib-compressed JSON. It comes from the same ESPN summary as the half-time score
+CREATE TABLE IF NOT EXISTS match_facts (
+    league     TEXT NOT NULL,
+    game_id    TEXT NOT NULL,
+    facts      BLOB NOT NULL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+
+-- the numbers behind the corners, cards, shots, goal time and player markets of an upcoming soccer match, as JSON: saved once,
+-- together with its result prediction, and never changed or deleted (nba_edge/leagues/match_stats.py)
+CREATE TABLE IF NOT EXISTS match_stats_predictions (
+    league        TEXT NOT NULL,
+    game_id       TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    numbers       TEXT NOT NULL,
+    PRIMARY KEY (league, game_id)
+);
+CREATE TRIGGER IF NOT EXISTS trg_match_stats_predictions_immutable BEFORE UPDATE ON match_stats_predictions
+BEGIN SELECT RAISE(ABORT, 'match stats predictions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_match_stats_predictions_no_delete BEFORE DELETE ON match_stats_predictions
+BEGIN SELECT RAISE(ABORT, 'match stats predictions cannot be deleted'); END;
+
 -- soccer goals value flags: first time a fixture's estimate beat the no-vig total price (append-only)
 CREATE TABLE IF NOT EXISTS goals_flags (
     league     TEXT NOT NULL,

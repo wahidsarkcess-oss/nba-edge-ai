@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import accumulator as A
-from nba_edge import football_markets as F
+from nba_edge import more_football as F
 from nba_edge import share
 from nba_edge import sportybet_names as N
 from nba_edge.leagues import playable
