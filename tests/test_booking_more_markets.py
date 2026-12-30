@@ -172,7 +172,7 @@ def test_what_another_bookmaker_may_count_in_its_own_way_is_for_sportybet_only(d
 
 
 def test_the_builder_says_which_picks_a_code_can_have():
-    assert more_markets._codes(["score-2-1", "gg2"]) == "Booking Codes can take these."
+    assert more_markets._codes(["score-2-1", "gg2"]) == "Booking Codes can take these from a chance of 50% on."
     assert more_markets._codes(["corners-o85", "corners-9"]) == f"Booking Codes can't take all of these. {B.EXACT}"
     assert more_markets._codes(["ah-home-m1"]) == f"Booking Codes can't take these. {B.HANDICAP}"
 

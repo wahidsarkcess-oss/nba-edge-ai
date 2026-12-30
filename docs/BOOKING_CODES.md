@@ -402,6 +402,9 @@ line (`nba_edge/booking_markets.py`). That is so for 361 picks of a match, in 51
 * **Double chance with goals, goals in a row, an exact number of corners:** the list has such markets, but its names for the picks are not clear.
 * **The rest,** such as goal times, second half corners and yellow cards, is not in the list at all.
 
+The app's own line holds for them too: a code takes only picks of 50% or more. Correct scores, winning margins, exact goals and nearly all half
+time/full time picks are below it, so they can't go into a code although the provider lists them.
+
 One look at the markets of a real match, which costs a lookup, would answer the first four. Two lines are not shown in the documentation
 either: First Goal is asked for as goal 1, and Race to 5 Corners with the line 5. If the provider writes these in another way, the check refuses
 the pick and says so. No answer for any of these markets has been seen yet. Which of them SportyBet Ghana has for a match only shows in the

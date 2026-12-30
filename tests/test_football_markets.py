@@ -381,6 +381,29 @@ def test_other_pages_keep_a_picked_one_and_know_its_match(db, monkeypatch):
         assert drawn.pop() == ("home", blocked)
 
 
+def test_booking_codes_checks_a_picked_one_like_any_other(pages, monkeypatch, fixtures):
+    key = f"{KEY}:team-home-o05"
+    mine = [r for r in F.with_picked(_pool(t=SOON), [key]).to_dict("records") if r["side"] in ("home", "team-home-o05")]
+    monkeypatch.setattr(F, "with_picked", lambda pool, keys, *a: pool)
+    fixtures.expires = (pd.Timestamp.now(tz="UTC") + pd.Timedelta(minutes=10)).isoformat()
+    at = _open(monkeypatch, rows=mine, legs=[key], bookmaker=W.SPORTYBET)
+    said = "\n".join(x.value for kind in (at.markdown, at.caption) for x in kind)
+    assert not at.exception and slip.NO_CODE_MARKET not in said and at.multiselect
+    at.button(key="bc_check").click().run()
+    [sent] = fixtures.sent("/resolve")[0]["picks"]
+    assert not at.exception and (sent["key"], sent["outcome"], sent.get("line")) == ("football:full:goals:team_total:home", "over", "0.5")
+    assert at.session_state["bc_prepared"]["done"].review and "/book" not in fixtures.paths()
+
+
+def test_the_line_of_50_percent_holds_for_these_codes_too(pages, monkeypatch, fixtures):
+    key = f"{KEY}:score-2-1"
+    mine = [r for r in F.with_picked(_pool(t=SOON), [key]).to_dict("records") if r["side"] in ("home", "score-2-1")]
+    monkeypatch.setattr(F, "with_picked", lambda pool, keys, *a: pool)
+    at = _open(monkeypatch, rows=mine, legs=[key], bookmaker=W.SPORTYBET)
+    assert not at.exception and "A code takes only picks of 50% or more" in "\n".join(x.value for x in at.markdown)
+    assert at.button(key="bc_check").disabled and fixtures.calls == []
+
+
 def test_booking_codes_names_the_pick_and_never_offers_one(pages, monkeypatch, fixtures):
     key = f"{KEY}:ah-home-m1.5"
     mine = [r for r in F.with_picked(_pool(t=SOON), [key]).to_dict("records") if r["side"] in ("home", "btts", "ah-home-m1.5")]

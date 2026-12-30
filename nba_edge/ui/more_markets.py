@@ -97,7 +97,7 @@ def panel(pool: pd.DataFrame, legs: pd.DataFrame) -> None:
 def _codes(sides) -> str:
     """Whether these picks can go into a booking code."""
     if not (no := {why for x in sides if (why := slip.no_code(x))}):
-        return "Booking Codes can take these."
+        return f"Booking Codes can take these from a chance of {slip.LOWEST:.0%} on."
     some = "Booking Codes can't take all of these. " if any(not slip.no_code(x) for x in sides) else "Booking Codes can't take these. "
     return some + " ".join(sorted(no))
 
