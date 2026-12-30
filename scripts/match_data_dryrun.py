@@ -4,6 +4,7 @@ import time
 import traceback
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nba_edge.db import read_sql
 from nba_edge.leagues import SOCCER, daily
 
