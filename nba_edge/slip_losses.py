@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from nba_edge import accumulator as A
-from nba_edge import football_markets as F
+from nba_edge import more_football as F
 from nba_edge import sportybet_names as N
 from nba_edge.acc_eval import wilson
 
@@ -26,7 +26,7 @@ def market(sport, side) -> str:
     """What a pick is about, in words that many picks share."""
     if sport == "Soccer":
         if F.known(side):
-            return F.MARKETS[side].name
+            return F.name(side)
         return _GOALS.get(side) or ("Draw" if side == "draw" else "Team to win" if side in ("home", "away") else "Double chance")
     if A.points_line(side):
         return "College over/under" if sport == "NCAAB" else f"{sport} over/under"

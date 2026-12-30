@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from nba_edge import accumulator as A
-from nba_edge import football_markets as F
+from nba_edge import more_football as F
 from nba_edge import mixed_slip as M
 from nba_edge import sportybet_names as N
 from nba_edge.leagues import LEAGUES, TENNIS, tennis
@@ -36,6 +36,7 @@ from nba_edge.leagues.espn import BASE, STATUS
 _edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 ET = ZoneInfo("America/New_York")
 WON, WINNING, BEHIND, LOST, VOID, WAITING, UNKNOWN = "won", "winning", "behind", "lost", "void", "waiting", "unknown"
+AFTERWARDS = "checked after the match, once its corners, cards, shots and scorers are in"
 LABEL = {WON: "Won", WINNING: "Winning", BEHIND: "Not yet", LOST: "Lost", VOID: "Void", WAITING: "Not started",
          UNKNOWN: "Waiting"}
 NBA_PATH = "basketball/nba"
@@ -278,7 +279,10 @@ def _tennis(side: str, game: dict) -> tuple[str, str]:
 
 
 def _other_market(side: str, home: float, away: float, game: dict) -> tuple[str, str]:
-    """A market of ``football_markets`` during the match: decided once no goal can change it, else as the score stands."""
+    """A market of ``football_markets`` during the match: decided once no goal can change it, else as the score stands. Corners, cards, shots,
+    goal times and players are not in the live scores."""
+    if F.source(side) == F.STATS:
+        return UNKNOWN, AFTERWARDS
     state, can_change = F.now(side, home, away, game.get("first_half_by_side"), bool(game["half_over"]))
     if state == "pending":
         return UNKNOWN, "the first half's goals are not known yet"
@@ -308,7 +312,7 @@ def judge(leg: dict, game: dict) -> tuple[str, str]:
         state = A._leg_status(leg, {(league, game_id): done}, {} if first is None else {(league, game_id): first},
                               {game_id: done})
         return (state, f"{home:.0f}–{away:.0f} after 90 minutes" if game.get("extra") else "") if state != "pending" else \
-            (UNKNOWN, "the first half's goals are not known yet")
+            (UNKNOWN, AFTERWARDS if F.source(side) == F.STATS else "the first half's goals are not known yet")
     if league in TENNIS:
         return _tennis(side, game)
     if side == "h1o05":

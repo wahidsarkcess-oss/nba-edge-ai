@@ -20,7 +20,8 @@ import pandas as pd
 import streamlit as st
 from streamlit.errors import StreamlitPageNotFoundError
 
-from nba_edge import football_markets as F
+from nba_edge import code_markets as B
+from nba_edge import more_football as F
 from nba_edge import mixed_slip as M
 from nba_edge import share
 from nba_edge import sportybet_names as N
@@ -88,9 +89,14 @@ def sport(key: str) -> str | None:
 
 
 def bookable(keys: Iterable[str]) -> list[str]:
-    """Those of these legs whose sport has booking codes. Whether the bookmaker has the match is only known after the check. The other
-    football markets (``football_markets``) have none: the provider's names for them are not known here, and none is guessed."""
-    return [k for k in keys if sport(k) in CODES and not F.known(k.rpartition(":")[2])]
+    """Those of these legs whose sport has booking codes. Whether the bookmaker has the match is only known after the check. Of the other
+    football markets only those have codes whose name at the provider is known (``code_markets``). None is guessed."""
+    return [k for k in keys if sport(k) in CODES and not no_code(k.rpartition(":")[2])]
+
+
+def no_code(side) -> str | None:
+    """Why this pick of the other football markets can't be in a booking code. None if it can, and for every other pick."""
+    return B.why_not(side) if F.known(side) else None
 
 
 def no_codes(sports: Iterable[str]) -> str:
@@ -99,7 +105,7 @@ def no_codes(sports: Iterable[str]) -> str:
     return f"No booking codes for {' and '.join(filter(None, [', '.join(names[:-1]), names[-1]]))} yet." if names else ""
 
 
-NO_CODE_MARKET = "No booking codes for the other football markets yet."
+NO_CODE_MARKET = "No booking codes for some football markets yet."
 
 
 def booking_bar(page=None) -> None:
