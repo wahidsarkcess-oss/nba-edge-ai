@@ -83,7 +83,7 @@ st.warning(NOT_VERIFIED, icon=":material/gpp_maybe:")
 
 
 def _pool() -> pd.DataFrame:
-    return V.acc_pool(V.key(), V.POOL_DAYS)     # one cached pool shared by every page that shows selections
+    return V.with_picked(V.key(), V.acc_pool(V.key(), V.POOL_DAYS), LEGS)     # one cached pool shared by every page that shows selections
 
 
 def _odds_key(key: str) -> str:

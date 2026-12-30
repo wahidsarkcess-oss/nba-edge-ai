@@ -40,6 +40,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from nba_edge import accumulator as A
+from nba_edge import more_football as F
 from nba_edge import sportybet_names as N
 from nba_edge.bookmaker import SportyBetGhanaManual
 from nba_edge.db import read_sql
@@ -92,6 +93,8 @@ SB_SOCCER = {
     "btts": ("GG/NG", "Yes"),
     "h1o05": ("1st Half - Over/Under", "Over 0.5"),
 }
+# the markets of ``football_markets`` have the names of the user's own list. Nobody has compared those with SportyBet's pages
+NAME_UNCHECKED = " (SportyBet may name it differently)"
 SB_NBA = {"home": ("Winner (incl. overtime)", "Home"), "away": ("Winner (incl. overtime)", "Away")}
 # SportyBet's headings under Basketball. The college one, its winner market and its Over/Under market were seen in
 # SportyBet's app on Dec 23 2026.
@@ -194,6 +197,8 @@ def describe(sport: str, side: str, match: str, neutral: bool = False) -> tuple[
         pick = f"{points[0].title()} {points[1]:g}"
         return f"Total points over/under {points[1]:g}, including overtime", pick, None
     table = SOCCER_MARKETS if sport == "Soccer" else NBA_MARKETS
+    if sport == "Soccer" and F.known(side):
+        return *F.describe(side, match), None
     if side not in table:
         return None, None, "unsupported_market"
     home, away = _teams(sport, match)
@@ -223,6 +228,9 @@ def sportybet_wording(sport: str | None, side: str | None, match: str | None,
     table = SB_SOCCER if sport == "Soccer" else SB_NBA if sport in SB_BASKETBALL else {}
     if sport == "NCAAB" and (points := A.points_line(side)):
         table = {side: (playable.MARKET, f"{points[0].title()} {points[1]:g}")}
+    if sport == "Soccer" and match and F.known(side):
+        _, pick = F.describe(side, match)
+        return f"Football > {competition or 'its league'}", f"{F.name(side)}{NAME_UNCHECKED}", pick
     if side not in table or not match:
         return None, None, None
     home, away = _teams(sport, match)

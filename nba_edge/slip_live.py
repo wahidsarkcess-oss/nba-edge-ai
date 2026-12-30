@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from nba_edge import accumulator as A
+from nba_edge import more_football as F
 from nba_edge import mixed_slip as M
 from nba_edge import sportybet_names as N
 from nba_edge.leagues import LEAGUES, TENNIS, tennis
@@ -35,6 +36,7 @@ from nba_edge.leagues.espn import BASE, STATUS
 _edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 ET = ZoneInfo("America/New_York")
 WON, WINNING, BEHIND, LOST, VOID, WAITING, UNKNOWN = "won", "winning", "behind", "lost", "void", "waiting", "unknown"
+AFTERWARDS = "checked after the match, once its corners, cards, shots and scorers are in"
 LABEL = {WON: "Won", WINNING: "Winning", BEHIND: "Not yet", LOST: "Lost", VOID: "Void", WAITING: "Not started",
          UNKNOWN: "Waiting"}
 NBA_PATH = "basketball/nba"
@@ -148,11 +150,15 @@ def _football(comp: dict, st: dict, name: str, live: bool, game: dict) -> dict:
     listed = len(goals) == total                 # stoppage time counts as the 45th or the 90th minute in the feed
     ids = {c.get("homeAway"): str((c.get("team") or {}).get("id")) for c in comp.get("competitors") or []}
     after_90 = {side: float(sum(team == i and at <= 90 * 60 for team, at in goals)) for side, i in ids.items()}
+    halves = {side: float(sum(team == i and at <= 45 * 60 for team, at in goals)) for side, i in ids.items()}
+    by_side = ((game["home"], game["away"]) if live and (period == 1 or name == "STATUS_HALFTIME") else (0.0, 0.0) if total == 0 else
+               (halves["home"], halves["away"]) if listed else None)
     first = (total if live and (period == 1 or name == "STATUS_HALFTIME") else 0.0 if total == 0 else
              float(sum(at <= 45 * 60 for _, at in goals)) if listed else None)
     clock = (("penalties" if name in ("STATUS_SHOOTOUT", "STATUS_FINAL_PEN") else "extra time") if extra else
              "half-time" if name == "STATUS_HALFTIME" else str(st.get("displayClock") or "in play") if live else "full time")
     return {"clock": clock, "extra": extra, "half_over": period > 1 or name == "STATUS_HALFTIME", "first_half": first,
+            "first_half_by_side": by_side,
             "after_90": (game["home"], game["away"]) if not extra else (after_90["home"], after_90["away"]) if listed else None}
 
 
@@ -272,6 +278,20 @@ def _tennis(side: str, game: dict) -> tuple[str, str]:
     return (WINNING if (sets or games) > 0 else BEHIND), note
 
 
+def _other_market(side: str, home: float, away: float, game: dict) -> tuple[str, str]:
+    """A market of ``football_markets`` during the match: decided once no goal can change it, else as the score stands. Corners, cards, shots,
+    goal times and players are not in the live scores."""
+    if F.source(side) == F.STATS:
+        return UNKNOWN, AFTERWARDS
+    state, can_change = F.now(side, home, away, game.get("first_half_by_side"), bool(game["half_over"]))
+    if state == "pending":
+        return UNKNOWN, "the first half's goals are not known yet"
+    if not can_change:
+        return {"won": (WON, "nothing can change that"), "lost": (LOST, "no longer possible")}.get(state, (VOID, "the stake comes back"))
+    return {"won": (WINNING, "wins with this score"), "lost": (BEHIND, "not with this score"),
+            "void": (BEHIND, "the stake would come back with this score")}[state]
+
+
 def judge(leg: dict, game: dict) -> tuple[str, str]:
     """(state, what the leg still needs) from one game of a board."""
     league, game_id = _game_of(leg)
@@ -287,11 +307,12 @@ def judge(leg: dict, game: dict) -> tuple[str, str]:
     home, away = score
     first = game.get("first_half")
     if not game["live"] or game.get("extra"):          # decided: the same rules as for a stored final score
-        done = {"status": "final", "home_score": home, "away_score": away}
+        sides = game.get("first_half_by_side") or (None, None)
+        done = {"status": "final", "home_score": home, "away_score": away, "home_ht": sides[0], "away_ht": sides[1]}
         state = A._leg_status(leg, {(league, game_id): done}, {} if first is None else {(league, game_id): first},
                               {game_id: done})
         return (state, f"{home:.0f}–{away:.0f} after 90 minutes" if game.get("extra") else "") if state != "pending" else \
-            (UNKNOWN, "the first half's goals are not known yet")
+            (UNKNOWN, AFTERWARDS if F.source(side) == F.STATS else "the first half's goals are not known yet")
     if league in TENNIS:
         return _tennis(side, game)
     if side == "h1o05":
@@ -300,6 +321,8 @@ def judge(leg: dict, game: dict) -> tuple[str, str]:
         if first >= 1:
             return WON, "scored in the first half"
         return (LOST, "no goal in the first half") if game["half_over"] else (BEHIND, "a goal needed before half-time")
+    if football and F.known(side):
+        return _other_market(side, home, away, game)
     if side == "btts":
         names = str(N.row(leg).get("match") or "").split(" vs ")
         missing = [x for x, goals in zip(names if len(names) == 2 else ("the home team", "the away team"), score) if not goals]

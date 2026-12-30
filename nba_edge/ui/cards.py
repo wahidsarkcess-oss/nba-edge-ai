@@ -283,6 +283,16 @@ def leg_row(r: dict, note: str = "", unpriced: str = "") -> str:
             f'<div class="edge-meta">{_e(kickoff_gh(r.get("t")))} · {_e(r.get("competition"))}{_e(note)}</div></div>')
 
 
+def market_row(r: dict, note: str = "") -> str:
+    """One market of a match that is chosen already: the pick, its chance and the fair odds. Nothing else, because the match, its
+    start and its league are above the list."""
+    prob = float(r["prob"])
+    said = f"{prob:.0%}" if prob >= .01 else "under 1%"
+    return (f'<div class="edge-leg"><div class="edge-leg-pick">{_e(r.get("market"))} <b>{said}</b> '
+            f'<span class="edge-leg-fair">fair {1 / prob:.2f}</span></div>' + (f'<div class="edge-meta">{_e(note.strip(" ·"))}</div>' if note else "")
+            + "</div>")
+
+
 def match_row(picks: list[dict], chosen: list[dict], note: str = "") -> str:
     """One match in the list of the Booking Codes page: the teams, the start and the league, and then the pick chosen from it, its only
     pick, or how many the app has for it and how likely they are."""

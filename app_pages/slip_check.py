@@ -201,7 +201,7 @@ def _picks(source: str) -> tuple[list, int]:
         have = [x for x in legs if x.state == K.OPEN and x.prob is not None]
         return [W.Pick(f"{K.words(x.side, x.game)} ({x.game.match})", x.game.key, x.game.sport, (x.row or {}).get("side"), x.prob,
                        x.leg.odds) for x in have], len(legs) - len(have)
-    pool = _pool().set_index("key", drop=False)
+    pool = V.with_picked(V.key(), _pool(), slip.legs()).set_index("key", drop=False)
     rows = pool.loc[[k for k in slip.legs() if k in pool.index]].to_dict(orient="records")
     return [W.Pick("{market} ({match})".format(**N.row(r)), r["match_key"], r["sport"], r["side"], float(r["prob"]),
                    None if pd.isna(r["price"]) else float(r["price"])) for r in rows], 0

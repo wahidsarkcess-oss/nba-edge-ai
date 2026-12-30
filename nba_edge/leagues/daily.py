@@ -9,6 +9,8 @@ Every pipeline run calls ``cycle(league)``; tennis has its own one (``tennis.cyc
     settle    fill the final score and whether the pick was right
     goals     (soccer) save the goals screener's estimate of every goals market for games within the same horizon
               (table ``goals_predictions``, once per game and market) and settle saved ones from the final score
+    stats     (soccer) keep the corners, cards, shots, goal minutes and players of finished games, and save what to expect of
+              them in the games just predicted (``match_stats``)
 On the first run for a league (fewer than ``MIN_HISTORY`` final games stored) the previous and current season
 are backfilled first, because the rating model needs them.
 """
@@ -292,7 +294,9 @@ HALFTIME_WARMUP = 120   # half-time scores kept per league for its first-half go
 def fetch_halftime(league: str, db_path: Path | None = None, limit: int = HALFTIME_PER_CYCLE,
                    summary=None) -> int:
     """Soccer: half-time scores for finished games, newest first - every finished game of the last 10 days (so
-    first-half picks can be graded) plus older ones until the league has ``HALFTIME_WARMUP``."""
+    first-half picks can be graded) plus older ones until the league has ``HALFTIME_WARMUP``. The same summaries hold the
+    corners, cards, shots, goal minutes and players, which ``match_stats`` keeps; up to ``limit`` earlier matches are asked for
+    those alone until the last 13 months are in. Returns the number of half-time scores."""
     if not LEAGUES[league].get("three_way"):
         return 0
     summary = summary or espn.fetch_summary
@@ -305,20 +309,30 @@ def fetch_halftime(league: str, db_path: Path | None = None, limit: int = HALFTI
                        ORDER BY g.game_date DESC LIMIT ?""", (league, limit), path=db_path)
     if have >= HALFTIME_WARMUP:
         todo = todo[todo["game_date"] >= recent]
+    from nba_edge.leagues import match_stats
+    asked = list(todo["game_id"])
+    older = [i for i in match_stats.missing(league, db_path, limit + len(asked)) if i not in asked][:limit]
+    seen = {}
+
     def one(gid):
         try:
-            return gid, espn.parse_halftime(summary(league, gid))
+            seen[gid] = summary(league, gid)
+            return gid, espn.parse_halftime(seen[gid]) if gid in asked else None
         except Exception:  # noqa: BLE001 - retried next cycle
             return gid, None
 
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(8) as ex:   # summaries are independent: fetch in parallel
-        got = list(ex.map(one, todo["game_id"]))
+        got = list(ex.map(one, asked + older))
     stamp = datetime.now(UTC).isoformat(timespec="seconds")
     rows = [(league, gid, ht[0], ht[1], stamp) for gid, ht in got if ht]
     if rows:
         with get_connection(db_path) as conn:
             conn.executemany("INSERT OR REPLACE INTO league_halftime VALUES (?,?,?,?,?)", rows)
+    try:   # the extra numbers never stop the half-time scores
+        match_stats.save(league, seen, db_path)
+    except Exception as exc:  # noqa: BLE001 - tried again at the next cycle
+        print(f"{league}: match facts not saved ({type(exc).__name__}: {exc})")
     return len(rows)
 
 
@@ -372,6 +386,11 @@ def cycle(league: str, db_path: Path | None = None, now: datetime | None = None,
             out["goals_predicted"] = goals.record_predictions(league, db_path, now, horizon_hours(), df=df)
         except Exception as exc:  # noqa: BLE001 - reported in the cycle's counts
             out["goals_error"] = f"{type(exc).__name__}: {exc}"
+        try:   # corners, cards, shots and players of the matches just predicted
+            from nba_edge.leagues import match_stats
+            out["stats_predicted"] = match_stats.predict(league, db_path, now)
+        except Exception as exc:  # noqa: BLE001 - reported in the cycle's counts
+            out["stats_error"] = f"{type(exc).__name__}: {exc}"
     return out
 
 

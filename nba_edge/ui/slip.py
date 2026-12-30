@@ -20,6 +20,8 @@ import pandas as pd
 import streamlit as st
 from streamlit.errors import StreamlitPageNotFoundError
 
+from nba_edge import code_markets as B
+from nba_edge import more_football as F
 from nba_edge import mixed_slip as M
 from nba_edge import share
 from nba_edge import sportybet_names as N
@@ -87,14 +89,23 @@ def sport(key: str) -> str | None:
 
 
 def bookable(keys: Iterable[str]) -> list[str]:
-    """Those of these legs whose sport has booking codes. Whether the bookmaker has the match is only known after the check."""
-    return [k for k in keys if sport(k) in CODES]
+    """Those of these legs whose sport has booking codes. Whether the bookmaker has the match is only known after the check. Of the other
+    football markets only those have codes whose name at the provider is known (``code_markets``). None is guessed."""
+    return [k for k in keys if sport(k) in CODES and not no_code(k.rpartition(":")[2])]
+
+
+def no_code(side) -> str | None:
+    """Why this pick of the other football markets can't be in a booking code. None if it can, and for every other pick."""
+    return B.why_not(side) if F.known(side) else None
 
 
 def no_codes(sports: Iterable[str]) -> str:
     """"No booking codes for the NHL and tennis yet.", for those of these sports that have none. Empty if all of them have."""
     names = [NO_CODES.get(x, x) for x in sorted({str(x) for x in sports} - set(CODES))]
     return f"No booking codes for {' and '.join(filter(None, [', '.join(names[:-1]), names[-1]]))} yet." if names else ""
+
+
+NO_CODE_MARKET = "No booking codes for some football markets yet."
 
 
 def booking_bar(page=None) -> None:
@@ -208,7 +219,7 @@ def add_buttons(room: list, get_pool: Callable[[], pd.DataFrame], missing: str =
     if not any(picks for picks, *_ in room):
         return
     try:
-        pool = get_pool().set_index("key", drop=False)
+        pool = F.with_picked(get_pool(), legs()).set_index("key", drop=False)
     except Exception as exc:  # noqa: BLE001 - the cards themselves are already there
         st.caption(f"The Add buttons could not be shown ({type(exc).__name__}: {exc}).")
         return
@@ -276,7 +287,7 @@ def put_all(rows: pd.DataFrame, get_pool: Callable[[], pd.DataFrame], place: str
     them: how many are in the Builder now, and why the others can't be. Legs picked before stay unless the user chooses
     "Use only these". The last tap can be undone. Nothing is saved."""
     try:
-        pool = get_pool().set_index("key", drop=False)
+        pool = F.with_picked(get_pool(), legs()).set_index("key", drop=False)      # picked ones from outside the pool stay picked
     except Exception as exc:  # noqa: BLE001 - the picks themselves are already there
         st.caption(f"The button for the Builder could not be shown ({type(exc).__name__}: {exc}).")
         return
