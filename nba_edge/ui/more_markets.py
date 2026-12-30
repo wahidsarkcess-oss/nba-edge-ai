@@ -1,5 +1,6 @@
 """The other football markets of one match, on the Accumulator Builder: correct score, team goals, halves, handicaps, combinations,
-goal times, corners, cards, shots and players. Closed until it is opened, and it works out only the match that is chosen, so the lists of picks stay as they are.
+goal times, corners, cards, shots and players. Closed until it is opened, and it works out only the match that is chosen, so the lists of
+picks stay as they are.
 
 It also says which of SportyBet's football markets the app has, and why the others are missing (``football_coverage``).
 """

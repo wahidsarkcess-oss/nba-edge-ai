@@ -11,8 +11,9 @@ A market passes if all three hold, the same limits as for the goal markets, set 
 and it was shown for at least 500 matches or players.
 
 The weights in ``stats_model`` and ``goal_times`` were chosen on matches before July 2026. The matches since then were kept apart. They were
-looked at twice: the first run showed that matches had changed, and ``stats_model.Levels`` came from that. The facts of past matches come from ESPN's free match summaries, one line of JSON per match as ``match_facts.small`` makes them:
-the app's own database only has them once it has collected them.
+looked at twice: the first run showed that matches had changed, and ``stats_model.Levels`` came from that. The facts of past
+matches come from ESPN's free match summaries, one line of JSON per match as ``match_facts.small`` makes them: the app's own database only
+has them once it has collected them.
 
 Usage: python scripts/football_stats_backtest.py nba_edge.db matches.jsonl.gz [first day, 2026-07-01] [day after the last]
 """
