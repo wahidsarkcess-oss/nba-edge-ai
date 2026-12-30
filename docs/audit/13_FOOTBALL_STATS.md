@@ -14,7 +14,7 @@ match summary, which the app already asks for after every match, has them for mo
 * **Teams:** each team is rated for corners, cards and shots as it is for goals, together with the goals expected from both.
 * **Goal times:** the chance of every final score, and how the goals of past matches were spread over the minutes.
 * **Players:** only regular starters. Their own numbers are pulled towards those of their position and moved by the goals expected from both
-  teams. The stated chance holds if the player starts. Otherwise the pick is void.
+  teams. The stated chance is for a match that the player starts.
 * **Recent changes:** see below.
 * `scripts/football_stats_backtest.py` repeats the whole test.
 
@@ -39,27 +39,32 @@ All weights were chosen on matches before July 2026. The matches since then were
   kept apart. They were checked on matches from November 2025 to May 2026, where 475 of 504 passed.
 * **Second look:** 488 of 504 passed. The table shows this one.
 
+**1X2 - Never Down** was added after that, when SportyBet's rules page had been read. Nothing was fitted for it. Both of its picks passed on these
+matches in their only run, so 490 of 506 passed in all.
+
 The reason for the change was found in the matches that were kept apart. So the second look is no blind test any more, and it may flatter the
 result a little.
 
 ## Result
 
-488 of 504 kinds of picks are in the app: 452 of a match and 36 of a player. 16 failed and are left out. Two more were never likely enough to be
+490 of 506 kinds of picks are in the app: 454 of a match and 36 of a player. 16 failed and are left out. Two more were never likely enough to be
 tested, a third goal in the first 15 minutes and a player's goal from a free kick, and are left out too.
 
-Of the 84 markets, 76 are in the app now. These 8 are not:
+Of the 84 markets, 77 are in the app now. These 7 are not:
 
 * **Player Passes, Player Total Attempted Passes, Player Tackles, Player Steals:** the free data has none of them per player.
 * **Player to Score a Free Kick:** under 2% for every player, so it could not be tested.
 * **To Qualify, Winning Method:** they count extra time, penalties and the first leg. The app knows only 90 minutes.
-* **1X2 - Never Down:** nobody could confirm how SportyBet settles it.
 
 ## What to know
 
 * Many goal time, first half and card markets are hardly better than their own average. Their chances are right, but they say little about one
   match in particular. No price is known for any of them, so nobody has checked whether a bet on them pays.
-* The app counts a yellow card as 1 and a red card as 2, leaves out a second yellow card, and leaves out coaches. That is how other
-  bookmakers do it. SportyBet's own rule was not confirmed.
+* The app counts a yellow card as 1 and a red card as 2, leaves out a second yellow card, and leaves out coaches. SportyBet Ghana's rules say
+  the same (How to play, Football; read December 30 2026).
+* By the same rules a player's shots, assists and card are void if the player doesn't start. Every other player pick still counts if the
+  player comes on later. The stated chance is for a match that the player starts, so it is too high for one who only comes on.
+* SportyBet settles shots with Opta's numbers where it has them.
 * ESPN's corners, cards and shots can differ a little from the numbers that SportyBet settles with.
 * The app starts with no such numbers. Each football update adds those of new matches and of up to 40 earlier ones per competition. A
   competition gets these markets once enough of its matches are in, and only the kinds that its last matches had complete.
@@ -77,6 +82,8 @@ are counted. For players, "Matches" counts each player's starts.
 | First Goal | Away team | 6,780 | 42.1% | 41.9% | 1.3 | 4.12% |  |
 | Last Goal | Home team | 6,780 | 51.9% | 51.5% | 1.4 | 3.91% |  |
 | Last Goal | Away team | 6,780 | 42.1% | 42.4% | 1.9 | 3.56% |  |
+| 1X2 - Never Down | Home team | 6,775 | 37.0% | 36.5% | 1.5 | 6.20% |  |
+| 1X2 - Never Down | Away team | 6,743 | 25.4% | 25.4% | 1.6 | 6.60% |  |
 | 2+ Goals Streak | Home team | 6,776 | 38.5% | 37.6% | 2.1 | 6.25% |  |
 | 2+ Goals Streak | Away team | 6,758 | 28.0% | 28.1% | 2.8 | 5.05% |  |
 | 2+ Goals Streak | Yes | 6,780 | 59.4% | 58.5% | 2.0 | 1.53% |  |

@@ -12,6 +12,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from nba_edge import accumulator as A
+from nba_edge import booking_markets as B
 from nba_edge import football_coverage as C
 from nba_edge import football_markets as F
 from nba_edge import linked_legs as L
@@ -283,12 +284,14 @@ def test_my_slips_names_the_market_and_says_that_the_name_is_not_checked(db):
     assert slip_losses.market("Soccer", "score-2-1") == "Correct Score" and slip_losses.market("Soccer", "o15") == "Over 1.5 goals"
 
 
-def test_no_booking_code_is_ever_tried_for_them(db):
-    assert not {s for sport, s in W.MARKETS} & set(F.MARKETS)
-    keys = [f"{KEY}:o35", f"{KEY}:score-2-1"]
-    legs, problems = W.legs_from_pool(keys[:1], F.with_picked(_pool(), keys, db), datetime(2030, 1, 5, tzinfo=UTC))
-    assert legs == [] and [p.message for p in problems] == [W.REASONS["unsupported_market"]]
-    assert slip.bookable([*keys, f"{KEY}:o15"]) == [f"{KEY}:o15"]
+def test_only_those_with_an_exact_match_get_a_booking_code(db):
+    keys = [f"{KEY}:ah-home-m1.5", f"{KEY}:score-2-1"]
+    pool, now = F.with_picked(_pool(), keys, db), datetime(2030, 1, 5, tzinfo=UTC)
+    legs, problems = W.legs_from_pool(keys[:1], pool, now)
+    assert legs == [] and [p.message for p in problems] == [B.HANDICAP]
+    legs, problems = W.legs_from_pool(keys[1:], pool, now)
+    assert not problems and [(x.market_key, x.outcome, x.line) for x in legs] == [("football:full:goals:correct_score:any", "2:1", None)]
+    assert slip.bookable([*keys, f"{KEY}:o15"]) == [f"{KEY}:score-2-1", f"{KEY}:o15"]
 
 
 # ---------------------------------------------------------------- the pages
@@ -334,9 +337,14 @@ def test_a_picked_one_is_a_leg_like_any_other(pages):
     at = _page("accumulator", more_box=True, more_group=F.TEAMS)
     at.button(key=f"more_add_{key}").click().run()
     assert not at.exception and at.session_state["acc_legs"] == [key]
-    assert "1 leg picked" in _said(at) and slip.NO_CODE_MARKET in _said(at)
+    assert "1 leg picked" in _said(at) and slip.NO_CODE_MARKET not in _said(at)
     at.button(key=f"acc_drop_{key}").click().run()
     assert at.session_state["acc_legs"] == []
+
+
+def test_a_picked_one_without_a_booking_code_says_so(pages):
+    said = _said(_page("accumulator", [f"{KEY}:ah-home-m1.5"], more_box=True, more_group=F.HANDICAP))
+    assert slip.NO_CODE_MARKET in said and B.HANDICAP in said
 
 
 def test_fill_my_slip_never_takes_one(pages):
@@ -374,10 +382,10 @@ def test_other_pages_keep_a_picked_one_and_know_its_match(db, monkeypatch):
 
 
 def test_booking_codes_names_the_pick_and_never_offers_one(pages, monkeypatch, fixtures):
-    key = f"{KEY}:team-home-o05"
-    mine = [r for r in F.with_picked(_pool(t=SOON), [key]).to_dict("records") if r["side"] in ("home", "btts", "team-home-o05")]
+    key = f"{KEY}:ah-home-m1.5"
+    mine = [r for r in F.with_picked(_pool(t=SOON), [key]).to_dict("records") if r["side"] in ("home", "btts", "ah-home-m1.5")]
     monkeypatch.setattr(F, "with_picked", lambda pool, keys, *a: pool)
     at = _open(monkeypatch, rows=mine, legs=[key])
     said = "\n".join(x.value for kind in (at.markdown, at.caption) for x in kind)
-    assert not at.exception and slip.NO_CODE_MARKET in said and "Remove that pick below" in said and "Arsenal over 0.5 goals" in said
-    assert not any(b.key and b.key.startswith("bc_add") and "team-home" in b.key for b in at.button)
+    assert not at.exception and slip.NO_CODE_MARKET in said and "Remove that pick below" in said and "Arsenal -1.5" in said
+    assert not any(b.key and b.key.startswith("bc_add") and "ah-home" in b.key for b in at.button)

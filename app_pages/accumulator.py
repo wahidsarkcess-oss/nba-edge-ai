@@ -367,7 +367,7 @@ def build():
                   ":material/confirmation_number:")
     if none := slip.no_codes(legs["sport"]):
         st.caption(f"{none} That leaves out {', '.join(named.loc[~named['sport'].isin(slip.CODES), 'market'])}.")
-    if (other := named["side"].map(F.known)).any():
+    if (other := named["side"].map(lambda x: bool(slip.no_code(x)))).any():
         st.caption(f"{slip.NO_CODE_MARKET} That leaves out {', '.join(named.loc[other, 'market'])}.")
     slip.link(slip.SPORTYBET, "Put these legs on SportyBet (My Slips)", ":material/receipt:")
     if len(legs) > 3:

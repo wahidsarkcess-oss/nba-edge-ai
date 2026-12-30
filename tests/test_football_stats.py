@@ -211,10 +211,35 @@ def test_results_of_players(kind, player, said):
     assert S.result(code, 1, 1, _played()) == said and S.result(code, 1, 1, None) == "pending" and S.result(code, 1, 1, _played(players=False)) == "pending"
 
 
-def test_a_player_who_only_came_on_gives_the_stake_back():
+@pytest.mark.parametrize(("kind", "said"), [
+    ("goal", "won"), ("goal-first", "won"), ("goal-last", "lost"), ("goal-h2", "lost"), ("fouls1", "lost"), ("offsides1", "lost"),
+    ("shots3", "void"), ("sot1", "void"), ("sot-h1", "void"), ("sot-each", "void"), ("assist1", "void"), ("card", "void")])
+def test_a_player_who_came_on_later_counts_as_in_sportybets_rules(kind, said):
     f = _played()
     next(p for p in f["pl"] if p[0] == "1009")[3] = 0
-    assert S.result(S.player_code("goal", "1009", "X"), 1, 1, f) == "void"
+    assert S.result(S.player_code(kind, "1009", "X"), 1, 1, f) == said
+
+
+def test_nobody_knows_whether_a_late_player_was_on_before_the_first_goal():
+    f = _played()
+    next(p for p in f["pl"] if p[0] == "2009")[3] = 0                                      # scored, but not first
+    assert S.result(S.player_code("goal-first", "2009", "X"), 1, 1, f) == "pending"
+    assert S.result(S.player_code("goal", "7777", "X"), 1, 1, f) == "void"                 # never played
+
+
+def test_never_down():
+    n = 7
+    for h, a in itertools.product(range(5), repeat=2):
+        orders = set(itertools.permutations(["home"] * h + ["away"] * a)) if h + a < 8 else set()
+        if orders and h > a:
+            assert T.never_behind_table(n)[h, a] == pytest.approx(np.mean([not T.was_behind(list(x), "home") for x in orders]))
+        elif h <= a:
+            assert T.never_behind_table(n)[h, a] == 0
+    p = {c: x for c, (_, x) in S.offers(_before()).items()}
+    assert 0 < p["neverdown-home"] < np.tril(_before().grid, -1).sum() and 0 < p["neverdown-away"] < np.triu(_before().grid, 1).sum()
+
+    assert not T.was_behind(["home", "away", "home"], "home") and T.was_behind(["away", "home", "home"], "home")
+    assert S.result("neverdown-home", 1, 1, _played()) == "lost" and S.result("neverdown-home", 1, 1, None) == "pending"
 
 
 def test_shots_on_target_by_half_need_the_whole_commentary():
@@ -392,7 +417,7 @@ def test_my_slips_booking_codes_and_the_record_know_them(with_stats):
     assert not missing and (legs.iloc[0]["slip_market"], legs.iloc[0]["slip_outcome"]) == ("Anytime Goalscorer", "Joao O'Brien")
     assert legs.iloc[0]["sb_market"] == "Anytime Goalscorer (SportyBet may name it differently)"
     got, problems = W.legs_from_pool(keys[1:], B.with_picked(_pool(), keys, with_stats), datetime(2030, 1, 5, tzinfo=UTC))
-    assert got == [] and [p.message for p in problems] == [W.REASONS["unsupported_market"]] and slip.bookable([*keys, f"{KEY}:o15"]) == [f"{KEY}:o15"]
+    assert [(x.market_key, x.outcome, x.line) for x in got] == [("football:full:corners:total:any", "over", "8.5")] and [p.message for p in problems] == [] and slip.bookable([*keys, f"{KEY}:o15"]) == [f"{KEY}:corners-o85", f"{KEY}:o15"]
     assert slip_losses.market("Soccer", GOAL) == "Anytime Goalscorer" and slip_losses.market("Soccer", "corners-o85") == "Total Match Corners Over/Under"
 
 

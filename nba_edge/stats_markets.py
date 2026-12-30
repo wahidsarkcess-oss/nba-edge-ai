@@ -13,8 +13,9 @@ The numbers for a match are worked out once by the football update, together wit
 passed (docs/audit/13_FOOTBALL_STATS.md). A pick is graded from the match's own numbers (``match_facts``); while they are missing it waits.
 
 How they are counted: 90 minutes with stoppage time. A second yellow card counts as the red one alone, and cards for coaches and players off
-the pitch don't count. In the card markets a yellow card is 1 and a red one 2, except where the name says yellow or red. A player's
-pick is void when that player does not start.
+the pitch don't count. In the card markets a yellow card is 1 and a red one 2, except where the name says yellow or red. So do SportyBet
+Ghana's own rules (How to play, Football; read 2026-12-30). A player's chance is for a match that the player starts. By those rules a pick
+on shots, shots on target, assists or a card is void otherwise, and every other one is void only if the player never comes on (``result``).
 
 No bookmaker price is known for any of these markets, and none is made up. No network requests."""
 
@@ -130,6 +131,11 @@ def _times() -> Iterable[Market]:
         for side in SIDES:
             yield Market(f"{end}-{side}", TIMES, name, f"{{{side}}}", f"{{{side}}} to score {end}", "times", first(side),
                          lambda a, at=at, side=side: _if(a.goals, lambda g: bool(g) and g[at][2] == side))
+    for side in SIDES:
+        yield Market(f"neverdown-{side}", TIMES, "1X2 - Never Down", f"{{{side}}}", f"{{{side}}} to win and never be behind", "times",
+                     lambda b, side=side: float(((b.grid if side == "home" else b.grid.T) * T.never_behind_table(b.grid.shape[0])).sum()),
+                     lambda a, side=side: _if(a.goals, lambda g: (a.score[0] > a.score[1]) == (side == "home") and a.score[0] != a.score[1]
+                                              and not T.was_behind([x[2] for x in g], side)))
     for n in (2, 3):
         name = f"{n}+ Goals Streak"
         for i, side in enumerate(SIDES):
@@ -272,7 +278,7 @@ def _special() -> Iterable[Market]:
 @dataclass(frozen=True)
 class Player:
     """A kind of player pick. ``chance`` takes the match and the player's expected numbers in it, ``won`` the finished match and the player's row of
-    ``match_facts``, which is only asked for after a start."""
+    ``match_facts``, which is only asked for if the player played."""
     kind: str
     group: str
     name: str
@@ -281,13 +287,14 @@ class Player:
     needs: str
     chance: Callable[[Before, dict], float]
     won: Callable[[After, list], bool | None]
+    starts: bool = False                 # SportyBet Ghana's rules: the pick is void if the player only came on later, not only if they never played
 
 
 def _at_least(kind: str, name: str, what: str, words: str, upto: Iterable[int], needs: str, group: str = PLAYERS) -> Iterable[Player]:
     for n in upto:
         yield Player(f"{kind}{n}", group, name, f"{{player}}: {n} or more", f"{{player}} {n}+ {words}", needs,
                      lambda b, m, n=n: float(M.count_tail(m[what], M.SIZE[what], n)),
-                     lambda a, p, n=n: None if p[A.DID[what]] is None else M.did(p, what) >= n)
+                     lambda a, p, n=n: None if p[A.DID[what]] is None else M.did(p, what) >= n, kind in ("shots", "sot", "assist"))
 
 
 def _his(a: After, p: list) -> list | None:
@@ -355,15 +362,15 @@ def _players() -> Iterable[Player]:
     yield from _at_least("sot", "Player Shots on Target", "sot", "shots on target", (1, 2, 3), "players", SHOTS)
     for h, half in ((1, "1st Half"), (2, "2nd Half")):
         yield Player(f"sot-h{h}", SHOTS, f"Player Shots on Target in {half}", "{player}: 1 or more", f"{{player}} 1+ shots on target in the {'first' if h == 1 else 'second'} half",
-                     "corner_order", lambda b, m, h=h: float(M.count_tail(m["sot"] * M.FACTOR[f"sot{h}"], M.SIZE["sot"], 1)), lambda a, p, h=h: _if(_his_shots(a, p), lambda n: n[h] > 0))
+                     "corner_order", lambda b, m, h=h: float(M.count_tail(m["sot"] * M.FACTOR[f"sot{h}"], M.SIZE["sot"], 1)), lambda a, p, h=h: _if(_his_shots(a, p), lambda n: n[h] > 0), True)
     yield Player("sot-each", SHOTS, "Player Shots on Target Each Half", "{player}: 1 or more", "{player} 1+ shots on target in each half", "corner_order",
                  lambda b, m: min(1.0, float(np.prod([M.count_tail(m["sot"] * M.FACTOR[f"sot{h}"], M.SIZE["sot"], 1) for h in (1, 2)])) * M.FACTOR["each"]),
-                 lambda a, p: _if(_his_shots(a, p), lambda n: n[1] > 0 and n[2] > 0))
+                 lambda a, p: _if(_his_shots(a, p), lambda n: n[1] > 0 and n[2] > 0), True)
     yield from _at_least("fouls", "Player Fouls", "fouls", "fouls", (1, 2, 3), "players")
     yield from _at_least("offsides", "Player Offsides", "offsides", "offsides", (1, 2), "offsides")
     yield from _at_least("saves", "Player Saves", "saves", "saves", range(1, 7), "players")
     yield Player("card", CARDS, "Player to Be Carded", "{player}", "{player} to get a card", "cards", lambda b, m: float(M.count_tail(m["card"], M.SIZE["card"], 1)),
-                 lambda a, p: M.did(p, "card") > 0)
+                 lambda a, p: M.did(p, "card") > 0, True)
     yield Player("card-first", CARDS, "First Player Booked", "{player}", "{player} to be the first player booked", "cards", _first_booked,
                  lambda a, p: _if(a.cards, lambda c: bool(c) and c[0][3] == p[0]))
 
@@ -433,7 +440,9 @@ def offers(b: Before, every: bool = False) -> dict[str, tuple[str, float]]:
 
 
 def result(side: str, home, away, facts: dict | None) -> str:
-    """"won", "lost", "void" (a player who did not start) or "pending" while the match's own numbers are missing."""
+    """"won", "lost", "void" or "pending" while the match's own numbers are missing. A player who never played is void, and one who came on
+    later is where SportyBet Ghana's rules say so: for shots, shots on target, assists and cards. The first scorer is also void if they came on
+    after the first goal. The numbers don't say when that was, so the app leaves such a pick open unless the player scored it."""
     a = After(facts, home, away)
     if side in _EVERY:
         won = _EVERY[side].won(a)
@@ -442,9 +451,11 @@ def result(side: str, home, away, facts: dict | None) -> str:
         if not a.players:
             return "pending"
         p = a.players.get(i)
-        if p is None or not p[3]:
+        if p is None or (kind.starts and not p[3]):
             return "void"
         won = kind.won(a, p)
+        if kind.kind == "goal-first" and not p[3] and won is False and a.goals:
+            return "pending"
     return "pending" if won is None else "won" if won else "lost"
 
 

@@ -15,6 +15,7 @@ import re
 import pandas as pd
 import pytest
 
+from nba_edge import booking_markets as B
 from nba_edge.booking import client as C
 from nba_edge.booking import workflow as W
 from nba_edge.leagues import goals
@@ -673,12 +674,14 @@ DOUBLE = {"dc1x": "1X", "dc12": "12", "dcx2": "2X"}
 def test_every_market_and_selection_of_the_app_is_in_the_providers_catalogue():
     college = {("NCAAB", side): W._market("NCAAB", side) for side in ("over141.5", "under141.5")}
     for (sport, side), (key, outcome, line) in {**W.MARKETS, **college}.items():
+        if side in B.NAMES:                                               # see test_booking_more_markets
+            continue
         assert outcome in CATALOGUE[key], (sport, side)
         assert (line is not None) == (":total:" in key), (sport, side)
 
 
 def test_all_other_markets_are_as_before():
-    assert {k: v for k, v in W.MARKETS.items() if k != ("Soccer", "dcx2")} == {
+    assert {k: v for k, v in W.MARKETS.items() if k != ("Soccer", "dcx2") and k[1] not in B.NAMES} == {
         **{("Soccer", x): ("football:full:goals:result_3way:any", x, None) for x in ("home", "draw", "away")},
         ("Soccer", "dc1x"): ("football:full:goals:double_chance:any", "1X", None),
         ("Soccer", "dc12"): ("football:full:goals:double_chance:any", "12", None),

@@ -38,6 +38,7 @@ from football_markets_backtest import LEARN, MIN_GAMES, SHOWN, judge
 
 from nba_edge import football_markets as F
 from nba_edge import match_facts as A
+from nba_edge import match_facts as MF
 from nba_edge import stats_markets as S
 from nba_edge import stats_model as M
 from nba_edge.leagues import goals, match_stats, model, store
@@ -121,10 +122,14 @@ def leagues(job: tuple[list[str], Path, Path, str, str, dict]) -> dict[str, tupl
             home, away, shown = known[name][g["game_id"]]
             grid = F.grid(home, away, shown)
             if can and grid is not None:
+                played = MF.players(g["facts"])
                 numbers = match_stats.numbers(ratings, can, penalties, g["home_id"], g["away_id"], int(g["neutral"]), home, away,
                                               {"home": teams[g["home_id"]], "away": teams[g["away_id"]]}, more[str(week)[:10]])
                 for code, (_, p) in S.offers(S.Before(numbers, grid, F.first_half_share(grid, shown["h1o05"])), every=True).items():
-                    said, kind = S.result(code, g["home_score"], g["away_score"], g["facts"]), S.parse(code)
+                    kind = S.parse(code)
+                    if kind and (played.get(kind[1]) or [0] * 4)[3] != 1:            # the chance is for a match that the player starts
+                        continue
+                    said = S.result(code, g["home_score"], g["away_score"], g["facts"])
                     k = f"player {kind[0].kind}" if kind else code
                     if said in ("won", "lost"):
                         out[k][0].append(p)

@@ -15,6 +15,7 @@ ICON = {HAD: "✅", NEW: "✅", SAME: "✅", NOT: "✖️"}
 
 _LINES = "Several lines, over and under."
 _START = "For regular starters. It is void if the player doesn't start."
+_PLAYS = "For regular starters. It is void only if the player never comes on."
 _CARDS = "A yellow card is 1 and a red card 2."
 _NO_DATA = "Left out. The free match data has no {} per player, so the app could neither judge nor grade it."
 _BEYOND = "Left out. It counts extra time, penalties and the first leg, and the app only knows 90 minutes."
@@ -36,7 +37,7 @@ _TABLE: dict[str, list[Row]] = {
         Row("1X2 (Home / Draw / Away)", HAD, "On the list of picks."),
         Row("Double Chance (1X, X2, 12)", HAD, "On the list of picks."),
         Row("Draw No Bet", NEW, "Both teams. The stake comes back on a draw."),
-        Row("1X2 – Never Down", NOT, "Left out. The app could not confirm how SportyBet settles it, and doesn't guess."),
+        Row("1X2 – Never Down", NEW, "Both teams. They must win and never be behind. The draw is the same as in 1X2."),
         Row("Winning Margin", NEW, "By 1, 2, or 3 and more, for both teams."),
         Row("Match Winner", SAME, "The same as 1X2."),
         Row("To Qualify", NOT, _BEYOND),
@@ -90,14 +91,16 @@ _TABLE: dict[str, list[Row]] = {
                   "Away Team Shots on Target")
     + [Row("Player Shots", NEW, f"1 to 4 or more. {_START}"), Row("Player Shots on Target", NEW, f"1 to 3 or more. {_START}")]
     + _all(f"1 or more. {_START}", "Player Shots on Target in 1st Half", "Player Shots on Target in 2nd Half", "Player Shots on Target Each Half"),
-    "Players": _all(_START, "Anytime Goalscorer", "First Goalscorer", "Last Goalscorer", "Player to Score in 1st Half", "Player to Score in 2nd Half",
-                    "Player to Score in Both Halves", "Player to Score or Assist", "Player to Score and Assist", "Player Assists")
+    "Players": _all(_PLAYS, "Anytime Goalscorer", "First Goalscorer", "Last Goalscorer", "Player to Score in 1st Half", "Player to Score in 2nd Half",
+                    "Player to Score in Both Halves", "Player to Score or Assist", "Player to Score and Assist")
+    + [Row("Player Assists", NEW, _START)]
     + _all(_NO_DATA.format("passes"), "Player Passes", "Player Total Attempted Passes", state=NOT)
     + _all(_NO_DATA.format("tackles"), "Player Tackles", state=NOT)
-    + [Row("Player Fouls", NEW, f"1 to 3 or more. {_START}"), Row("Player Offsides", NEW, f"1 or 2 or more. {_START}"),
-       Row("Player Saves", NEW, f"1 to 6 or more, for goalkeepers. {_START}")]
+    + [Row("Player Fouls", NEW, f"1 to 3 or more. {_PLAYS}"), Row("Player Offsides", NEW, f"1 or 2 or more. {_PLAYS}"),
+       Row("Player Saves", NEW, f"1 to 6 or more, for goalkeepers. {_PLAYS}"),
+       Row("Player to Be Carded", NEW, _START)]
     + _all(_NO_DATA.format("steals"), "Player Steals", state=NOT)
-    + _all(_START, "Player to Be Carded", "First Player Booked", "Player to Score a Header", "Player to Score with Right Foot", "Player to Score with Left Foot",
+    + _all(_PLAYS, "First Player Booked", "Player to Score a Header", "Player to Score with Right Foot", "Player to Score with Left Foot",
            "Player to Score in First 10 Minutes")
     + [Row("Player to Score a Free Kick", NOT, "Left out. The chance is under 2% for every player, so the app could not test it.")],
     "Time": [

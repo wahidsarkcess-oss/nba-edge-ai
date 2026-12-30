@@ -12,6 +12,7 @@ import os
 import pandas as pd
 import streamlit as st
 
+from nba_edge import booking_markets as B
 from nba_edge import football_coverage as C
 from nba_edge import more_football as F
 from nba_edge import sportybet_names as N
@@ -22,7 +23,7 @@ from nba_edge.ui import cards, slip
 _edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 BOX, MATCH, GROUP, MARKET, PLAYER, SHOWN = "more_box", "more_match", "more_group", "more_market", "more_player", "more_shown"
 FIRST, ALL = 10, "All"
-CARDS = "A yellow card is 1 and a red card 2, and a second yellow card counts as the red one alone. SportyBet may count them differently, so check its rules."
+CARDS = "A yellow card is 1 and a red card 2, and a second yellow card counts as the red one alone, as in SportyBet Ghana's rules."
 
 
 def _start_over() -> None:
@@ -74,8 +75,10 @@ def panel(pool: pd.DataFrame, legs: pd.DataFrame) -> None:
                 if chosen != ALL:
                     rows = rows[rows[column] == chosen]
         st.caption("The chance is the app's own, from past matches. No bookmaker price is stored for these, so compare SportyBet's odds with the "
-                   "fair odds: lower is a bad deal. Booking Codes can't book them yet."
-                   + (" A player's pick counts only if that player starts: otherwise the stake comes back." if rows["who"].notna().any() else "")
+                   "fair odds: lower is a bad deal."
+                   + (" " + _codes(rows["side"]))
+                   + (" A player's chance is for a match that the player starts. For shots, assists and cards the stake comes back otherwise. "
+                      "Every other pick still counts if the player comes on later." if rows["who"].notna().any() else "")
                    + (" " + CARDS if group == S.CARDS else ""))
         shown = N.rows(rows.drop(columns=["kind", "name", "who"]).sort_values("prob", ascending=False, kind="stable"))
         blocked, some = slip.blocker(legs), st.session_state.get(SHOWN, FIRST)
@@ -91,10 +94,23 @@ def panel(pool: pd.DataFrame, legs: pd.DataFrame) -> None:
         coverage()
 
 
+def _codes(sides) -> str:
+    """Whether these picks can go into a booking code."""
+    if not (no := {why for x in sides if (why := slip.no_code(x))}):
+        return "Booking Codes can take these."
+    some = "Booking Codes can't take all of these. " if any(not slip.no_code(x) for x in sides) else "Booking Codes can't take these. "
+    return some + " ".join(sorted(no))
+
+
+def _code(r: C.Row) -> str:
+    """Whether a booking code can have this market, for the list of all of them."""
+    return "" if r.state == C.NOT else {"yes": " Booking codes: yes.", "part": " Booking codes: some of them.", "no": " Booking codes: no."}[B.of_market(r.name)[0]]
+
+
 def coverage() -> None:
     """Which of SportyBet's football markets the app has. No table: it would be too wide for a phone."""
     show = st.toggle("Show which SportyBet markets the app has", key="more_coverage")
     if not show:
         return
     for group, rows in C.by_group().items():
-        st.markdown(f"**{group}**\n" + "\n".join(f"- {C.ICON[r.state]} {r.name}: {r.note}" for r in rows))
+        st.markdown(f"**{group}**\n" + "\n".join(f"- {C.ICON[r.state]} {r.name}: {r.note}{_code(r)}" for r in rows))

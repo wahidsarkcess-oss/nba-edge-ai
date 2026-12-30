@@ -56,7 +56,10 @@ EARLY, LEFT, DOUBLE = "Too early", "Not in your Builder", "Same match"
 BOOKMAKER = "bc_bookmaker"                   # the choice further down the page
 UNKNOWN = "A pick from your Accumulator Builder"      # one that was gone before this page could see it, see _unseen()
 OUTCOMES = {"home": "Home", "draw": "Draw", "away": "Away", "over": "Over", "under": "Under", "yes": "Yes", "no": "No",
-            "1X": "1X (home or draw)", "12": "12 (home or away)", "2X": "2X (draw or away)"}
+            "1X": "1X (home or draw)", "12": "12 (home or away)", "2X": "2X (draw or away)", "6+": "6 or more",
+            "home_over": "Home and Over", "home_under": "Home and Under", "away_over": "Away and Over", "away_under": "Away and Under",
+            **{f"{x}_{n}": f"{x.title()} by {n}" for x in ("home", "away") for n in (1, 2)}, "home_3_plus": "Home by 3 or more",
+            "away_3_plus": "Away by 3 or more"}
 SEEN = {W.SPORTYBET: "December 27, 2026", W.ONEXBET: "December 26, 2026"}      # when the owner first saw a code loading in its Ghana app
 
 
@@ -567,7 +570,7 @@ def _choose(pool: pd.DataFrame) -> tuple[dict[str, str], int]:
     """Picks of the pool, together with those of the Accumulator Builder, which this page never changes. Returns the chosen ones as
     {key: name}, and how many of them the owner has to decide about first."""
     st.subheader("1. Your picks")
-    kept, (listed, same) = _kept(), _listed(pool[~pool["side"].map(F.known)])      # what no code can have is not offered here
+    kept, (listed, same) = _kept(), _listed(pool[~pool["side"].map(F.known)])      # the list offers the main picks
     waiting = _take_over()
     chosen, seen = kept["picks"], kept["seen"]
     now = {r["key"]: r for r in B.shown(pool[pool["key"].isin(chosen)].drop_duplicates("key")).to_dict("records")}
@@ -577,7 +580,7 @@ def _choose(pool: pd.DataFrame) -> tuple[dict[str, str], int]:
     marks = _marks(mine, now, seen, same, _too_early(mine, kept["early"]), [k for k in kept["brought"] if k not in kept["builder"]])
     gone, full = [k for k, (mark, _) in marks.items() if mark == GONE], len(chosen) >= W.MAX_LEGS
     none = {k: slip.no_codes([r["sport"]]) for k, r in mine.items() if k not in gone and r["sport"] not in W.PROVIDER_SPORT}
-    other = {k: slip.NO_CODE_MARKET for k, r in mine.items() if k not in gone and F.known(r.get("side"))}
+    other = {k: why for k, r in mine.items() if k not in gone and (why := slip.no_code(r.get("side")))}
     with st.container():                                      # always one block and one line above the matches: if something came
         if marks:                                             # or went there, the browser would show them from the top again
             _notice(marks)

@@ -80,6 +80,24 @@ def first_table(n: int) -> np.ndarray:
     return np.where(h + a > 0, h / np.maximum(h + a, 1), 0.0)
 
 
+@lru_cache(maxsize=4)
+def never_behind_table(n: int) -> np.ndarray:
+    """P(the home team was never behind) for every final score that it won, if every order is equally likely (the ballot theorem), else 0.
+    The transposed table is the away team's."""
+    h, a = np.indices((n, n))
+    return np.where(h > a, (h - a + 1) / (h + 1), 0.0)
+
+
+def was_behind(order: list[str], side: str) -> bool:
+    """Whether this side was behind at some point, from the goals in their order."""
+    lead = 0
+    for x in order:
+        lead += 1 if x == side else -1
+        if lead < 0:
+            return True
+    return False
+
+
 @lru_cache(maxsize=8)
 def streak_table(n: int, run: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """P(the home team, the away team, one of them scores ``run`` goals in a row) for every final score, if every order is equally likely."""

@@ -390,6 +390,23 @@ and a first one for SportyBet Ghana loaded in its Ghana app on 2026-12-27. Still
 
 The app therefore checks the odds itself right before it asks for the code, and refuses any difference at all.
 
+**The other football markets** (scores, halves, corners, shots and so on, read on 2026-12-30). The provider's public list of markets needs no key
+and costs nothing. It has 954 entries now. A pick is only sent if an entry has the same meaning, the same part of the match and the same
+line (`nba_edge/booking_markets.py`). That is so for 361 picks of a match, in 51 of the 106 newer markets. These are refused, each with its reason:
+
+* **Handicaps:** the list doesn't say whose handicap the line is, or how one is written. The app could end up on the wrong side.
+* **Cards of a team or a half:** there are two card counts in the list, "cards" and "booking points". It doesn't say which one counts a
+  yellow card as 1 and a red card as 2, as SportyBet Ghana's rules do.
+* **Players:** the documentation names a field for the player, but not what an answer looks like. So the app could not check that the code has
+  the right one.
+* **Double chance with goals, goals in a row, an exact number of corners:** the list has such markets, but its names for the picks are not clear.
+* **The rest,** such as goal times, second half corners and yellow cards, is not in the list at all.
+
+One look at the markets of a real match, which costs a lookup, would answer the first four. Two lines are not shown in the documentation
+either: First Goal is asked for as goal 1, and Race to 5 Corners with the line 5. If the provider writes these in another way, the check refuses
+the pick and says so. No answer for any of these markets has been seen yet. Which of them SportyBet Ghana has for a match only shows in the
+check. Corners, shots, cards and goal times go to SportyBet only, because the rules of 1xBet were not compared.
+
 Two things there are easy to get wrong (read on 2026-12-25). Draw or Away is called `2X`: in the provider's list of 906 markets no
 selection is called `X2`. And its example of a search asks for two matches and shows an answer with one result. So the app takes
 neither the number nor the order of the results to mean anything. It looks at the teams, the competition and the kick-off of each

@@ -44,6 +44,7 @@ from itertools import islice, product
 import pandas as pd
 
 from nba_edge import accumulator as A
+from nba_edge import booking_markets as B
 from nba_edge import mixed_slip as M
 from nba_edge import sportybet_names as N
 from nba_edge.booking import client as C
@@ -79,7 +80,7 @@ MARKETS = {
     ("Soccer", "h1o05"): ("football:h1:goals:total:any", "over", "0.5"),
     ("NBA", "home"): (_WINNER, "home", None), ("NBA", "away"): (_WINNER, "away", None),
     ("NCAAB", "home"): (_WINNER, "home", None), ("NCAAB", "away"): (_WINNER, "away", None),
-}
+} | {("Soccer", side): name for side, name in B.NAMES.items()}          # the other football markets that have an exact match there
 PROVIDER_SPORT = {"Soccer": "football", "NBA": "basketball", "NCAAB": "basketball"}
 
 MAX_LEGS = 20                                   # as in the Accumulator Builder, and the provider's limit of queries
@@ -111,6 +112,7 @@ REASONS = {      # statuses of mixed_slip.validate -> what to tell the owner
     "unsupported_sport": "Booking codes cover football, NBA and college basketball only.",
     "unsupported_soccer_pick": "This match has no draw estimate, so its pick can't be used.",
     "unsupported_market": "This market can't be booked from here. It is not replaced by another one.",
+    "sportybet_only": "The rules of this market were only compared with SportyBet's. Remove it, or choose SportyBet Ghana.",
     "duplicate_match": "Another pick is from the same match. Keep only one.",
     "kickoff_unknown": "The kick-off time is missing, so the fixture can't be checked.",
     "expired": "This match has started.",
@@ -340,7 +342,7 @@ def legs_from_pool(keys: Iterable[str], pool: pd.DataFrame, now: datetime | None
         pairs = [_pair(M.sportybet_match(r["sport"], r["match"])), _pair(r["sb_match"])]
         names = tuple(dict.fromkeys(p for p in pairs if p))
         if market is None or not names:
-            problems.append(Problem(r["key"], title, REASONS["unsupported_market"]))
+            problems.append(Problem(r["key"], title, B.why_not(r["side"]) or REASONS["unsupported_market"]))
             continue
         legs.append(Leg(r["key"], r["side"], title, str(shown.get("competition") or ""), str(shown.get("market") or ""),
                         pd.Timestamp(r["t"]), names, PROVIDER_SPORT[r["sport"]], *market, prob=r["model_prob"],
@@ -351,6 +353,9 @@ def legs_from_pool(keys: Iterable[str], pool: pd.DataFrame, now: datetime | None
 def _legs(keys: Iterable[str], pool: pd.DataFrame, bookmaker: str, now: datetime) -> tuple[list[Leg], list[Problem]]:
     """``legs_from_pool`` with the names in the order in which this bookmaker is asked for them."""
     legs, problems = legs_from_pool(keys, pool, now)
+    if bookmaker != SPORTYBET and (rules := [x for x in legs if B.checked_at_sportybet_only(x.side)]):
+        problems = [*problems, *(Problem(x.key, x.match, REASONS["sportybet_only"]) for x in rules)]
+        legs = [x for x in legs if x not in rules]
     if bookmaker == SPORTYBET:                                            # its own names first: the other spelling costs a lookup more
         legs = [replace(x, names=x.names[::-1]) for x in legs]
     return legs, problems

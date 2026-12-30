@@ -130,7 +130,7 @@ class Provider:
             {"query": q["q"], "events": [self.event(q)], "has_more": False, "next_offset": None} for q in body["queries"]]}
 
     def item(self, i, p, **changes):
-        sport, period, stat, kind, subject = p["key"].split(":")
+        sport, period, stat, kind, *_, subject = p["key"].split(":")
         return {"index": i, "status": "resolved", "requested": f"{p['home_team']} vs {p['away_team']}",
                 "event": {"id": p["event_id"], "home": p["home_team"], "away": p["away_team"], "league": p["league"],
                           "kickoff": p["kickoff"]},
