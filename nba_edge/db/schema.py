@@ -683,6 +683,7 @@ CREATE TABLE IF NOT EXISTS match_facts (
     league     TEXT NOT NULL,
     game_id    TEXT NOT NULL,
     facts      BLOB NOT NULL,
+    counts     TEXT NOT NULL,                    -- corners, cards and so on of both teams, null where not known (JSON)
     fetched_at TEXT NOT NULL,
     PRIMARY KEY (league, game_id)
 );

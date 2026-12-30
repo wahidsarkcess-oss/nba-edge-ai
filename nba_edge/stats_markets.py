@@ -1,8 +1,9 @@
 """Football markets on what happens in a match besides its score: corners, cards, shots, when the goals fall, and players.
 
 Where a chance comes from
-  Goal times   from the chance of every final score (``football_markets.grid``, which agrees with the chances the app shows) and from how the
-               goals of past matches are spread over the minutes (``goal_times``).
+  Goal times   from the chance of every final score (``football_markets.grid``, which agrees with the chances the app shows), moved a little when
+               matches lately had more or fewer goals than expected, and from how the goals of past matches are spread over the minutes
+               (``goal_times``).
   Corners, cards, shots   from how many each team should have in this match (``stats_model``) and how much matches differ (``counts``).
   Players      from what a regular starter did in the matches started lately (``stats_model``).
 The numbers for a match are worked out once by the football update, together with the result prediction, and stored with their date
@@ -45,7 +46,8 @@ class Before:
     final score; ``share``: the part of the goals that falls in the first half."""
 
     def __init__(self, numbers: dict, grid: np.ndarray | None, share: float):
-        self.numbers, self.grid, self.share = numbers, grid, min(share + T.LATER, 0.65)
+        self.numbers, self.share = numbers, min(share + T.LATER, 0.65)
+        self.grid = None if grid is None else T.with_more(grid, numbers.get("more_goals", 1.0))
 
     @cached_property
     def goals(self) -> np.ndarray:
@@ -358,7 +360,7 @@ def _players() -> Iterable[Player]:
                  lambda b, m: min(1.0, float(np.prod([M.count_tail(m["sot"] * M.FACTOR[f"sot{h}"], M.SIZE["sot"], 1) for h in (1, 2)])) * M.FACTOR["each"]),
                  lambda a, p: _if(_his_shots(a, p), lambda n: n[1] > 0 and n[2] > 0))
     yield from _at_least("fouls", "Player Fouls", "fouls", "fouls", (1, 2, 3), "players")
-    yield from _at_least("offsides", "Player Offsides", "offsides", "offsides", (1, 2), "players")
+    yield from _at_least("offsides", "Player Offsides", "offsides", "offsides", (1, 2), "offsides")
     yield from _at_least("saves", "Player Saves", "saves", "saves", range(1, 7), "players")
     yield Player("card", CARDS, "Player to Be Carded", "{player}", "{player} to get a card", "cards", lambda b, m: float(M.count_tail(m["card"], M.SIZE["card"], 1)),
                  lambda a, p: M.did(p, "card") > 0)

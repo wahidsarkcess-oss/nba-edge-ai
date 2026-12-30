@@ -13,6 +13,7 @@ import os
 from collections.abc import Iterable, Sequence
 
 import numpy as np
+import pandas as pd
 from scipy.special import gammaln
 
 from nba_edge.leagues.model import Params
@@ -37,6 +38,7 @@ SPREAD = {"corners": (60.64, 13.0, 0.0), "bookings": (31.97, 1e4, 0.6), "yellow"
 MOST = {"corners": 26, "bookings": 22, "yellow": 16, "red": 8, "shots": 60, "sot": 30}
 FIRST_HALF = {"corners": (0.474, 0.07), "bookings": (0.337, 0.09)}              # part that falls in it, and how much matches differ in that
 PENALTY = (0.212, 0.151, 200)   # penalties awarded and scored per match, and how many matches that is worth against the league's own number
+LATELY_DAYS, PLAYER_DAYS, LEVEL_PULL = 90, 270, 150   # see ``Levels``; the pull is in matches
 FEW_GOALS = 0.2                 # expected goals below this count as this many
 
 
@@ -47,6 +49,41 @@ def expected(what: str, home: float, away: float, league_home: float, league_awa
         w = TEAM_WEIGHTS[what]
         return float(np.exp(w[0] + w[1:6] @ x + w[6] * at_home))
     return [one(home, away, league_home, home_goals, away_goals, 1), one(away, home, league_away, away_goals, home_goals, 0)]
+
+
+class Levels:
+    """How the numbers of a league changed lately. The ratings look back a year, but a season can bring more shots or fewer cards everywhere:
+    from June to October 2026 matches went from 25 to 28 shots. So what they expect is multiplied with: the average of the last ``LATELY_DAYS``
+    days, divided by the average that the ratings start from. A league's own ratio is pulled towards that of all leagues together."""
+
+    def __init__(self, d: pd.DataFrame, day: pd.Timestamp):
+        """``d``: one row per match before ``day`` with date, league and the counts of both teams (``leagues.match_stats.frame``)."""
+        self.all_, self.own, self.year = {}, {}, {}
+        d = d[d["date"] < day] if len(d) else d
+        if not len(d):
+            return
+        age = (day - d["date"]).dt.days.to_numpy(float)
+        for k in COUNTED:
+            n = (d[f"h_{k}"] + d[f"a_{k}"]).to_numpy(float)
+            ok, new = np.isfinite(n), age <= LATELY_DAYS
+            x = pd.DataFrame({"league": d["league"].to_numpy(), "n": n, "w": 0.5 ** (age / RATING.half_life)})
+            by = x[ok].assign(n=x["n"] * x["w"]).groupby("league")[["n", "w"]].sum()
+            late = x[ok & new].groupby("league")["n"].agg(["sum", "size"])
+            late["usual"] = by["n"] / by["w"]
+            late = late[late["usual"] > 0]
+            if late["size"].sum() < LEAGUE_GAMES:
+                continue
+            self.all_[k] = float(late["sum"].sum() / (late["size"] * late["usual"]).sum())
+            self.own[k] = ((late["sum"] / late["usual"] + LEVEL_PULL * self.all_[k]) / (late["size"] + LEVEL_PULL)).to_dict()
+            flat = x[ok & (age <= PLAYER_DAYS)].groupby("league")["n"].mean().reindex(late.index)
+            self.year[k] = float(late["sum"].sum() / (late["size"] * flat).sum())
+
+    def team(self, what: str, league: str) -> float:
+        return self.own.get(what, {}).get(league, self.all_.get(what, 1.0))
+
+    def player(self, what: str) -> float:
+        """The same for a player's own rate, which comes from about the last ``PLAYER_DAYS`` days."""
+        return self.year.get({"shots": "shots", "sot": "sot", "saves": "sot", "card": "yellow"}.get(what, ""), 1.0)
 
 
 def penalties(seen: Sequence[tuple[int, int]]) -> list[float]:
@@ -100,20 +137,29 @@ def did(p: list, what: str) -> int:
     return int(bool(p[DID["yellow"]] or p[DID["red"]])) if what == "card" else p[DID[what]] or 0
 
 
-def player(rows: Sequence[list], where: str, goals_for: float, goals_against: float) -> dict[str, float]:
+def without_offsides(p: list) -> list:
+    """The row of a match in which nobody's offsides were counted: until June 2026 half of the leagues had none."""
+    return [*p[:DID["offsides"]], None, *p[DID["offsides"] + 1:]]
+
+
+def player(rows: Sequence[list], where: str, goals_for: float, goals_against: float, levels: Levels | None = None) -> dict[str, float]:
     """{kind: how many to expect of it in the next match, after a start}. Saves only for a goalkeeper, and the rest only for the others."""
     x = np.log([goals_for, goals_against])
     out = {}
     for k, r in zip(RATED, rates(rows, BASE[where])):
         if (k == "saves") == (where == "G"):
             w = PLAYER_WEIGHTS[k]
-            out[k] = float(np.exp(w[0] + w[1] * np.log(r + 1e-3) + w[2:] @ x))
+            out[k] = float(np.exp(w[0] + w[1] * np.log(r + 1e-3) + w[2:] @ x)) * (levels.player(k) if levels else 1.0)
     return out
 
 
 def rates(rows: Sequence[list], usual: Sequence[float]) -> list[float]:
     """How often the player does each of ``RATED`` in a match, pulled towards what is ``usual`` in that position."""
-    return [(sum(did(p, k) for p in rows) + PULL * u) / (len(rows) + PULL) for k, u in zip(RATED, usual)]
+    out = []
+    for k, u in zip(RATED, usual):
+        some = [p for p in rows if p[DID["offsides"]] is not None] if k == "offsides" else rows
+        out.append((sum(did(p, k) for p in some) + PULL * u) / (len(some) + PULL))
+    return out
 
 
 def scored_with(history: Iterable[list], i: str, where: str) -> dict[str, float]:

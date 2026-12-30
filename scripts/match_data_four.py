@@ -18,7 +18,7 @@ from match_data_two import glm, grids, judge
 from nba_edge import goal_times as T
 from nba_edge import match_facts as A
 from nba_edge.stats_model import FEET as USUAL
-from nba_edge.stats_model import KEEP, RATED, count_tail, did, position, rates, regular, scored_with
+from nba_edge.stats_model import KEEP, RATED, count_tail, did, position, rates, regular, scored_with, without_offsides
 
 SPLIT = "2025-11-01"
 FEET = {"header": "h", "right": "r", "left": "l"}
@@ -26,6 +26,7 @@ FEET = {"header": "h", "right": "r", "left": "l"}
 
 def rows_of(d):
     base, rows, used = defaultdict(lambda: np.zeros(len(RATED) + 1)), [], Counter()
+    flagged = defaultdict(lambda: np.zeros(2))
     seen, how = defaultdict(lambda: deque(maxlen=KEEP)), defaultdict(lambda: deque(maxlen=KEEP))
     feet = defaultdict(Counter)
     for r in d.itertuples():                                  # the usual shares by position, from the first part only
@@ -41,6 +42,8 @@ def rows_of(d):
         f = r.x
         if A.count(f, "shots") is None or not (who := A.players(f)):
             continue
+        flags = A.count(f, "offsides") is not None
+        who = who if flags else {i: without_offsides(p) for i, p in who.items()}
         g, c = A.goals(f, r.hs, r.as_), A.cards(f)
         scored = [x for x in g or [] if x[3] != "GO"]
         on = {}
@@ -54,10 +57,11 @@ def rows_of(d):
                     if i not in who or not who[i][3]:
                         continue
                     p, pos = who[i], position(mine)
-                    a = base[pos]
+                    a = base[pos].copy()
+                    a[RATED.index("offsides")] = flagged[pos][0] / max(flagged[pos][1], 1) * a[-1]
                     x = {"day": r.day, "lg": r.lg, "pos": pos, "n": len(mine), "own": own, "other": other, "home": side == "home", "i": r.Index, "side": side}
                     x |= {f"r_{k}": v for k, v in zip(RATED, rates(mine, a[:-1] / max(a[-1], 1)))}
-                    x |= {f"y_{k}": did(p, k) for k in RATED} | {"minutes_known": g is not None, "cards_known": c is not None}
+                    x |= {f"y_{k}": did(p, k) if flags or k != "offsides" else np.nan for k in RATED} | {"minutes_known": g is not None, "cards_known": c is not None}
                     x |= {f"f_{k}": v for k, v in scored_with(how[t], i, pos).items()}
                     if g is not None:
                         his = [z for z in scored if z[4] and z[4][0] == i]
@@ -78,6 +82,9 @@ def rows_of(d):
                 used[p[4]] += p[3]
                 if p[3]:
                     base[position([p])] += np.r_[[did(p, k) for k in RATED], 1]
+                    if flags:
+                        flagged[position([p])] += np.r_[did(p, "offsides"), 1]
+    print("BASE offsides", {k: round(v[0] / v[1], 4) for k, v in flagged.items()})
     print("positions of starters", dict(used.most_common(40)))
     print("BASE", {k: (v[:-1] / v[-1]).round(4).tolist() for k, v in base.items()}, {k: int(v[-1]) for k, v in base.items()})
     return pd.DataFrame(rows)

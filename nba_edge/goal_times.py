@@ -40,6 +40,20 @@ def totals(g: np.ndarray) -> np.ndarray:
     return np.bincount((h + a).ravel(), g.ravel())
 
 
+def with_more(g: np.ndarray, level: float) -> np.ndarray:
+    """The chances of the final scores with ``level`` times as many goals on average, and otherwise as near to these as can be."""
+    if abs(level - 1) < 1e-6:
+        return g
+    h, a = np.indices(g.shape)
+    n, want = h + a, level * float((g * (h + a)).sum())
+    low, high = 0.5, 2.0
+    for _ in range(40):
+        mid = (low + high) / 2
+        x = g * mid ** n
+        low, high = (mid, high) if float((x * n).sum() / x.sum()) < want else (low, mid)
+    return x / x.sum()
+
+
 def at_least(goals: np.ndarray, q: float, n: int = 1) -> float:
     """P(n or more goals in a period), from P(0, 1, 2... goals) in the match and the period's part ``q`` of them. ``n`` is 1 or 2."""
     k = np.arange(len(goals))

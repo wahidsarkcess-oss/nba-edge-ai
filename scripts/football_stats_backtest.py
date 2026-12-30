@@ -25,6 +25,7 @@ import sys
 import warnings
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -69,17 +70,38 @@ def before(name: str, db: Path, since: str) -> dict[str, tuple]:
     return out
 
 
-def leagues(job: tuple[list[str], Path, Path, str, str]) -> dict[str, tuple[list, list]]:
+def _expected(job: tuple[str, Path, str]) -> dict[tuple[str, str], float]:
+    return {(job[0], i): x[0] + x[1] for i, x in before(*job).items()}
+
+
+def goals_levels(db: Path, path: Path, since: str) -> dict[str, float]:
+    """{first day of a week: ``match_stats.goals_level`` as known then}, from the predictions that ``before`` makes for earlier matches."""
+    games, start = load(path), str(pd.Timestamp(since) - pd.Timedelta(days=M.LATELY_DAYS + 7))[:10]
+    with ProcessPoolExecutor(4) as ex:
+        said = {k: v for x in ex.map(_expected, [(k, db, start) for k in sorted({g["league"] for g in games})]) for k, v in x.items()}
+    d = pd.DataFrame([(pd.Timestamp(g["game_date"]), g["home_score"] + g["away_score"], said[g["league"], g["game_id"]]) for g in games
+                      if (g["league"], g["game_id"]) in said], columns=["date", "scored", "expected"])
+    out = {}
+    for week in pd.date_range(pd.Timestamp(since).to_period("W").start_time, max(d["date"].max(), pd.Timestamp(since)), freq="7D"):
+        x = d[(d["date"] < week) & (d["date"] >= week - pd.Timedelta(days=M.LATELY_DAYS))]
+        out[str(week)[:10]] = match_stats.goals_level(float(x["scored"].sum()), float(x["expected"].sum()))
+    print("goals for every expected one:", {k: round(v, 3) for k, v in list(out.items())[::4]})
+    return out
+
+
+def leagues(job: tuple[list[str], Path, Path, str, str, dict]) -> dict[str, tuple[list, list]]:
     """{code, or kind of player pick: (stated chances, won)} for the matches of these competitions."""
     warnings.filterwarnings("ignore")
-    names, db, path, since, until = job
+    names, db, path, since, until, more = job
     games = load(path)
     teams, out, unknown = defaultdict(list), defaultdict(lambda: ([], [])), defaultdict(int)
     mine = {k: [g for g in games if g["league"] == k and (g["facts"]["pl"] or g["facts"]["ev"])] for k in names}
-    count = {k: match_stats.frame(v) for k, v in mine.items()}
+    everything = match_stats.frame([g for g in games if g["facts"]["pl"] or g["facts"]["ev"]])       # in the order of their days
+    count = {k: everything[everything["league"] == k] for k in names}
     known = {k: before(k, db, since) for k in names}
     day, waiting, at = "", [], defaultdict(int)
     rated: dict = {}
+    level = lru_cache(maxsize=None)(lambda week: M.Levels(everything[everything["date"] >= week - pd.Timedelta(days=match_stats.DAYS)], week))
     for g in games:
         if g["game_date"] != day:                                     # what a team did on a day is known from the next one on
             for team, x in waiting:
@@ -93,13 +115,13 @@ def leagues(job: tuple[list[str], Path, Path, str, str]) -> dict[str, tuple[list
             week = pd.Timestamp(day).to_period("W").start_time
             if rated.get(name, (None,))[0] != week:
                 past = [x for x in all_[max(0, at[name] - 700):at[name]] if x["game_date"] < str(week)[:10]]
-                rated[name] = week, match_stats.Teams(count[name], week, g["season"]), match_stats.checked(past), match_stats.penalty_rates(past)
+                rated[name] = week, match_stats.Teams(count[name], week, g["season"], level(week), name), match_stats.checked(past), match_stats.penalty_rates(past)
             _, ratings, can, penalties = rated[name]
             home, away, shown = known[name][g["game_id"]]
             grid = F.grid(home, away, shown)
             if can and grid is not None:
                 numbers = match_stats.numbers(ratings, can, penalties, g["home_id"], g["away_id"], int(g["neutral"]), home, away,
-                                              {"home": teams[g["home_id"]], "away": teams[g["away_id"]]})
+                                              {"home": teams[g["home_id"]], "away": teams[g["away_id"]]}, more[str(week)[:10]])
                 for code, (_, p) in S.offers(S.Before(numbers, grid, F.first_half_share(grid, shown["h1o05"])), every=True).items():
                     said, kind = S.result(code, g["home_score"], g["away_score"], g["facts"]), S.parse(code)
                     k = f"player {kind[0].kind}" if kind else code
@@ -118,8 +140,9 @@ def table(db: Path, path: Path, since: str, until: str) -> pd.DataFrame:
     jobs = [[], [], [], []]
     for k in sizes.index:                                             # the big ones spread over four processes
         min(jobs, key=lambda x: sum(sizes[i] for i in x)).append(k)
+    more = goals_levels(db, path, since)
     with ProcessPoolExecutor(4) as ex:
-        got = list(ex.map(leagues, [(x, db, path, since, until) for x in jobs]))
+        got = list(ex.map(leagues, [(x, db, path, since, until, more) for x in jobs]))
     rows = []
     for k in [m.code for m in S.ALL] + [f"player {x}" for x in S.EVERY_PLAYER]:
         x = [z[k] for z in got if k in z]
