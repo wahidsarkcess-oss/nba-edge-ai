@@ -12,7 +12,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from nba_edge import accumulator as A
-from nba_edge import booking_markets as B
+from nba_edge import code_markets as B
 from nba_edge import football_coverage as C
 from nba_edge import football_markets as F
 from nba_edge import linked_legs as L

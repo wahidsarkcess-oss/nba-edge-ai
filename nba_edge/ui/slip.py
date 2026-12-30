@@ -20,7 +20,7 @@ import pandas as pd
 import streamlit as st
 from streamlit.errors import StreamlitPageNotFoundError
 
-from nba_edge import booking_markets as B
+from nba_edge import code_markets as B
 from nba_edge import more_football as F
 from nba_edge import mixed_slip as M
 from nba_edge import share
@@ -90,7 +90,7 @@ def sport(key: str) -> str | None:
 
 def bookable(keys: Iterable[str]) -> list[str]:
     """Those of these legs whose sport has booking codes. Whether the bookmaker has the match is only known after the check. Of the other
-    football markets only those have codes whose name at the provider is known (``booking_markets``). None is guessed."""
+    football markets only those have codes whose name at the provider is known (``code_markets``). None is guessed."""
     return [k for k in keys if sport(k) in CODES and not no_code(k.rpartition(":")[2])]
 
 

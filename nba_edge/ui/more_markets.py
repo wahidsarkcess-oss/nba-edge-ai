@@ -12,7 +12,7 @@ import os
 import pandas as pd
 import streamlit as st
 
-from nba_edge import booking_markets as B
+from nba_edge import code_markets as B
 from nba_edge import football_coverage as C
 from nba_edge import more_football as F
 from nba_edge import sportybet_names as N

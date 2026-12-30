@@ -44,7 +44,7 @@ from itertools import islice, product
 import pandas as pd
 
 from nba_edge import accumulator as A
-from nba_edge import booking_markets as B
+from nba_edge import code_markets as B
 from nba_edge import mixed_slip as M
 from nba_edge import sportybet_names as N
 from nba_edge.booking import client as C

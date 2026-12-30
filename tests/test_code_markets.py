@@ -1,4 +1,4 @@
-"""Booking codes for the other football markets (nba_edge.booking_markets): only exact matches in the provider's own list, each read back
+"""Booking codes for the other football markets (nba_edge.code_markets): only exact matches in the provider's own list, each read back
 here in the provider's words, and everything else refused with a reason. The stand-in provider only: no network, no key, no credit."""
 
 import itertools
@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from nba_edge import booking_markets as B
+from nba_edge import code_markets as B
 from nba_edge import football_coverage as C
 from nba_edge import football_markets as G
 from nba_edge import stats_markets as S

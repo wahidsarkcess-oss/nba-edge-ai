@@ -392,7 +392,7 @@ The app therefore checks the odds itself right before it asks for the code, and 
 
 **The other football markets** (scores, halves, corners, shots and so on, read on 2026-12-30). The provider's public list of markets needs no key
 and costs nothing. It has 954 entries now. A pick is only sent if an entry has the same meaning, the same part of the match and the same
-line (`nba_edge/booking_markets.py`). That is so for 361 picks of a match, in 51 of the 106 newer markets. These are refused, each with its reason:
+line (`nba_edge/code_markets.py`). That is so for 361 picks of a match, in 51 of the 106 newer markets. These are refused, each with its reason:
 
 * **Handicaps:** the list doesn't say whose handicap the line is, or how one is written. The app could end up on the wrong side.
 * **Cards of a team or a half:** there are two card counts in the list, "cards" and "booking points". It doesn't say which one counts a
