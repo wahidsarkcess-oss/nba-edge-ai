@@ -10,9 +10,10 @@ A market passes if all three hold, the same limits as for the goal markets, set 
   * the chances are not worse than always stating the market's own average (Brier score, at most 0.5% worse)
 and it was shown for at least 500 matches or players.
 
-The weights in ``stats_model`` and ``goal_times`` were chosen on matches before July 2026. The matches since then were kept apart for one
-final run. The facts of past matches come from ESPN's free match summaries, one line of JSON per match as ``match_facts.small`` makes them:
-the app's own database only has them once it has collected them.
+The weights in ``stats_model`` and ``goal_times`` were chosen on matches before July 2026. The matches since then were kept apart. They were
+looked at twice: the first run showed that matches had changed, and ``stats_model.Levels`` came from that. The facts of past
+matches come from ESPN's free match summaries, one line of JSON per match as ``match_facts.small`` makes them: the app's own database only
+has them once it has collected them.
 
 Usage: python scripts/football_stats_backtest.py nba_edge.db matches.jsonl.gz [first day, 2026-07-01] [day after the last]
 """
@@ -37,6 +38,7 @@ from football_markets_backtest import LEARN, MIN_GAMES, SHOWN, judge
 
 from nba_edge import football_markets as F
 from nba_edge import match_facts as A
+from nba_edge import match_facts as MF
 from nba_edge import stats_markets as S
 from nba_edge import stats_model as M
 from nba_edge.leagues import goals, match_stats, model, store
@@ -120,10 +122,14 @@ def leagues(job: tuple[list[str], Path, Path, str, str, dict]) -> dict[str, tupl
             home, away, shown = known[name][g["game_id"]]
             grid = F.grid(home, away, shown)
             if can and grid is not None:
+                played = MF.players(g["facts"])
                 numbers = match_stats.numbers(ratings, can, penalties, g["home_id"], g["away_id"], int(g["neutral"]), home, away,
                                               {"home": teams[g["home_id"]], "away": teams[g["away_id"]]}, more[str(week)[:10]])
                 for code, (_, p) in S.offers(S.Before(numbers, grid, F.first_half_share(grid, shown["h1o05"])), every=True).items():
-                    said, kind = S.result(code, g["home_score"], g["away_score"], g["facts"]), S.parse(code)
+                    kind = S.parse(code)
+                    if kind and (played.get(kind[1]) or [0] * 4)[3] != 1:            # the chance is for a match that the player starts
+                        continue
+                    said = S.result(code, g["home_score"], g["away_score"], g["facts"])
                     k = f"player {kind[0].kind}" if kind else code
                     if said in ("won", "lost"):
                         out[k][0].append(p)
