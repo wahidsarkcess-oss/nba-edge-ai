@@ -198,8 +198,10 @@ def _asks(text):
 THINGS = (("NBA", "sport"), ("La Liga", "league"), ("Arsenal", "team"), ("Spain", "country"), ("draws", "market"))
 
 
-@pytest.mark.parametrize("said", ["any {noun} but {x}", "every {noun} but {x}", "all {noun}s but {x}", "any {noun} except {x}", "all {noun}s except {x}", "every {noun} apart from {x}", "all {noun}s other than {x}",
-                                  "everything but {x}", "everything except {x}", "anything except for {x}", "all but {x}", "all games but {x}", "any pick except {x}", "enough of {x}", "i had enough of {x}"])
+@pytest.mark.parametrize("said", [
+    "any {noun} but {x}", "every {noun} but {x}", "all {noun}s but {x}", "any {noun} except {x}", "all {noun}s except {x}",
+    "every {noun} apart from {x}", "all {noun}s other than {x}", "everything but {x}", "everything except {x}", "anything except for {x}",
+    "all but {x}", "all games but {x}", "any pick except {x}", "enough of {x}", "i had enough of {x}"])
 def test_everything_but(said):
     """"Any league but La Liga" leaves La Liga out. Before, it was the only league of the list."""
     for x, noun in THINGS:
@@ -214,9 +216,12 @@ def test_short_words_for_no(no):
         assert _asks(f"5 legs, {no} {x}") == _asks(f"5 legs without {x}"), (no, x)
 
 
-@pytest.mark.parametrize("said", ["nothing but {x}", "nothing except {x}", "no {noun} but {x}", "no {noun} except {x}", "no {noun}s other than {x}", "no other {noun} than {x}", "without any {noun} but {x}", "none but {x}",
-                                  "remove everything except {x}", "remove all but {x}", "drop everything but {x}", "get rid of all {noun}s except {x}", "without anything but {x}", "ignore everything but {x}", "skip all {noun}s except {x}",
-                                  "leave out everything except {x}", "exclude everything apart from {x}", "i don't want anything but {x}", "don't show me anything except {x}", "don't give me any {noun} other than {x}"])
+@pytest.mark.parametrize("said", [
+    "nothing but {x}", "nothing except {x}", "no {noun} but {x}", "no {noun} except {x}", "no {noun}s other than {x}", "no other {noun} than {x}",
+    "without any {noun} but {x}", "none but {x}", "remove everything except {x}", "remove all but {x}", "drop everything but {x}",
+    "get rid of all {noun}s except {x}", "without anything but {x}", "ignore everything but {x}", "skip all {noun}s except {x}",
+    "leave out everything except {x}", "exclude everything apart from {x}", "i don't want anything but {x}", "don't show me anything except {x}",
+    "don't give me any {noun} other than {x}"])
 def test_nothing_but(said):
     """And the other way round: these ask for that alone."""
     for x, noun in THINGS:
