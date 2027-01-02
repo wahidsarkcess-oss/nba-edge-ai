@@ -357,6 +357,23 @@ _UNSUPPORTED_MARKETS = (
     # "booking code" / "booking id" name a saved slip, not the cards market
     (r"\bcards?\b|\bbookings?\b(?!\s+(?:codes?|ids?|numbers?|refs?|references?)\b)", "Cards"),
     (r"\b(?:home|away)\s+team\s+(?:goals|totals?|over|under)\b|\bteam\s+(?:goals|totals?)\b", "Team goals"),
+    # other markets SportyBet has: without these a request for them would be filled with the ordinary picks
+    (r"\b(?:(?:asian|european)\s+)?handicaps?\b|(?<!the\s)\b(?:points?\s+)?spreads?\b|\b(?:against|cover(?:s|ing)?)\s+the\s+spread\b",
+     "Handicap"),
+    (r"\b(?:correct|exact)\s+(?:scores?|goals)\b", "Correct score"),
+    (r"\bodds?\s*(?:/|-|or|and)\s*evens?\b|\bevens?\s*(?:/|-|or|and)\s*odds?\b", "Odd or even"),
+    (r"\bwin(?:s|ning)?\s+(?:either|both|at\s+least\s+one)\s+hal(?:f|ves)\b", "Win either half"),
+    (r"\b(?:highest|most)\s+scoring\s+half\b|\b(?:second|2nd)[-\s]half\b", "Second half"),
+    (r"\bclean\s+sheets?\b|\bwin(?:s|ning)?\s+to\s+nil\b", "Clean sheet"),
+    (r"\b(?:(?:any\s?time|first|1st|last)\s+)?(?:goal\s?)?scorers?\b", "Goalscorer"),
+    (r"\bmulti[-\s]?goals?\b", "Multigoal"),
+    (r"\b[12]\s?up\b(?!\s+to\b)", "1UP or 2UP"),
+    (r"\b(?:total\s+)?shots?\s+(?:on|off)\s+(?:target|goal)\b|\btotal\s+shots\b", "Shots on target"),
+    (r"\boff\s?sides?\b", "Offside"),
+    (r"\bpenalt(?:y|ies)\b", "Penalty"),
+    (r"\bplayer\s+(?:props?|points?|assists?|rebounds?|goals?|specials?)\b|\bprops\b|\b(?:double|triple)[-\s]doubles?\b"
+     r"|\b(?:three|3)[-\s]pointers?\b", "Player prop"),
+    (r"\b(?:(?:first|1st|second|2nd|third|3rd|fourth|4th|last)[-\s])?(?:quarters?|qtrs?)\b(?![-\s]?finals?\b)", "Quarter"),
 )
 _PROB_BEFORE = r"(?:probability|chance|confidence|likelihood)\s+(?:of\s+)?$"
 # words that leave something out. A market to leave out is read by ``_markets_out``; what it cannot place is asked about
@@ -412,7 +429,8 @@ def _football_markets(t: _Text, asks: list) -> list:
     for pattern, name in _UNSUPPORTED_MARKETS:
         if t.take(pattern):
             asks.append(f"{name} is not a market in the stored predictions, so no selections can be given for it and "
-                        f"no other market was used instead. Available football markets: {supported}.")
+                        f"no other market was used instead. Available football markets: {supported}. Basketball has the match "
+                        "winners, and over/under points for college games.")
     for m in t.take(r"\b(?:a\s+)?goals?\s+before\s+half[-\s]?time\b"):
         add("goals_" + C.GOAL_LINES[("first_half", "over", 0.5)], m)
     line = r"(?P<x>\d+(?:\.\d+)?)"
@@ -478,6 +496,12 @@ def _football_markets(t: _Text, asks: list) -> list:
             add(key, m)
     for m in t.take(r"\b1x2\b|\b(?:full[-\s]?time|match|ft)\s+results?\b")[:1]:
         add("result", m)
+    # "football totals", "NBA total points": another name for over/under, unless a line of it was read ("over 2.5 total goals")
+    totals = t.take(r"\btotal\s+(?:goals|points)\b|\b(?:goals?|points?)\s+totals?\b|\btotals\b")
+    if totals and not out and not asks:
+        add("over_under", totals[0])
+    if t.take(r"\b(?:first|1st)[-\s]half\b"):
+        asks.append("First-half picks are only over 0.5 goals. Say 'first half over 0.5 goals' to get those.")
     return out
 
 
@@ -839,12 +863,19 @@ def _sports_out(t: _Text, names: NM.Catalog | None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(_sport(w) for m in taken for w in re.findall(_ANY_SPORT, m.group("sports"))))
 
 
+# "not tomorrow", "no evening games"
+_NOT_THEN = (r"\b(?:not|no|without|except(?:\s+for)?|excluding|skip|avoid|nothing|don'?t\s+want)\s+(?:(?:any|the|for|in|on|at|this|early|late)\s+)*"
+             r"(?:today|tonight|tomorrow|mornings?|afternoons?|evenings?|nights?)\b(?:\s+(?:games?|match(?:es)?|picks?|kick[-\s]?offs?))?")
+
+
 def _read(t: _Text, names: NM.Catalog | None, new_acca: bool = True) -> _Said:
     """Every field that a text names, by the rules of a request; what was read is blanked in ``t``."""
     said = _Said()
     v, asks, notes = said.v, said.asks, t.notes
 
     # ---- the time of day, before its numbers are taken for anything else
+    if t.take(_NOT_THEN):
+        asks.append("I can't leave out a day or a time of day. Please say when the matches should be, for example 'tomorrow' or 'after 6pm'.")
     hours = H.read(t.s)
     for a, b in hours.spans:
         t.blank(a, b)

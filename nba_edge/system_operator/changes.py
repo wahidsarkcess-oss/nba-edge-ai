@@ -11,6 +11,7 @@ No pick is changed, made up or chosen in another way, and what cannot be read fo
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import re
 from dataclasses import dataclass, field, fields, replace
@@ -42,8 +43,8 @@ class Change:
     """What a text means for the list: ``constraints`` to retrieve it with, or ``ask`` (nothing changes; ``pending`` lets a
     short answer such as "2" complete the text), or ``action``: "undo" takes the last change back, "reset" goes back to the list
     as first asked for, "keep" leaves everything as it is. ``new`` is how many new picks the change asks for, of the kind ``of``;
-    ``swap`` when they take the places of others; ``only_out`` says how to take those out without new ones. ``none`` is what to say
-    when no pick is left."""
+    ``swap`` when they take the places of others; ``only_out`` says how to take those out without new ones, ``to_fill`` how to fill the
+    places that it leaves. ``none`` is what to say when no pick is left."""
     constraints: C.Constraints | None = None
     said: list[str] = field(default_factory=list)
     ask: str | None = None
@@ -53,10 +54,12 @@ class Change:
     of: str = ""
     swap: bool = False
     only_out: str = ""
+    to_fill: str = ""
     none: str = ""
     beats: float | None = None               # "higher odds": what the list is worth together, and the new one has to be worth more
     text: str = ""                           # what was read: an answer such as "2" as the change it completes ("2 more")
     unread: bool = False                     # nothing in the text could be read as a change
+    same: bool = False                       # read, but the list is like that already
 
 
 # ---------------------------------------------------------------- the words
@@ -91,22 +94,47 @@ _OTHERS = (rf"(?:(?:{_REPLACE}|refresh|shuffle|reshuffle)\s+(?:(?:them|it)\s+)?(
            r"every\s+(?:pick|leg|one)|them)|refresh|shuffle|reshuffle"
            rf"|(?:(?:some|a|an|the|all|completely|totally|entirely)\s+)*(?:other|others|different|new|fresh)(?:\s+{_THINGS})?"
            rf"|(?:something|anything)\s+(?:else|different|new)|another\s+(?:list|set|slip|acca|accumulator)|none\s+of\s+(?:these|those|them))")
-_BIT = r"(?:(?:a\s+(?:bit|little)|much|even|little|slightly|way)\s+)*"
-_SAFER = (rf"{_BIT}(?:safer|less\s+risky|lower\s+risk|less\s+risk|more\s+(?:secure|certain|likely)|surer|"
-          rf"likelier|(?:lower|smaller|shorter|less)\s+(?:odds|prices?))(?:\s+{_THINGS})?")
-_BOLDER = (rf"{_BIT}(?:riskier|more\s+risky?|higher\s+risk|(?:higher|bigger|better|larger|longer|more)\s+"
-           rf"(?:odds|prices?)|(?:increase|raise|boost)\s+(?:the\s+)?odds|pay(?:s|ing)?\s+more)(?:\s+{_THINGS})?")
+_BIT = r"(?:(?:a\s+(?:bit|little)|much|even|little|slightly|way|some(?:thing)?|any(?:thing)?)\s+)*"
+_SAFE_WORD = (rf"{_BIT}(?:safer|less\s+risky|lower\s+risk|less\s+risk|more\s+(?:secure|certain|likely)|surer|likelier|"
+              r"(?:lower|smaller|shorter|less)\s+(?:odds|prices?))")
+_BOLD_WORD = (rf"{_BIT}(?:riskier|more\s+risky?|higher\s+risk|(?:higher|bigger|better|larger|longer|more)\s+(?:odds|prices?)|"
+              r"(?:increase|raise|boost)\s+(?:the\s+)?odds|pay(?:s|ing)?\s+more)")
+_SAFER, _BOLDER = rf"{_SAFE_WORD}(?:\s+{_THINGS})?", rf"{_BOLD_WORD}(?:\s+{_THINGS})?"
 _MANY = rf"(?:(?:some|a\s+few|many|a\s+lot|lots|any|give\s+me|show\s+me|add|get\s+me|i\s+want|with)\s+)*(?:more|longer|bigger|extra)(?:\s+{_THINGS})?"
 _FEW = rf"(?:(?:make\s+it|a\s+few|some|with)\s+)*(?:fewer|less|shorter|smaller)(?:\s+{_THINGS})?"
-_FILLER = (r"(?:please|pls|plz|ok(?:ay)?|now|then|so|and|but|hey|hi|thanks?|thank\s+you|instead|for\s+me|give\s+me|show\s+me|get\s+me|send\s+me|"
-           r"find\s+me|can\s+you|could\s+you|would\s+you|i(?:'d)?\s+(?:want|need|would\s+like|like)(?:\s+(?:you\s+)?to)?|let'?s|try|"
-           rf"make|just|only|it|this|that|them|these|those|the|a|an|to|with|in|of|all|list|slip|too|as\s+well|also|(?!one\b){_NOUN})")
+# a wish that is worded as a question
+_ASKS_FOR = r"(?:(?:how|what)\s+about|(?:is|are)\s+there|do\s+you\s+have|have\s+you\s+got|(?:can|could|may)\s+(?:i|we)\s+(?:get|have|see))"
+_FILLER = (rf"(?:{_ASKS_FOR}|please|pls|plz|ok(?:ay)?|now|then|so|and|but|hey|hi|thanks?|thank\s+you|instead|for\s+me|give\s+me|show\s+me|get\s+me|"
+           r"send\s+me|find\s+me|can\s+you|could\s+you|would\s+you|i(?:'d)?\s+(?:want|need|would\s+like|like)(?:\s+(?:you\s+)?to)?|let'?s|try|"
+           rf"make|just|only|it|this|that|them|these|those|same|the|a|an|to|with|in|of|all|list|slip|too|as\s+well|also|(?!one\b){_NOUN})")
+# nothing to change
+_FINE = (r"(?:(?:that'?s|this\s+is|it'?s|looks?|sounds?|very|all|so|the|well|ok(?:ay)?|fine|good|great|nice|cool|perfect|super|excellent|alright|right|"
+         r"thanks?|thank\s+you|thx|cheers|sure|yes|yeah|no|nope|done|same|never\s*mind|nothing|it|job|much|lot|now|again)\b\s*)+|"
+         r"(?:i\s+)?(?:like|love|want)\s+(?:it|this|that|them)|"
+         r"(?:i(?:'ll|\s+will)?\s+)?(?:keep|leave)\s+(?:it|this|that|them|these|(?:them\s+)?all|everything|the\s+(?:list|picks))"
+         r"(?:\s+(?:all|like\s+(?:this|that)|as\s+(?:it|they)\s+(?:is|are)|alone))?")
+_WHEN = rf"(?:(?:some(?:thing)?|anything|a\s+bit|much|an?|only|with|at)\s+)*(?:earlier|later)(?:\s+(?:{_THINGS}|times?|kick-?\s?offs?))?"
+# "more NBA", "fewer wins", "a longer list for tomorrow": not "more than 2", "more likely" or "less odds"
+_SOME_MORE = (r"\s*(?:(?:(?:some|a\s+few|any|many|lots?\s+of|even|with)\s+)*(?P<way>more|extra|fewer|less)\s+"
+              r"(?!than\b|odds?\b|prices?\b|risk|secure|certain|likely)|"
+              r"(?:an?\s+|the\s+)?(?:longer|bigger|larger|shorter|smaller)\s+(?:list|slip|acca|accumulator|set)\s+)(?=\S)")
+_BOUND = (rf"(?:at\s+(?:most|least)|(?:(?:no|not)\s+)?(?:more|less|fewer)\s+than|(?:max|min)(?:imum)?(?:\s+of)?|up\s+to|not\s+(?:over|under))\s+"
+          rf"{_CARD}\b")
 # a slip of the user's own is not the list on the page
 _OWN_SLIP = (r"\b(?:my|saved)\b(?:\s+\S+){0,4}\s+(?:slips?|accas?|accumulators?)\b|\b(?:slip|acca|accumulator)s?\b(?:\s+\S+){0,3}\s+(?:i\s+)?saved\b|"
              r"\bbooking\s+codes?\b|\b(?:latest|last|newest)\s+(?:saved\s+)?(?:slip|acca|accumulator)\b")
 _INSTEAD = r"instead\s+of|in\s+place\s+of|in\s+(?:the\s+)?place\s+of|rather\s+than"
 _GONE = r"(?:(?P<is>is|was|are|were|got|has\s+been|have\s+been)\s+)?(?P<how>out|off|cancell?ed|postponed|called\s+off)"
-_NOT_HERE = r"(?:save|book|bet|stake|load|send|share|copy|place\s+(?:it|this|(?:a|the|my)\s+bet))\b"
+_NOT_HERE = (r"(?:save|book|bet|stake|load|send|share|copy|place\s+(?:it|this|(?:a|the|my)\s+bet))\b|(?:sporty\s*bet\s+|booking\s+)?codes?"
+             r"(?:\s+for\s+(?:it|this|that|them|these))?$")
+_BET_ON_IT = r"(?:(?:please|now|can\s+you|i\s+want\s+to|let'?s)\s+)*(?:bet|stake)\s+(?:on\b|it\b|this\b|that\b|them\b|these\b|\d)"
+# wishes for the whole list that stand inside another one: "safer picks from Spain", "other picks for tomorrow"
+_INSIDE = {"safer": _SAFE_WORD, "higher odds": _BOLD_WORD,
+           "other picks": r"(?:(?:completely|totally|entirely)\s+)*(?:(?:something|anything)\s+(?:else|different|new)|other|others|different|new|fresh)"}
+# what sets the number of picks or moves it, without saying of which kind
+_RESIZED = (rf"(?:make\s+{_LIST_WORD}|(?:{_REPLACE}|make|set|cut|reduce|shorten|trim|bring|extend|increase|raise|lower|expand|move|go)\s+"
+            rf"(?:{_LIST_WORD}\s+)?(?:back\s+)?(?:down\s+|up\s+)?(?:to|into))\s+(?:only\s+|just\s+)?{_CARD}\b{_NOT_COUNT}(?:\s+{_NOUN})?")
+_ALL_OF_IT = rf"(?:(?:{_REMOVE}|clear|empty)\s+(?:(?:them\s+)?all(?:\s+of\s+them)?|everything|the\s+(?:whole\s+|entire\s+)?list)|clear)"
 _STARTS = rf"\b(?P<verb>{_REPLACE}|{_REMOVE}|{_ADD}|{_KEEP})\b"
 
 
@@ -147,8 +175,11 @@ def _clean(text: str) -> str:
 
 def _bare(text: str) -> str:
     """A text without polite and empty words around it: "ok, make it safer please" -> "safer"."""
-    s = _clean(text)
-    while (x := re.sub(rf"^(?:{_FILLER})\s+(?=\S)|(?<=\S)\s+(?:{_FILLER})$", "", s)) != s:
+    return _core(_clean(text))
+
+
+def _core(s: str) -> str:
+    while (x := re.sub(rf"^(?:{_FILLER})\s+(?=\S)|(?<=\S)\s+(?:{_FILLER})$", "", s, flags=re.IGNORECASE)) != s:
         s = x
     return s
 
@@ -161,21 +192,98 @@ def is_change(text: str) -> bool:
     """Whether a text typed as a request can only mean a change to the list on the page: "without Belgium", "2 more", "replace
     number 3". What could be a request of its own ("5 NBA legs", "tomorrow", "over 1.5 goals") is not."""
     s = _clean(text)
-    if not s or len(s) > 200 or re.search(_OWN_SLIP, s) or re.search(r"\b(?:give|show|find|build|make)\s+me\s+(?:an?\s+)?\d", s):
+    if not s or len(s) > 200 or re.search(_OWN_SLIP, s) or re.search(
+            r"\b(?:give|show|find|build|make)\s+me\s+(?:an?\s+)?\d+\b(?!\s+(?:more|extra|fewer|less)\b)", s):
         return False
     if any(_is(p, text) for p in (_UNDO, _RESET, _OTHERS, _SAFER, _BOLDER, _MANY, _FEW)):
         return True
+    if len(parts := steps(text)) > 1:
+        return all(is_change(part) for part in parts)
     s = re.sub(r"^(?:(?:please|pls|ok(?:ay)?|now|and|then|but|so|can\s+you|could\s+you)\s+)+", "", s)
     more = rf"(?:give\s+me\s+|show\s+me\s+)?(?:another\b|{_CARD}\s+(?:more|less|fewer|extra)\b(?!\s+than))"
     own = r"\b\d{1,2}\s*-?\s*(?:legs?|folds?|picks?|selections?)\b"         # "remove NBA and give me 5 legs" is a request
-    return re.match(more, s) is not None or not re.search(own, s) and re.match(
-        rf"(?:{_REPLACE}|{_REMOVE}|{_KEEP}|{_WITHOUT}|no|not|add|also|make\s+(?:it|this|that|them))\b", s) is not None
+    return re.match(more, s) is not None or not re.search(own, s) and (re.match(
+        rf"(?:{_REPLACE}|{_REMOVE}|{_KEEP}|{_WITHOUT}|no|not|add|also|make\s+(?:it|this|that|them))\b", s) or
+        re.search(rf"\b(?:{_INSTEAD})\b", s)) is not None
+
+
+def steps(text: str, pending: dict | None = None) -> list[str]:
+    """The wishes of a text that are followed one after the other, because they go by the list as it is then: "without Belgium and 2 more"
+    -> ["without Belgium", "2 more"], "tomorrow but safer" -> ["tomorrow", "safer"]. Parts that are one wish stay together: "only NBA and
+    La Liga", "2 more, tomorrow", "without Belgium and add Arsenal"."""
+    raw = " ".join(str(text or "").split())
+    raw = (pending and _answered(raw, pending)) or raw
+    if re.search(_OWN_SLIP, _clean(raw)):
+        return [raw]
+    at, a = [], 0
+    for m in [*re.finditer(r"[,;&+]|\b(?:and|but|then)\b", raw, flags=re.IGNORECASE), None]:
+        b = m.start() if m else len(raw)
+        if re.fullmatch(rf"(?:(?:{_FILLER})\s*)*", _clean(raw[a:b])) is None:
+            at.append((a, b))
+        a = m.end() if m else b
+    out: list[tuple[int, int, str]] = []
+    for a, b in at:
+        kind = _wish(raw[a:b])
+        if out and kind == "more" and out[-1][2] == "" and re.search(_LIMITS, _clean(raw[out[-1][0]:a])) is None:
+            out[-1] = (out[-1][0], b, kind)                          # "NBA, 2 more"
+        elif out and out[-1][2] in _WITH[kind] and not (
+                kind == "" and out[-1][2] in ("add", "change") and re.search(_LIMITS, _clean(raw[a:b]))):
+            out[-1] = (out[-1][0], b, out[-1][2])
+        else:
+            out.append((a, b, kind))
+    wishes = [raw[a:b].strip() for a, b, _kind in out]
+    against = any(_is(_SAFER, x) for x in wishes) and any(_is(_BOLDER, x) for x in wishes)           # "safer but higher odds": asked about
+    return wishes if len(wishes) > 1 and not against else [raw]
+
+
+# days, times, odds and chances: what counts for a whole list
+_LIMITS = (r"\d\s*(?:%|odds?\b|am\b|pm\b)|\b(?:odds?|percent|today|tonight|tomorrow|days?|morning|afternoon|evening|night|weekend|any\s*time|"
+           r"before|after)\b")
+
+
+# a part of this sort -> the sorts of a part before it that it goes with
+_WITH = {"whole": (), "size": (), "more": (), "only": ("only",), "out": ("out", "add", "only", ""), "add": ("out", "add", "change"),
+         "change": ("out", "add", "change"), "count": ("add", "more", "only", "count", ""),
+         "": ("out", "add", "change", "more", "only", "count", "")}
+
+
+def _wish(part: str) -> str:
+    """The sort of wish that a part of a text is: "whole" ("safer", "other picks", "undo"), "size" ("make it 5"), "more" ("2 more NBA"),
+    "out" ("without ..."), "add", "change" ("remove", "replace", "keep"), "only", "count" ("3 from Spain"), or nothing of its own ("NBA",
+    "tomorrow", "3")."""
+    if any(_is(p, part) for p in (_SAFER, _BOLDER, _OTHERS, _UNDO, _RESET)):
+        return "whole"
+    if _is(_RESIZED, part) or re.fullmatch(rf"(?:only|just)\s+{_CARD}\b{_NOT_COUNT}(?:\s+{_NOUN})?", _clean(part)):
+        return "size"
+    s = re.sub(rf"^(?:(?:please|also|now|then|can\s+you|could\s+you|{_WANT}|add)\s+)+(?=\S)", "", _clean(part))
+    if re.match(rf"(?:another\b|{_CARD}\s+(?:more|extra|additional|fewer|less)\b(?!\s+than\b))", s):
+        return "more"
+    s = re.sub(rf"^(?:(?:please|also|now|then|can\s+you|could\s+you|{_WANT})\s+)+(?=\S)", "", _clean(part))
+    starts = {"out": rf"(?:{_WITHOUT}|no|not|don'?t)\b(?!\s+(?:more|less|before|after|below|under)\b)", "add": rf"(?:{_ADD})\b",
+              "change": rf"(?:{_REPLACE}|{_REMOVE}|{_KEEP})\b", "only": r"(?:only|just)\b",
+              "count": rf"{_CARD}\b{_NOT_COUNT}\s+(?!(?:{_NOUN}|and|or)\s*$|x\b)\S"}
+    return next((kind for kind, pattern in starts.items() if re.match(pattern, s)), "")
+
+
+def within(pending: dict | None, all_steps: list[str], i: int) -> dict | None:
+    """A question about step ``i`` of a text as a question about all of it, so that the answer completes the whole text."""
+    if pending is None or len(all_steps) == 1:
+        return pending
+
+    def whole(part: str) -> str:
+        return " and ".join([*all_steps[:i], part, *all_steps[i + 1:]])
+
+    return {**pending, "text": whole(pending["text"])} | ({"fill": whole(pending["fill"])} if "fill" in pending else {}) | \
+        ({"choices": [whole(x) for x in pending["choices"]]} if "choices" in pending else {})
 
 
 def is_question(text: str) -> bool:
-    """"How accurate are NBA picks?" is no wish for NBA picks."""
+    """"How accurate are NBA picks?" and "is Arsenal in it?" are no wish for a change; "how about Arsenal?" and "can you replace number
+    3?" are."""
     s = _clean(text)
-    return str(text).strip().endswith("?") or re.match(r"(?:how|why|what|when|who|which|where|is|are|was|were|does|do|did|has|have)\b", s) is not None
+    you = r"(?:you|i|we|they|he|she|it|the|these|those|this|that|any|my|your|all)\b"
+    return re.match(rf"(?:how|why|what|when|who|whose|which|where|is|are|was|were|will|does|did|has)\b|(?:do|have|had|should|would|could)\s+{you}", s) \
+        is not None and re.match(rf"(?:{_ASKS_FOR}|(?:could|would)\s+you)\b", s) is None
 
 
 # ---------------------------------------------------------------- the list while it is being changed
@@ -190,16 +298,19 @@ def named(c: C.Constraints) -> dict:
 class _Refused(Exception):
     """The change cannot be made; the message says why, or asks. ``pending``: see ``Change``."""
 
-    def __init__(self, message: str, pending: dict | None = None, unread: bool = False):
+    def __init__(self, message: str, pending: dict | None = None, unread: bool = False, same: bool = False):
         super().__init__(message)
-        self.pending, self.unread = pending, unread
+        self.pending, self.unread, self.same = pending, unread, same
 
 
 NONE_LEFT = "That would leave no pick. Say 'other picks' for a different list."
 
 
 def kind_in_words(key: str) -> str:
-    """"NBA", "football", "Spain - La Liga"."""
+    """"NBA", "football", "Spain - La Liga", and "Spain" for all leagues of a country."""
+    leagues = C.kind_label(key).split(", ")
+    if key.startswith("league:") and len(leagues) > 1 and len(countries := {name.split(" - ")[0] for name in leagues}) == 1:
+        return countries.pop()
     return C.kind_label(key).replace("Football", "football")
 
 
@@ -240,7 +351,7 @@ def suggestions(c: C.Constraints, n: int, pending: dict | None = None, rows: lis
     """Changes worth a button for a list of ``n`` picks, of which ``rows`` are drawn: the answers to an open question, ways to widen an
     empty list, or else the usual ones, as far as this list has them."""
     if pending is not None:
-        return {"number": ["1", "2", "3"], "yes": ["yes", "no"], "choice": pending.get("choices", [])}.get(pending["kind"], [])
+        return {"number": ["1", "2", "3"], "yes": ["yes", "no"]}.get(pending["kind"]) or pending.get("choices", [])
     if not n:
         return wider(c)
     out = []
@@ -270,11 +381,15 @@ def widen_hint(c: C.Constraints) -> str:
 class _Working:
     """The request while a change is applied: ``v`` holds the fields named so far, ``rows`` the picks still in the list."""
 
-    def __init__(self, c: C.Constraints, shown: list[dict]):
+    def __init__(self, c: C.Constraints, shown: list[dict], seen: list[dict] | None = None):
         self.before, self.v, self.rows = c, named(c), list(shown)
+        self.seen = self.rows[:] if seen is None else list(seen)     # the list on the page: its numbers are those the user means
         self.intent, self.any_odds = c.intent, c.any_odds
         self.stay = True                     # the picks of the list stay; False: it is put together anew
         self.new, self.of, self.swap, self.only_out, self.none = 0, "", False, "", ""       # see ``Change``
+        self.added: dict[str, int] = {}      # new picks of a kind, asked for so far
+        self.plus, self.opened = 0, 0        # new picks of any kind, and places that this change has emptied
+        self.left = 0                        # picks taken out for good, without new ones
         self.beats: float | None = None
         self.out: tuple[str, ...] = ()       # sports left out by this change
         self.said: list[str] = []
@@ -288,6 +403,10 @@ class _Working:
 
     def sports(self) -> tuple[str, ...]:
         return self.v.get("sports", C.SPORTS)
+
+    def place(self, r: dict) -> int:
+        """The number of a pick in the list that the user sees; 0 for one that is new since."""
+        return next((i for i, x in enumerate(self.seen, 1) if x["key"] == r["key"]), 0)
 
     def kinds(self) -> list[str]:
         """The kinds with a number of their own ("2 NBA and 1 football", or added since)."""
@@ -309,6 +428,17 @@ class _Working:
         return out
 
     # ---- numbers of picks
+    def _size(self) -> int:
+        """The number of picks after the change so far. What is added fills a place that the same change has emptied: "without Barcelona and
+        add Arsenal"."""
+        return len(self.rows) + self.plus + max(self.opened, sum(self.added.values()))
+
+    def _kinds_now(self) -> dict[str, int]:
+        counted = self._counted([*self.kinds(), *self.added])
+        for k, n in self.added.items():
+            counted[k] += n
+        return counted
+
     def _set(self, n: int, kinds: dict[str, int]) -> None:
         if not 1 <= n <= C.MAX_LEGS:
             raise _Refused(NONE_LEFT if n < 1 else f"An accumulator can have 1 to {C.MAX_LEGS} selections.")
@@ -330,7 +460,8 @@ class _Working:
             self.rows = list(matches.values())
         if 1 <= n < len(self.rows):
             self.rows = self.rows[:n]
-        self._set(n, self._counted(self.kinds()))
+        self._set(n, self._kinds_now())
+        self.opened, self.plus = 0, max(n - len(self.rows) - sum(self.added.values()), 0)
 
     def more(self, n: int) -> None:
         """"2 more", "1 fewer": of what fits the request."""
@@ -338,25 +469,25 @@ class _Working:
             raise _Refused("The list already has every pick that fits. Say 'make it 5' for the first five."
                            + widen_hint(self.before))
         self.new += max(n, 0)
-        self.set_size(len(self.rows) + n)
+        self.set_size(self._size() + n)
 
     def more_of(self, wanted: list[tuple[str, int]]) -> None:
         """"2 more NBA", "add Arsenal": picks of these kinds, beside those in the list."""
         if self.open:
             raise _Refused("The list has no number of picks yet: it shows every one that fits. Say for example 'make it 5' first, or 'add "
                            "NBA' to see those too.")
-        counted = self._counted([*self.kinds(), *(k for k, _n in wanted)])
         self.of = kind_in_words(wanted[0][0]) if len(wanted) == 1 and not self.new else ""
         for k, n in wanted:
-            counted[k] += n
+            self.added[k] = self.added.get(k, 0) + n
             self.new += n
-        self._set(len(self.rows) + sum(n for _k, n in wanted), counted)
+        self._set(self._size(), self._kinds_now())
 
-    def fewer_of(self, kind: str, n: int) -> None:
+    def fewer_of(self, kind: str, n: int) -> list[dict]:
         fits = [r for r in self.rows if C.counts_for(kind, r)]
         if n > len(fits):
             raise _Refused(f"The list has {len(fits) or 'no'} {kind_in_words(kind)} pick{'s' * (len(fits) != 1)}, so nothing was changed.")
         self.take_out(fits[-n:], refill=False)
+        return fits[-n:]
 
     def take_out(self, rows: list[dict], refill: bool) -> None:
         """Leaves the matches of some picks out. ``refill``: the next qualifying picks take their places."""
@@ -365,11 +496,11 @@ class _Working:
         if self.open:
             return
         if refill:
-            self.new, self.swap = self.new + len(rows), True
+            self.new, self.swap, self.opened = self.new + len(rows), True, self.opened + len(rows)
             return
-        if not self.rows:
+        if not self._size():
             raise _Refused(NONE_LEFT)
-        self.set_size(len(self.rows))
+        self._set(self._size(), self._kinds_now())
 
     # ---- filters
     def widen(self, x: dict) -> None:
@@ -436,8 +567,9 @@ class _Working:
             self.out = said.out
             if left != self.sports():
                 self.only_sports(left)
-        kinds = self.kinds()
+        kinds, n = self.kinds(), len(self.rows)
         self.rows = [r for r in self.rows if self._still(r)]
+        self.opened += n - len(self.rows)
         if gone := [k for k in kinds if not self._possible(k)]:            # the number of picks stays, for what is left
             self._set(self.v["count"], {k: n for k, n in self._counted(kinds).items() if k not in gone})
 
@@ -595,8 +727,8 @@ def _read(x: P._Text, names) -> P._Said:
     said = P._read(x, names)
     if said.refused or said.asks:
         ask = " ".join(dict.fromkeys([said.refused] if said.refused else said.asks))
-        which = re.match(r"'([^']+)' can mean ", ask)                       # "Miami": the answer is a name
-        raise _Refused(ask, {"kind": "name", "of": which[1]} if which else None)
+        which = re.match(r"'([^']+)' can mean (.+?)\. Which one ", ask)                       # "Miami": the answer is a name
+        raise _Refused(ask, {"kind": "name", "of": which[1], "with": re.split(r", | or ", which[2])} if which else None)
     return said
 
 
@@ -604,27 +736,75 @@ _KINDS = ("sports", "leagues", "teams", "matches", "markets")
 _OUT_KINDS = ("not_leagues", "not_teams", "not_markets")
 
 
-def _nothing(x: P._Text, words: str) -> _Refused:
-    """The text cannot be read; a misspelt name comes with a suggestion, which "yes" takes."""
-    hint = " ".join(n for n in x.notes if "Did you mean" in n)
-    near = re.search(r"'([^']+)'\.? .*Did you mean ([^?']+)\?", hint)
-    pending = {"kind": "yes", "of": near[1], "with": near[2]} if near and " or " not in near[2] else None
-    hint = f"Did you mean {near[2]}?" if near else HINT
+def _nothing(x: P._Text, words: str, rows: list[dict], name: bool = False) -> _Refused:
+    """The text cannot be read; a misspelt name comes with a suggestion, which "yes" takes. ``name``: the text has the place for one."""
+    hint, pending = HINT, None
+    if (near := _meant(x, rows)) is None:
+        unknown = [word for word in re.findall(r"[^\W\d_]{3,}", x.cased) if word.lower() not in NM._VOCAB and word.lower() in words.lower()]
+        if name and unknown:
+            return _Refused(f"I don't know '{' '.join(unknown)}' as a team, country or league, so nothing was changed. Please check the spelling.",
+                            unread=True)
+    else:
+        of, meant = near
+        hint = f"Did you mean {NM._listed(meant)}?"
+        pending = {"kind": "yes", "of": of, "with": meant[0]} if len(meant) == 1 else {"kind": "name", "of": of, "with": meant}
     return _Refused(f"I couldn't read '{' '.join(words.split())}' as a change to this list, so nothing was changed. {hint}", pending,
                     unread=True)
 
 
-def _by_words(rows: list[dict], text: str) -> list[dict]:
+def _meant(x: P._Text, rows: list[dict]) -> tuple[str, list[str]] | None:
+    """A misspelt name in a text, and what it may stand for: a team, country or league of the list, else one that the app knows."""
+    there = {" ".join(NM.words(name)): name for r in rows for match in (r["match"], N.row(r)["match"]) for name in
+             (*re.split(r"\s+(?:vs|@)\s+", str(match)), *str(r.get("competition") or "").split(" - "))}
+    at = [m.span() for m in re.finditer(r"[^\W_]+(?:['\u2019.][^\W_]+)*", x.cased)]
+    best, found = 0.0, None
+    for i, (a, _b) in enumerate(at):
+        for _a, b in at[i:i + 4]:
+            said = " ".join(NM.words(x.cased[a:b]))
+            if len(said) > 3 and (near := difflib.get_close_matches(said, there, 1, 0.8)) and near[0] != said and \
+                    (close := difflib.SequenceMatcher(None, near[0], said).ratio()) > best:
+                best, found = close, (x.cased[a:b], [there[near[0]]])
+    if found is None:
+        for word in re.findall(r"'([^']+)'", " ".join(n for n in x.notes if "Did you mean" in n)):
+            if (hint := re.search(r"Did you mean ([^?]+)\?", NM.suggest(word))) is not None:
+                return word, [name.strip("'") for name in re.split(r", | or ", hint[1])][:4]
+    return found
+
+
+def _two_wishes(left: str, raw: str, one_pick: bool = False) -> _Refused | None:
+    """"Safer picks from Spain" is two wishes, and "replace number 3 with a safer pick" is one that the app does not know: asked about
+    instead of following only a part. ``left``: what was not read."""
+    for wish, word in _INSIDE.items():
+        if re.search(rf"\b{word}\b(?!\s+than\b)", left) is None or (m := re.search(rf"\b{word}\b", raw, flags=re.IGNORECASE)) is None:
+            continue
+        rest = " ".join(f"{raw[:m.start()]} {raw[m.end():]}".split())
+        rest = re.sub(rf"\s+(?:with|for|by|to|into)(?:\s+(?:an?|the|some))?(?:\s+{_NOUN})?$", "", rest, flags=re.IGNORECASE)
+        rest = "1 more" if re.fullmatch(rf"(?:{_ADD})(?:\s+(?:an?|one))?(?:\s+{_NOUN})?", rest, flags=re.IGNORECASE) else _core(rest)
+        if re.fullmatch(_CARD, rest.lower()):                        # "2 safer picks"
+            rest = f"make it {rest}"
+        elif re.fullmatch(rf"(?:{_MARK}|the)?\s*{_PLACE}", rest.lower()):                     # "make number 2 safer"
+            rest, one_pick = f"replace {rest}", True
+        if wish == "safer" and _is(_BOLDER, rest):
+            return _which("Likelier picks pay less, so the list can't be both.", wish, rest)
+        if re.match(r"(?:from|in)\s", rest):                          # "only from Spain"
+            rest = f"only {rest}"
+        if one_pick and wish != "other picks":
+            return _which(f"{wish[0].upper()}{wish[1:]} is a wish for the whole list, not for one pick.", wish, rest)
+        return _which("These are two changes. Which one first?", wish, rest)
+    return None
+
+
+def _by_words(w: _Working, text: str) -> list[dict]:
     """The picks whose match has a team with these words in its name: for college teams, and names that are not clear by themselves."""
     ignore = {"the", "a", "game", "games", "match", "matches", "pick", "picks", "leg", "legs", "one", "ones", "and", "out", "team", "from", "of",
               "vs", "in", "no", "not", "without", "more", "please", "to", "win", "number"}
-    wanted = {w for w in NM.words(text) if w not in ignore}
-    hits = [r for r in rows if wanted and any(wanted <= set(NM.words(side)) for label in (r["match"], N.row(r)["match"])
+    wanted = {x for x in NM.words(text) if x not in ignore}
+    hits = [r for r in w.rows if wanted and any(wanted <= set(NM.words(side)) for label in (r["match"], N.row(r)["match"])
                                               for side in re.split(r"\s+(?:vs|@)\s+", str(label)))]
     if len(hits) > 1:
-        places = NM._listed([str(rows.index(r) + 1) for r in hits], "and")
-        raise _Refused(f"That fits numbers {places}. Which one do you mean? Say its number, for example 'replace number "
-                       f"{rows.index(hits[0]) + 1}'.")
+        places = [str(i) for r in hits if (i := w.place(r))]
+        raise _Refused(f"That fits numbers {NM._listed(places, 'and')}. Which one do you mean? Say its number, for example 'replace number "
+                       f"{places[0]}'." if len(places) > 1 else f"That fits {len(hits)} picks. Please change one thing at a time.")
     return hits
 
 
@@ -662,26 +842,32 @@ def _numbered(w: _Working, text: str, shown: list[dict]) -> list[dict]:
     wrong = [i for i in places if not 1 <= i <= len(shown)]
     if wrong or not places:
         raise _Refused(f"The list has {len(shown)} pick{'s' if len(shown) != 1 else ''}, so there is no number {wrong[0] if wrong else 0}.")
-    return [r for i in places if (r := shown[i - 1]) in w.rows]
+    picks = [r for i in places for r in w.rows if r["key"] == shown[i - 1]["key"]]
+    if len(picks) < len(places):
+        gone = [shown[i - 1] for i in places if shown[i - 1]["key"] not in {r["key"] for r in picks}]
+        raise _Refused(f"{_numbers(gone, shown).capitalize()} {'are' if len(gone) > 1 else 'is'} out already after the first part of that. "
+                       "Please change one thing at a time.")
+    return picks
 
 
 def _numbers(rows: list[dict], shown: list[dict]) -> str:
-    """"number 3", "numbers 2 and 4"."""
-    places = sorted(shown.index(r) + 1 for r in rows)
-    return f"number{'s' * (len(places) > 1)} {NM._listed([str(i) for i in places], 'and')}"
+    """"number 3", "numbers 2 and 4"; empty for picks that came in while a text of several wishes was followed."""
+    keys = {r["key"] for r in rows}
+    places = [str(i) for i, r in enumerate(shown, 1) if r["key"] in keys]
+    return f"number{'s' * (len(places) > 1)} {NM._listed(places, 'and')}" if len(places) == len(rows) else ""
 
 
 def _say_out(w: _Working, rows: list[dict], shown: list[dict], refill: bool) -> None:
     if not rows:
         return
     said, several = _numbers(rows, shown), len(rows) > 1
-    fill = "" if refill or w.open else f" Say '{len(rows)} more' to fill the place{'s' * several}."
-    w.said.append(f"{said[0].upper()}{said[1:]} {'are' if several else 'is'} out: {_picks_in_words(rows)}.{fill}")
-    if refill and not w.open:
+    w.left += 0 if refill or w.open else len(rows)
+    w.said.append(f"{said.capitalize()} {'are' if several else 'is'} out: {_picks_in_words(rows)}." if said else f"Out: {_picks_in_words(rows)}.")
+    if refill and said and not w.open:
         w.only_out = f"Say 'remove {said}' to only take {'them' if several else 'it'} out."
 
 
-def _object(w: _Working, verb: str, x: P._Text, names, shown: list[dict]) -> None:
+def _object(w: _Working, verb: str, x: P._Text, names, shown: list[dict], raw: str) -> None:
     """"Replace ..." and "remove ...": numbers, teams, leagues, sports or markets of the list."""
     refill = re.fullmatch(_REPLACE, verb) is not None
     words, wanted = x.s, None
@@ -694,20 +880,38 @@ def _object(w: _Working, verb: str, x: P._Text, names, shown: list[dict]) -> Non
     if (m := re.match(rf"\s*(?P<which>{_PLACES})(?:\s+(?:out|off|away|only))?\s*$", x.s)) is not None:
         if only_number := re.fullmatch(rf"\s*(?P<n>{_CARD})\s+(?!one\b){_NOUN}\s*", m["which"]):      # "remove 2 picks": how many
             if refill:
-                raise _Refused("Which ones? Say their numbers, for example '2 and 4'.", {"kind": "places", "fill": f"{verb} number {{}}"})
+                raise _Refused("Which ones? Say their numbers, for example '2 and 4'.", {"kind": "places", "fill": f"{verb} number {SLOT}"})
             return w.more(-_number(only_number["n"]))
         rows = _numbered(w, m["which"], shown)
     else:
+        some = re.match(rf"\s*(?:(?:the|only|just)\s+)*(?P<n>{_CARD}|an?)\b{_NOT_COUNT}(?:\s+of(?:\s+(?:the|my|these|those))?)?\s+(?=\S)", x.s)
+        if some:                                                     # "remove 1 NBA pick", "one of the Spanish games"
+            x.blank(*some.span())
         try:
             said = _read(x, names)
         except _Refused:
-            if not (rows := _by_words(w.rows, words)):
+            if not (rows := _by_words(w, words)):
                 raise
         else:
             if any(said.v.get(k) for k in _KINDS):
                 rows, gone = _fitting(w.rows, said.v), said
-            elif not (rows := _by_words(w.rows, x.cased)):
-                raise _nothing(x, f"{verb} {words}")
+                marked = re.search(rf"{_MARK}\s*(?P<n>{_CARD})\b", words)
+                if marked and [w.place(r) for r in rows] != [(n := _number(marked["n"]))]:           # "number 2, the Real Madrid game"
+                    raise _Refused(f"Number {n} of the list is {_picks_in_words(shown[n - 1:n]) or 'not there'}, so nothing was changed. Please "
+                                   "say only the number, or only the name.")
+                numbers = re.findall(r"\d+", x.s)
+                if numbers and {str(w.place(r)) for r in rows} != set(numbers):               # not "number 3, the Real Madrid game"
+                    raise _Refused(f"I couldn't tell what '{numbers[0]}' refers to, so nothing was changed. {HINT}")
+                if some and rows:
+                    if (n := 1 if some["n"].startswith("a") else _number(some["n"])) > len(rows):
+                        raise _Refused(f"The list has only {len(rows)} of those, so nothing was changed.")
+                    if refill and n < len(rows):
+                        raise _Refused(f"{_numbers(rows, shown).capitalize()} fit that. Which ones? Say their numbers, for example 'replace "
+                                       f"number {w.place(rows[-1])}'.", {"kind": "places", "fill": f"{verb} number {SLOT}"})
+                    rows = rows[-n:]                                 # the least likely of them, and no rule for later ones
+                    gone = gone if refill else P._Said()
+            elif not (rows := _by_words(w, x.cased)):
+                raise _two_wishes(x.s, f"{verb} {words}", True) or _nothing(x, f"{verb} {words}", w.rows, True)
         if not rows:
             raise _Refused("No pick of this list fits that, so nothing was changed. Say its number, for example 'replace number 2', or "
                            "'without ...' to leave something out from now on.")
@@ -734,7 +938,8 @@ def _object(w: _Working, verb: str, x: P._Text, names, shown: list[dict]) -> Non
         return
     said = _read(wanted, names)
     if not (kinds := _kinds_said(said.v)):
-        raise _Refused(f"{WHOLE} Please change them on their own, for example 'tomorrow'.") if _whole(said) else _nothing(wanted, wanted.s)
+        raise _Refused(f"{WHOLE} Please change them on their own, for example 'tomorrow'.") if _whole(said) else \
+            _two_wishes(wanted.s, raw, True) or _nothing(wanted, wanted.s, w.rows, True)
     if len(kinds) > 1:
         raise _Refused("Please name one kind of pick to take the place, for example 'replace number 2 with an NBA pick'.")
     if w.open:
@@ -747,15 +952,20 @@ def _object(w: _Working, verb: str, x: P._Text, names, shown: list[dict]) -> Non
     _say_out(w, rows, shown, True)
 
 
+def _which(question: str, *choices: str) -> _Refused:
+    """A question with a few answers, each of which is a change of its own."""
+    return _Refused(f"{question} Say {NM._listed([f"'{x}'" for x in choices])}.", {"kind": "choice", "choices": list(choices)})
+
+
 def _keep(w: _Working, x: P._Text, change_rest: bool, shown: list[dict]) -> None:
     m = re.match(rf"\s*(?:only\s+|just\s+)?(?P<which>{_PLACES})(?:\s+only)?\s*$", x.s)
     if m is None:
-        raise _nothing(x, f"keep {x.s}")
+        raise _nothing(x, f"keep {x.s}", w.rows)
     if (first := re.fullmatch(rf"\s*(?:the\s+)?(?:first|top)\s+({_CARD})(?:\s+{_NOUN})?\s*", m["which"])) and not change_rest:
         return w.set_size(_number(first[1]))
     if re.fullmatch(rf"\s*{_CARD}(?:\s+{_NOUN})?\s*", m["which"]) and not change_rest:
         n = _number(re.search(_CARD, m["which"])[0])
-        raise _Refused(f"Do you want {n} picks, or only number {n}? Say 'make it {n}' or 'keep number {n}'.")
+        raise _which(f"Do you want {n} pick{'s' * (n != 1)}, or only number {n}?", f"make it {n}", f"keep number {n}")
     keep = _numbered(w, m["which"], shown)
     rest = [r for r in w.rows if r not in keep]
     if rest:
@@ -763,11 +973,11 @@ def _keep(w: _Working, x: P._Text, change_rest: bool, shown: list[dict]) -> None
     w.said.append(f"Kept: {_picks_in_words(keep)}.")
 
 
+_WANT = r"i(?:'d)?\s+(?:want|need|would\s+like|like|prefer)|give\s+me|show\s+me|get\s+me|let'?s\s+have|have"
 _MORE = (rf"\b(?P<n>{_CARD}|a\s+couple(?:\s+of)?)\s+(?:more|extra|additional|further)\b(?!\s+(?:than|odds))(?:\s+{_NOUN}\b)?",
          rf"\banother\s+(?P<n>{_CARD})\b{_NOT_COUNT}(?:\s+{_NOUN}\b)?",
          rf"\b(?:another|an?\s+(?:extra|additional))\b(?!\s+(?:list|set|slip|acca|accumulator)\b)(?:\s+(?:one|{_NOUN})\b)?")
 _FEWER = (rf"\b(?P<n>{_CARD})\s+(?:less|fewer)\b(?!\s+than)(?:\s+{_NOUN}\b)?",)
-_WANT = r"i(?:'d)?\s+(?:want|need|would\s+like|like|prefer)|give\s+me|show\s+me|get\s+me|let'?s\s+have|have"
 _SIZE = (rf"\s*(?:(?:{_WANT}|only|just|top|the|first|best|strongest|safest|down|up|to|about|around|at\s+most|in\s+total)\s+)*(?P<n>{_CARD})\b{_NOT_COUNT}"
          rf"(?:\s+{_NOUN}\b)?(?:\s+(?:only|instead|please|in\s+total|altogether|now))*\s*")
 _ONE_OF = rf"\s*(?:(?P<n>{_CARD})\b{_NOT_COUNT}|(?:an?|some(?:thing|one)|any(?:thing|one))\b)(?:\s+{_NOUN}\b)?(?:\s+(?:of|from|in|with)\b)?"
@@ -809,7 +1019,7 @@ def _plain(w: _Working, x: P._Text, names, shown: list[dict], raw: str, adding: 
     off = re.search(rf"(?P<which>\b(?:{_MARK}\s*|(?:the\s+)?(?={_ORD}\b)){_PLACES})\s+{_GONE}\b", x.s)
     done = False
     if not (without or off) and (gone := re.fullmatch(rf"\s*(?P<what>\S.*?)\s+{_GONE}\s*", x.s)):      # "Belgium out", "the Arsenal game is off"
-        return _object(w, "replace" if _refills(gone) else "remove", _slice(x, *gone.span("what")), names, shown)
+        return _object(w, "replace" if _refills(gone) else "remove", _slice(x, *gone.span("what")), names, shown, raw)
     if m := without or off:                                          # "without number 3", "number 3 is postponed"
         rows = _numbered(w, m["which"], shown)
         x.blank(*m.span())
@@ -818,28 +1028,37 @@ def _plain(w: _Working, x: P._Text, names, shown: list[dict], raw: str, adding: 
         _say_out(w, rows, shown, refill)
         done = True
     adding = adding or bool(x.take(r"\b(?:too|as\s+well|in\s+addition|also)\b"))
+    if (bound := re.search(rf"\b{_BOUND}{_NOT_COUNT}", x.s)) and _names_picks(_slice(x, bound.end(), len(x.s)), names):
+        raise _Refused("The list can't go by a largest or smallest number of one kind. Say how many you want of each, for example '2 NBA and "
+                       "3 football'.")
     if (adding or re.search(r"\bmore\b", x.s)) and _several(w, x, names):
         return
     if re.fullmatch(rf"\s*(?:{_MANY})\s*", x.s) or adding and re.fullmatch(rf"\s*(?:some|a\s+few|any)?\s*(?:(?!one\b){_NOUN})?\s*", x.s):
         raise _Refused("How many more? Say a number, for example '2 more'.", {"kind": "number", "fill": "{} more"})
-    n = _relative(x)
-    if n is None and adding and (m := re.match(_ONE_OF, x.s)):       # "add 2", "add an NBA pick", "add something from Spain"
+    n, some = _relative(x), None
+    if n is None and (some := re.match(_SOME_MORE, x.s)):            # "more NBA", "fewer wins"
+        words = " ".join(x.cased[some.end():].split())
+        x.blank(*some.span())
+        adding = adding or some["way"] in ("more", "extra")
+    if n is None and adding and not some and (m := re.match(_ONE_OF, x.s)):       # "add 2", "add an NBA pick", "add something from Spain"
         n = _number(m["n"]) if m["n"] else 1
         x.blank(*m.span())
     if n is None and not adding and (m := re.fullmatch(_SIZE, x.s)):
         if re.fullmatch(rf"\s*{_CARD}\s*", x.s) and not re.search(
                 rf"make|cut|reduce|shorten|trim|bring|extend|increase|raise|set|{_REPLACE}\s+{_LIST_WORD}", raw.lower()):
             k = _number(m["n"])
-            raise _Refused(f"Do you want {k} picks, or to change number {k}? Say 'make it {k}' or 'replace number {k}'.")
+            raise _which(f"Do you want {k} pick{'s' * (k != 1)}, or to change number {k}?", f"make it {k}", f"replace number {k}")
         return w.set_size(_number(m["n"]))
     x.take(rf"\b(?:instead|only|just)\b(?=\s*$)|^\s*(?:only|just|with|for|to|from|and|but|then)\b(?=\s+\S)|\b(?:{_LIST_WORD}|in)\s*$")
     try:
         said = _read(x, names)
     except _Refused as exc:
-        if exc.pending is None or not (rows := _by_words(w.rows, words)):
+        if exc.pending is None or not (rows := _by_words(w, words)):
             raise
         return _out_by_words(w, rows, shown)
     v = said.v
+    if (two := _two_wishes(x.s, raw, adding)) is not None:
+        raise two
     if number := re.search(r"\d[0-9.]*", x.s):
         raise _Refused(f"I couldn't tell what '{number[0]}' refers to, so nothing was changed. {HINT}")
     whole = {k: s for k, s in v.items() if k not in (*_KINDS, "open_sports", *_OUT_KINDS)}
@@ -856,32 +1075,44 @@ def _plain(w: _Working, x: P._Text, names, shown: list[dict], raw: str, adding: 
         if match:                                                    # "without Arsenal vs Everton": that match
             w.take_out(match, True)
             _say_out(w, match, shown, True)
+        elif len(out.get("not_teams", ())) == 2 and re.search(r"\s(?:vs?|versus|against)\s", words):
+            raise _Refused("That match is not in this list, so nothing was changed.")
         elif any(out.values()) or said.out:
             w.leave_out(P._Said(v=out, out=said.out))
         done = True
     kinds = _kinds_said(v)
     if n is not None:
+        if set(whole) == {"count"}:
+            raise _Refused(f"I couldn't tell what '{whole['count']}' refers to, so nothing was changed. {HINT}")
         if whole or said.whole_day or said.any_odds:
             raise _Refused(f"{WHOLE} Please change them on their own, for example 'tomorrow', and then say '2 more'.")
         if len(kinds) > 1:
             raise _Refused("Please ask for one kind at a time, for example '2 more NBA', or give each a number: 'add 2 NBA and 1 football'.")
         if kinds and n < 0:
-            w.fewer_of(kinds[0], -n)
+            _say_out(w, w.fewer_of(kinds[0], -n), shown, False)
         elif kinds:
             w.back_in(v)
             w.more_of([(kinds[0], n)])
         else:
             w.more(n)
+    elif some and (whole or said.any_odds or said.whole_day):         # "more games tomorrow"
+        raise _Refused(f"{WHOLE} Please change them on their own, for example 'tomorrow', and then say '2 more'.")
+    elif kinds and some and not adding:
+        if w.open:
+            raise _Refused("The list shows every pick that fits. Say for example 'without draws' or 'make it 5'.")
+        raise _Refused(f"How many {kind_in_words(kinds[0])} picks should go?", {"kind": "number", "fill": f"{SLOT} fewer {words}"})
     elif kinds and adding:
-        if whole:
+        if whole or said.any_odds or said.whole_day:
             raise _Refused(f"Please change one thing at a time. {HINT}")
         _add(w, v, kinds, words)
     elif kinds or whole or said.any_odds or said.whole_day:
+        if not w.open and not said.any_odds and not said.whole_day and re.search(r"\b(?:only|just|make|nothing\s+but)\b", raw.lower()) is None:
+            _add_or_only(w, v, kinds, whole, raw, names)
         w.set(P._Said(v={**whole, **{k: v[k] for k in (*_KINDS, "open_sports") if v.get(k)}}, any_odds=said.any_odds, whole_day=said.whole_day))
     elif not done:
-        if re.search(rf"\b(?:{_WITHOUT}|no|not|don'?t\s+(?:want|like))\s", words) and (rows := _by_words(w.rows, words)):
+        if re.search(rf"\b(?:{_WITHOUT}|no|not|don'?t\s+(?:want|like))\s", words) and (rows := _by_words(w, words)):
             return _out_by_words(w, rows, shown)
-        raise _nothing(x, words)
+        raise _nothing(x, words, w.rows, adding or re.search(rf"\b(?:{_WITHOUT}|no|not|only|just|from)\s", raw.lower()) is not None)
     college = "NCAAB" in w.sports() and "NCAAB" in w.before.sports
     w.notes += [note for note in x.notes if "Football was added" not in note and not (college and note == P._COLLEGE_NOTE)]
 
@@ -889,6 +1120,29 @@ def _plain(w: _Working, x: P._Text, names, shown: list[dict], raw: str, adding: 
 def _refills(m: re.Match) -> bool:
     """"Number 3 is postponed" asks for another pick, "number 3 out" does not."""
     return m["is"] is not None or m["how"] not in ("out", "off")
+
+
+def _team(team: str, names) -> str:
+    """A team in the fewest words that are read as this team again: "Arsenal", but "Everton (England)" beside Everton in Chile."""
+    return said if NM.read((said := NM.short(team)).lower(), said, (), names).teams == [team] else NM.team_label(team)
+
+
+def _add_or_only(w: _Working, v: dict, kinds: list[str], whole: dict, raw: str, names) -> None:
+    """"Arsenal" and "2 NBA" alone can mean one more for the list, or a list of only those: asked about."""
+    teams = bool(kinds) and all(k.startswith("team:") for k in kinds) and not whole
+    if not teams and not (kinds and set(whole) == {"count"} and whole["count"] < len(w.rows) + w.opened):
+        return
+    if w.v != named(w.before):                                       # "Arsenal and no draws"
+        raise _Refused("Please change one thing at a time: what should be out, and then for example 'add Arsenal' or 'only Arsenal'.")
+    if not teams:
+        who = _core(" ".join(re.sub(r"[?!]", " ", raw).split()))
+        raise _which(f"Do you want to add {who} to the list, or a list of only {who}?", f"add {who}", f"only {who}")
+    who = NM._listed([_team(t, names) for t in v.get("teams", ())] +
+                     [f"{_team(a, names)} vs {_team(b, names)}" for a, b in v.get("matches", ())], "and")
+    if (there := [r for r in w.rows if any(C.counts_for(k, r) for k in kinds)]) and (i := w.place(there[0])):
+        raise _which(f"{_picks_in_words(there[:1])} is number {i} of this list. What do you want to do with it?", f"replace number {i}",
+                     f"remove number {i}", f"only {who}")
+    raise _which(f"Do you want to add {who} to the list, or only {who}?", f"add {who}", f"only {who}")
 
 
 WHOLE = "Days, times, odds and chances are the same for the whole list."
@@ -923,13 +1177,13 @@ def _instead(w: _Working, old: P._Text, new: P._Text | None, names, shown: list[
     if all(sizes):
         n, had = (_number(m["n"]) for m in sizes)
         if had != len(shown) and all(re.fullmatch(rf"\s*{_CARD}\s*", x.s) for x in (new, old)):
-            raise _Refused(f"Do you want {n} picks, or another one for number {had}? Say 'make it {n}' or 'replace number {had}'.")
+            raise _which(f"Do you want {n} pick{'s' * (n != 1)}, or another one for number {had}?", f"make it {n}", f"replace number {had}")
         return w.set_size(n)
     if re.fullmatch(rf"\s*{_OTHER_ONE}\s*", new.s) is None and _whole(said := _read(_slice(new, 0, len(new.s)), names)):
         limits = {"days", "min_prob", "min_odds", "max_odds", "reach_odds", "min_combined_odds", "max_combined_odds"} & set(said.v)
         if not _names_picks(old, names) or limits and re.fullmatch(rf"\s*{_CARD}\s*", old.s):       # "10 odds instead of 5"
             return _plain(w, new, names, shown, raw)
-    _object(w, "replace", P._Text(f"{old.cased.strip()} with {new.cased.strip()}"), names, shown)
+    _object(w, "replace", P._Text(f"{old.cased.strip()} with {new.cased.strip()}"), names, shown, raw)
 
 
 def _names_picks(x: P._Text, names) -> bool:
@@ -963,14 +1217,14 @@ def _add(w: _Working, v: dict, kinds: list[str], words: str) -> None:
     if all(k.startswith("team:") for k in kinds):
         there = [r for r in w.rows if any(C.counts_for(k, r) for k in kinds)]
         if there and len(kinds) == 1:
-            raise _Refused(f"That is in the list already: number {w.rows.index(there[0]) + 1}, {_picks_in_words(there[:1])}, "
-                           f"{N.row(there[0])['market']}.")
+            number = f"number {i}, " if (i := w.place(there[0])) else ""
+            raise _Refused(f"That is in the list already: {number}{_picks_in_words(there[:1])}, {N.row(there[0])['market']}.", same=True)
         w.back_in(v)
         return w.more_of([(k, 1) for k in kinds])
     if len(kinds) > 1:
         raise _Refused("How many of each? Say for example 'add 2 NBA and 1 football'.")
     raise _Refused(f"How many {kind_in_words(kinds[0])} picks do you want to add?",
-                   {"kind": "number", "fill": f"add {{}} {' '.join(words.split())}"})
+                   {"kind": "number", "fill": f"add {SLOT} {' '.join(words.split())}"})
 
 
 def _here(market: str, sports: tuple[str, ...]) -> tuple[str, ...]:
@@ -980,6 +1234,9 @@ def _here(market: str, sports: tuple[str, ...]) -> tuple[str, ...]:
     return (P._POINTS_OF[market],) if "Soccer" not in sports else (market, P._POINTS_OF[market])
 
 
+SLOT = "{}"                                                         # where an answer goes into the text that it completes
+
+
 _YES = r"(?:yes|yeah|yep|yh|y|sure|ok(?:ay)?|correct|right|exactly)(?:\s+please)?"
 
 
@@ -987,27 +1244,33 @@ def _answered(raw: str, pending: dict) -> str | None:
     """A short answer to the last question, put into the text it was asked about: "2" after "How many more?" is "2 more". Empty when
     the answer is no; None when the text is something else."""
     s, kind, asked = _clean(raw), pending.get("kind"), pending.get("text", "")
+
+    def fill(answer) -> str:
+        return pending["fill"].replace(SLOT, str(answer), 1)
+
     if re.fullmatch(r"(?:no|nope|nah|never\s+mind|nothing|leave\s+it|no\s+thanks?|none)(?:\s+thanks?)?", s):
         return ""
     if kind == "number" and (m := re.fullmatch(
             rf"(?:(?:just|only|maybe|about|ok(?:ay)?|yes|add)\s+)*({_CARD}|a\s+couple)(?:\s+(?:more|please|of\s+(?:them|those)|{_NOUN}))*", s)):
-        return pending["fill"].format(2 if m[1].startswith("a ") else _number(m[1]))
+        return fill(2 if m[1].startswith("a ") else _number(m[1]))
     if kind == "places" and re.fullmatch(_PLACES, s):
-        return pending["fill"].format(s)
-    if kind == "choice" and (m := re.fullmatch(r"(?:(?:just|only|maybe|about|ok(?:ay)?|yes)\s+)*(\d{1,3}(?:\.\d+)?)", s)):
-        return pending["fill"].format(m[1])
-    if kind == "choice" and re.fullmatch(_YES, s):
+        return fill(s)
+    if kind == "choice" and "fill" in pending and (m := re.fullmatch(r"(?:(?:just|only|maybe|about|ok(?:ay)?|yes)\s+)*(\d{1,3}(?:\.\d+)?)", s)):
+        return fill(m[1])
+    if kind == "choice" and "fill" in pending and re.fullmatch(_YES, s):
         return pending["choices"][0]
     if kind == "yes" and re.fullmatch(_YES, s):
-        return re.sub(re.escape(pending["of"]), lambda _m: pending["with"], asked, count=1, flags=re.I)
+        return re.sub(re.escape(pending["of"]), lambda _m: pending["with"], asked, count=1, flags=re.IGNORECASE)
     if kind == "name" and not re.search(rf"\d|\b(?:{_WITHOUT}|no|not|more|{_REPLACE}|{_REMOVE}|{_ADD}|{_KEEP}|only)\b", s) and len(s.split()) <= 5 \
             and not any(_is(p, raw) for p in (_UNDO, _RESET, _OTHERS, _SAFER, _BOLDER)) and s not in ("today", "tonight", "tomorrow"):
-        return re.sub(re.escape(pending["of"]), lambda _m: raw, asked, count=1, flags=re.I)
+        return re.sub(re.escape(pending["of"]), lambda _m: raw, asked, count=1, flags=re.IGNORECASE)
     return None
 
 
-def read(text: str, c: C.Constraints, shown: list[dict], names: NM.Catalog | None = None, pending: dict | None = None) -> Change:
-    """What ``text`` changes in the list ``shown``, which was retrieved with ``c``. ``pending``: from the question before, if any."""
+def read(text: str, c: C.Constraints, shown: list[dict], names: NM.Catalog | None = None, pending: dict | None = None,
+         seen: list[dict] | None = None) -> Change:
+    """What ``text`` changes in the list ``shown``, which was retrieved with ``c``. ``pending``: from the question before, if any.
+    ``seen``: the list that the user sees and whose numbers count, when an earlier step of the text has changed it already."""
     raw = " ".join(str(text or "").split())
     if pending and (full := _answered(raw, pending)) is not None:
         if not full:
@@ -1017,17 +1280,19 @@ def read(text: str, c: C.Constraints, shown: list[dict], names: NM.Catalog | Non
         return Change(ask=f"Say what to change. {HINT}")
     if len(raw) > 300:
         return Change(ask=f"That is too long for a change. {HINT}")
-    if re.search(_OWN_SLIP, _clean(raw)):
+    if re.search(_OWN_SLIP, _clean(raw)) and not re.match(_NOT_HERE, _bare(raw)):
         return Change(ask="This changes the list above, not a slip you saved. Saved slips are on My Slips, and the operator only reads them.")
     if _is(_UNDO, raw):
         return Change(action="undo")
     if _is(_RESET, raw):
         return Change(action="reset")
-    if re.match(_NOT_HERE, _bare(raw)):
+    if _is(_FINE, raw) or not _bare(raw):
+        return Change(action="keep")
+    if re.match(_NOT_HERE, _bare(raw)) or re.match(_BET_ON_IT, _clean(raw)):
         return Change(ask="The operator only makes the list: it saves, books and sends nothing. The button under the list puts the picks into "
                           "the Accumulator Builder, where you can save them or get a booking code.")
     names = replace(names or NM.catalog(), near=tuple(shown))
-    w = _Working(c, shown)
+    w = _Working(c, shown, seen)
     try:
         if _is(_OTHERS, raw):
             if w.open:
@@ -1042,26 +1307,55 @@ def read(text: str, c: C.Constraints, shown: list[dict], names: NM.Catalog | Non
             raise _Refused("How many more? Say a number, for example '2 more'.", {"kind": "number", "fill": "{} more"})
         elif _is(_FEW, raw):
             raise _Refused("How many picks should the list have?", {"kind": "number", "fill": "make it {}"})
+        elif _is(_ALL_OF_IT, raw):
+            raise _Refused(NONE_LEFT)
+        elif _is(_WHEN, raw):
+            raise _Refused("Please say the time, for example 'before 6pm' or 'after 6pm'.")
         else:
-            _parts_of(w, raw, names, list(shown))
+            _parts_of(w, raw, names, w.seen)
         if w.stay and w.rows and not w.open:
             w.v["keep"] = tuple(r["key"] for r in w.rows)
         else:
             w.v.pop("keep", None)
         got = P._finish(w.v, w.intent, w.any_odds, [], [], raw)
     except _Refused as exc:
-        return Change(ask=" ".join(str(exc).split()), pending=exc.pending and {"text": raw, **exc.pending}, unread=exc.unread)
+        pending = exc.pending and {"text": raw, **exc.pending}
+        if pending and pending["kind"] == "name":                    # one button for each name it can be
+            pending["choices"] = [re.sub(re.escape(pending["of"]), lambda _m, name=name: name, raw, count=1, flags=re.IGNORECASE)
+                                  for name in pending.pop("with")[:4]]
+        return Change(ask=" ".join(str(exc).split()), pending=pending, unread=exc.unread, same=exc.same)
     if not got.ok:
         return Change(ask=f"That does not fit the rest of this list: {got.clarification} Nothing was changed.")
     said = list(dict.fromkeys([*w.said, *w.notes]))
     if replace(got.constraints, keep=()) == replace(c, keep=()) and not w.new:
-        return Change(ask=" ".join([*said, "The list is like that already, so nothing was changed."]))
-    return Change(got.constraints, said, new=w.new, of=w.of, swap=w.swap, only_out=w.only_out, none=w.none, beats=w.beats, text=raw)
+        return Change(ask=" ".join([*said, "The list is like that already, so nothing was changed."]), same=True)
+    to_fill = f"Say '{w.left} more' to fill the place{'s' * (w.left > 1)}." if w.left and not (w.added or w.plus) else ""
+    return Change(got.constraints, said, new=w.new, of=w.of, swap=w.swap, only_out=w.only_out, to_fill=to_fill, none=w.none, beats=w.beats, text=raw)
+
+
+def _reworded(raw: str) -> str:
+    """Ways to say it that are another change in other words: "Real Madrid out, Arsenal in", "make number 3 an NBA pick"."""
+    s = re.sub(r"(?:[.!?,\s]|\b(?:please|pls|plz|now|thanks?|thank\s+you)\b)+$", "", raw, flags=re.IGNORECASE) or raw
+    verb = rf"(?:{_REPLACE}|{_REMOVE}|{_ADD}|{_KEEP}|{_WITHOUT})\b"
+    if re.match(verb, s, flags=re.IGNORECASE) is None:
+        m = re.fullmatch(r"(?P<a>\S.*?)\s+(?P<how>in|out|off)\b[\s,;&]*(?:and\s+|with\s+)?(?P<b>\S.*?)\s+(?P<then>in|out|off)", s, flags=re.IGNORECASE)
+        if m and (m["how"].lower() == "in") != (m["then"].lower() == "in"):
+            out, new = (m["b"], m["a"]) if m["how"].lower() == "in" else (m["a"], m["b"])
+            return f"remove {out} and add {new}"
+        if m := re.fullmatch(r"(?P<new>\S.*?)\s+in", s, flags=re.IGNORECASE):
+            return f"add {m['new']}"
+        s = re.sub(rf"^make\s+(?P<which>(?:{_MARK}\s*|pick\s+|leg\s+|the\s+){_PLACE})\s+(?=\S)", r"replace \g<which> with ", s, flags=re.IGNORECASE)
+        s = re.sub(rf"^(?P<which>{_MARK}\s*{_CARD})\s+to\s+(?=\S)", r"replace \g<which> with ", s, flags=re.IGNORECASE)
+    if m := re.fullmatch(r"(?:(?:bring|put|take|add|with|have)\s+)?(?P<what>\S.*?)\s+(?:back(?:\s+in)?|again)", s, flags=re.IGNORECASE):
+        return f"add {m['what']}"                                    # "bring Belgium back"
+    s = re.sub(r"\b(with|for|to|add|instead\s+of)\s+an?\s+(?:home\s+)?win\b", r"\1 wins", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(higher|bigger|better|longer|larger|more|lower|smaller|shorter|less)\s+(odds|prices?)\s+than\b", r"\2 \1 than", s, flags=re.IGNORECASE)
+    return re.sub(r"\b(?:likelier|safer|surer|more\s+likely)\s+than\s+(?=\d+\s*(?:%|percent))", "at least ", s, flags=re.IGNORECASE)
 
 
 def _parts_of(w: _Working, raw: str, names, shown: list[dict]) -> None:
     """Reads a change part by part: each verb ("replace", "remove", "add", "keep") starts a new one."""
-    t = P._Text(raw.replace("\u2019", "'"))
+    t = P._Text(_reworded(raw.replace("\u2019", "'")))
     t.s = re.sub(r"[!?;]|\.(?!\d)", " ", t.s)
     t.take(rf"^\s*(?:(?:{_FILLER})\s+)+(?=(?:{_REPLACE}|{_REMOVE}|{_ADD}|{_KEEP}|{_WITHOUT}|no|not)\b)")
     # "make it 8", "change it to tomorrow", "cut it down to 4" set something; they replace or remove no pick
@@ -1078,17 +1372,17 @@ def _parts_of(w: _Working, raw: str, names, shown: list[dict]) -> None:
         if re.fullmatch(rf"(?:{_FILLER}|and|\s)+", head) is None:
             _plain(w, _slice(t, edges[0], edges[1]), names, shown, raw)
         elif not cuts:
-            raise _nothing(_slice(t, edges[0], edges[1]), raw)
+            raise _nothing(_slice(t, edges[0], edges[1]), raw, w.rows)
     for m, end in zip(cuts, edges[2:], strict=True):
         x = _slice(t, m.end(), end)
         x.take(r"\b(?:and|then|also|but|please|pls)\s*$")
         verb = " ".join(m["verb"].split())
         if not x.s.strip():
-            raise _nothing(x, raw)
+            raise _nothing(x, raw, w.rows)
         if re.fullmatch(_KEEP, verb):
             _keep(w, x, change_rest, shown)
         elif re.fullmatch(_ADD, verb):
             _plain(w, x, names, shown, raw, adding=True)
         else:
             x.take(r"\b(?:out|off|away)\s*$")
-            _object(w, verb, x, names, shown)
+            _object(w, verb, x, names, shown, raw)

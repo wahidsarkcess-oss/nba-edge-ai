@@ -110,47 +110,71 @@ def again(talk: dict, now=None, db_path: Path | None = None, pool_fn=None) -> Re
 
 
 def change(talk: dict, text: str, now=None, db_path: Path | None = None, pool_fn=None) -> tuple[Result, dict]:
-    """One change to a list: what to show, and what the page keeps from now on. The list stays as it was, and the reason is given, when
-    the change cannot be read, when no pick would be left, or when it asks for new picks and none qualifies."""
+    """A change to a list: what to show, and what the page keeps from now on. Several wishes in one text are followed in turn, all of them
+    or none. The list stays as it was, and the reason is given, when a wish cannot be read, when no pick would be left, or when it asks
+    for new picks and none qualifies."""
     where = {"now": now, "db_path": db_path, "pool_fn": pool_fn}
-    c, rows, past = C.from_dict(talk["constraints"]), talk["rows"], talk["history"]
     names = NM.catalog(NM.stored_teams(db_path))
     plain = {**talk, "said": [], "ask": None, "pending": None, "new": []}
 
     def stays(ask: str | None, pending: dict | None = None, said: tuple = ()) -> tuple[Result, dict]:
         return again(talk, **where), {**plain, "ask": ask, "pending": pending, "said": list(said)}
 
-    ch = CH.read(text, c, rows, names, talk["pending"])
-    if ch.action == "keep":
-        return stays(None, said=("Nothing was changed.",))
-    if ch.action is not None:                    # undo, reset
-        if not past:
-            return stays("This is the list as you first asked for it, so there is nothing to take back.")
-        back = {**plain, "constraints": past[-1]["constraints"], "history": past[:-1],
-                "said": [f"Back to the list before '{past[-1]['text']}'."]} if ch.action == "undo" else \
-            {**plain, "constraints": talk["base"], "history": [], "said": ["Back to the list as you first asked for it."]}
-        return again(back, **where), back
-    if (ch.unread or CH.is_question(text)) and K.answer(text, **where, names=names) is not None:
-        return stays("That is a question about the app, not a change to this list. Please ask it in the box at the top.")
-    if ch.constraints is None:
-        return stays(ch.ask, ch.pending)
-    p = PR.build(ch.constraints, **where)
-    had = {r["key"]: r for r in rows}
-    got = p.selected[ROW].to_dict("records")
+    steps = CH.steps(text, talk["pending"])
+    at, done, said, p = plain, [], [], None      # the list, the changes and what to say of them, as far as the wishes were followed
+    for i, step in enumerate(steps):
+        c, rows, past = C.from_dict(at["constraints"]), at["rows"], at["history"]
+        ch = CH.read(step, c, rows, names, talk["pending"] if len(steps) == 1 else None, talk["rows"])
+        if ch.action == "keep":
+            return stays(None, said=("Nothing was changed.",))
+        if ch.action is not None:                # undo, reset
+            if not past:
+                return stays("This is the list as you first asked for it, so there is nothing to take back.")
+            at = {**at, "constraints": past[-1]["constraints"], "history": past[:-1]} if ch.action == "undo" else \
+                {**at, "constraints": talk["base"], "history": []}
+            said.append(f"Back to the list before '{past[-1]['text']}'." if ch.action == "undo" else
+                        "Back to the list as you first asked for it.")
+            res = again(at, **where)
+            if len(steps) == 1:
+                return res, {**at, "said": said}
+            p, at = res.proposal, {**at, **drawn(res.proposal, C.MAX_LEGS)}
+            continue
+        asks = CH.is_question(step)
+        if (ch.unread or asks or step.endswith("?")) and K.answer(step, **where, names=names) is not None:
+            return stays("That is a question about the app, not a change to this list. Please ask it in the box at the top.")
+        if asks:
+            return stays(f"That reads like a question, so nothing was changed. {CH.HINT}")
+        if ch.same and i < len(steps) - 1 + bool(done):
+            continue
+        if ch.constraints is None:
+            return stays(ch.ask, CH.within(ch.pending, steps, i))
+        p = PR.build(ch.constraints, **where)
+        got = p.selected[ROW].to_dict("records")
+        hint = " ".join(["", *p.why[:2]]) if p.why else CH.widen_hint(ch.constraints)
+        if rows and not got:
+            return stays(ch.none or f"No pick qualifies then, so the list stays as it was.{hint}")
+        if rows and ch.new and not {r["key"] for r in got} - {r["key"] for r in rows}:
+            return stays(f"No other {ch.of + ' ' if ch.of else ''}pick qualifies{' to take the place' if ch.swap else ''}, so the list stays "
+                         f"as it was.{' ' + ch.only_out if ch.only_out else ''}{hint}")
+        if ch.beats is not None and (worth := math.prod(A.worth(p.selected))) <= ch.beats:
+            n = len(got)
+            return stays(f"Only {n} pick{'s' * (n != 1)} that fit{'s' * (n == 1)} {'is' if n == 1 else 'are'} worth odds of "
+                         f"{ch.constraints.min_odds:.2f} or more, about {worth:.2f}{' together' * (n > 1)}. This list is worth about "
+                         f"{ch.beats:.2f}, so it stays as it was. More picks pay more too: say for example '2 more'.")
+        said += [*ch.said, ch.to_fill] if ch.to_fill and len(steps) == 1 else ch.said
+        done.append(ch)
+        at = {**at, "constraints": ch.constraints.to_dict(), **drawn(p, C.MAX_LEGS)}
+    return _news(talk, at, done, said, p, " and ".join(steps) if len(steps) > 1 else ch.text)
+
+
+def _news(talk: dict, at: dict, done: list[CH.Change], said: list[str], p: PR.Proposal, text: str) -> tuple[Result, dict]:
+    """The changed list, with what is new in it and what is gone."""
+    c, rows, got = p.constraints, talk["rows"], p.selected[ROW].to_dict("records")
+    had = {r["key"] for r in rows}
     new = [r for r in got if r["key"] not in had]
-    hint = " ".join(["", *p.why[:2]]) if p.why else CH.widen_hint(ch.constraints)
-    if rows and not got:
-        return stays(ch.none or f"No pick qualifies then, so the list stays as it was.{hint}")
-    if rows and ch.new and not new:
-        return stays(f"No other {ch.of + ' ' if ch.of else ''}pick qualifies{' to take the place' if ch.swap else ''}, so the list stays "
-                     f"as it was.{' ' + ch.only_out if ch.only_out else ''}{hint}")
-    if ch.beats is not None and (worth := math.prod(A.worth(p.selected))) <= ch.beats:
-        n = len(got)
-        return stays(f"Only {n} pick{'s' * (n != 1)} that fit{'s' * (n == 1)} {'is' if n == 1 else 'are'} worth odds of "
-                     f"{ch.constraints.min_odds:.2f} or more, about {worth:.2f}{' together' * (n > 1)}. This list is worth about {ch.beats:.2f}, "
-                     "so it stays as it was. More picks pay more too: say for example '2 more'.")
-    said = [*ch.said, *_left(ch, c, p, rows, got)]
-    if ch.constraints.count is None and ch.constraints.reach_odds is None:
+    said = list(dict.fromkeys([*said, *_left(c, C.from_dict(talk["constraints"]), p, rows, got)]))
+    of = f"{done[-1].of} " if done and done[-1].of else ""
+    if c.count is None and c.reach_odds is None:
         said.append(f"The list has {len(got):,} pick{'s' * (len(got) != 1)} now" + (f", {talk['found']:,} before." if talk["found"] else "."))
         new = []
     elif new and len(new) == len(got) and rows:
@@ -158,23 +182,22 @@ def change(talk: dict, text: str, now=None, db_path: Path | None = None, pool_fn
         new = []
     elif new:
         said.append(f"New: {_few([f'{x['match']}, {x['market']}' for x in N.rows(pd.DataFrame(new)).to_dict('records')])}.")
-        if 0 < len(new) < ch.new:
-            said.append(f"No other {ch.of + ' ' if ch.of else ''}pick qualifies.")
+        if 0 < len(new) < sum(ch.new for ch in done):
+            said.append(f"No other {of}pick qualifies.")
     elif len(got) == len(rows):
         said.append("The picks stay the same. The change counts for new ones too.")
-    return Result(ch.constraints.intent, talk["request"], C.describe(ch.constraints), proposal=p), \
-        {**plain, "constraints": ch.constraints.to_dict(), "said": said, "new": [r["key"] for r in new],
-         "history": [*past, {"text": ch.text, "constraints": talk["constraints"]}][-TRAIL:]}
+    return Result(c.intent, talk["request"], C.describe(c), proposal=p), \
+        {**talk, "constraints": c.to_dict(), "said": said, "ask": None, "pending": None, "new": [r["key"] for r in new],
+         "history": [*talk["history"], {"text": text, "constraints": talk["constraints"]}][-TRAIL:]}
 
 
 LIMITS = {"below_min_prob": ("min_prob",), **dict.fromkeys(("no_price", "below_min_odds", "above_max_odds", "low_odds", "below_min_worth",
                                                             "above_max_worth"), ("min_odds", "max_odds"))}
 
 
-def _left(ch: CH.Change, before: C.Constraints, p: PR.Proposal, rows: list[dict], got: list[dict]) -> list[str]:
+def _left(c: C.Constraints, before: C.Constraints, p: PR.Proposal, rows: list[dict], got: list[dict]) -> list[str]:
     """What to say of the picks that are no longer in the list: with the reason when they should have stayed (their match has started,
     say), else by name. Those that the change itself named are left to it."""
-    c = ch.constraints
     named, there = {key for key, _name in c.not_matches}, {r["match_key"] for r in got}
     gone = [r for r in rows if r["match_key"] not in there and r["match_key"] not in named]
     limits = {code for code, names in LIMITS.items() if any(getattr(c, x) != getattr(before, x) for x in names)}
