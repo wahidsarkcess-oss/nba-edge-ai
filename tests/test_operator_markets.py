@@ -215,3 +215,22 @@ def test_but_starts_something_else_too():
 def test_too_many_of_something_is_asked_about(text):
     """The list can't go by "not too many", and before, these gave a list of nothing else."""
     assert "how many you want of each" in _asks(text)
+
+
+@pytest.mark.parametrize("text", [
+    "5 legs but NBA is locked", "5 legs, draws are locked", "4 legs, all from Spain are locked", "5 NBA legs, football is locked",
+    "give me 5 legs, SportyBet doesn't have La Liga", "5 legs, wins are too risky", "NBA is too risky, give me 5 football legs",
+    "football is closed on sporty, 5 legs", "5 legs, NBA is not on sportybet", "sportybet has locked college, give me 5 legs", "5 legs, they locked Arsenal",
+    "5 legs, no odds for draws", "give me 5 legs, i can't find La Liga on sportybet", "5 legs, Arsenal has started", "5 legs, draws are bad",
+    "5 legs, overs aren't safe", "5 legs, Spain isn\u2019t available"])
+def test_what_is_said_to_be_closed_or_bad_is_asked_about(text):
+    """Before, "5 legs but NBA is locked" gave five NBA picks."""
+    assert "as 'without ...'" in _asks(text)
+
+
+@pytest.mark.parametrize("text", [
+    "give me 5 legs that are not locked on sportybet", "5 legs not too risky", "5 legs, overs are good", "5 safe legs, nothing too risky",
+    "5 legs that have not started", "5 legs that are available on SportyBet", "5 legs where the total is over 2.5", "5 legs, NBA is good",
+    "5 legs without NBA", "5 legs from Spain"])
+def test_what_is_said_of_the_whole_list_is_not(text):
+    assert P.parse(text).clarification is None

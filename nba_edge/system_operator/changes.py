@@ -183,7 +183,8 @@ _GOOD = (rf"{_IS}\s+(?:{_VERY}(?:fine|good|ok(?:ay)?|great|nice|perfect|cool|saf
          r"(?:\s+(?:too|as\s+well|for\s+me))?")
 _ALREADY = r"(?:already|(?:right\s+)?now)"
 _LOCKED = (rf"(?:(?:{_IS}|\s+(?:has|have|got))?(?:\s+(?:already|now|been|just|being|all))*\s+(?:{_SHUT}|started|kicked\s+off|finished|gr[ae]yed\s+out|"
-           rf"no\s+(?:odds|prices?|markets?)|not\s+(?:there|available|found|listed|offered|open|showing|shown|visible|playable|{_THERE})|"
+           rf"(?<=\shas\s)no\s+(?:odds|prices?|markets?)|(?<=\shave\s)no\s+(?:odds|prices?|markets?)|"
+           rf"not\s+(?:there|available|found|listed|offered|open|showing|shown|visible|playable|{_THERE})|"
            rf"can(?:'?t|\s*not)\s+be\s+(?:found|played|booked|seen|added|picked|selected|opened))"
            rf"(?:\s+(?:yet|any\s*more|already|(?:for\s+|right\s+)?now|at\s+the\s+moment|today|again|{_THERE}))*|"
            # "start over" and "playing tonight" say nothing of the kind

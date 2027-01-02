@@ -119,6 +119,17 @@ _TAKE_OUT = r"(?:remov(?:e|ing)|drop(?:ping)?|delet(?:e|ing)|(?:take|throw|kick|
 _LEAVE_OUT = rf"(?:{_TAKE_OUT}|exclude|leave\s+out|skip|avoid|ignore)"
 _NOTHING_BUT = (rf"\b(?:i\s+)?(?:(?:(?:{NEVER}\s+(?:(?:ever|even|really)\s+)*{_WISHED}(?:\s+me)?|{_LEAVE_OUT}|{_BUT_FOR}|no|not)\s+(?:{_ALL}|{_ANY_NOUN})|nothing|none|nobody|no\s+one)"
                 rf"\s+{_BUT}{_BUT_ONE}|(?:no|not\s+any|without(?:\s+any)?)\s+other\s+{_ANY_NOUN}\s+than(?=\s+[^\W\d]))")
+# a remark and no wish: "NBA is locked", "draws are too risky", "SportyBet doesn't have La Liga". Without it they gave a list of only those
+_SPORTY = r"(?:sporty(?:\s*bet)?|they)"
+_CLOSED = r"(?:locked|closed|suspended|blocked|unavailable|missing)"
+_REMARK = (r"\b(?!(?:it|this|that|these|those|they|which|who|there|nothing|none|legs?|picks?|selections?|odds)\b)[^\W\d][\w'.-]*"
+           rf"(?:(?:\s+(?:is|are|was|were|looks?|seems?)|'s|'re)\s+(?:(?:all|already|now|too|so|very|really|just|quite|still)\s+)*"
+           rf"(?:{_CLOSED}|risky|dangerous|unsafe|bad|weak|not\s+(?:(?:all|too|so|very|really)\s+)*(?:on\s+sporty(?:\s*bet)?|available|open|there|safe|good))|"
+           rf"\s+(?:has|have)\s+(?:already\s+)?(?:started|been\s+{_CLOSED}))\b|"
+           rf"\b{_SPORTY}\s+(?:(?:does|do|did)(?:n't|\s+not)\s+(?:have|show|offer|list)\b(?!\s+to\b)|(?:has|have)(?:n't|\s+not|\s+no)\b|"
+           rf"(?:(?:has|have|already|just)\s+)*(?:locks?|{_CLOSED})\b)|"
+           r"\b(?:can't|cant|cannot|can\s+not|couldn't|could\s+not)\s+(?:find|see|book|play|add|open|(?:bet|stake)\s+on)\s+(?=[^\W\d])|"
+           r"\bno\s+(?:odds|prices?|markets?)\s+(?:for|on)\s+(?=[^\W\d])")
 # "all football picks but draws"
 _ALL_OF = rf"(\b(?:all|any|every|each)(?:\s+(?!{_BUT}\b)[\w.'-]+){{1,4}}\s+)but{_BUT_ONE}"
 
@@ -1429,6 +1440,9 @@ def parse(text: str | None, names: NM.Catalog | None = None) -> ParseResult:
         asks.append("Please say only what you want, or what to leave out, for example 'only Belgium' or 'without draws'.")
     if m := re.search(rf"\b(?P<many>(?:too|so|that)\s+(?:many|much))\s+(?!(?:{_COUNT_NOUN}|risk|money|odds?|of|to|as|for|time)\b)[^\W\d]", raw, flags=re.IGNORECASE):
         asks.append(f"The list can't go by '{m['many'].lower()}': say how many you want of each, for example '2 NBA and 3 football'.")
+    if re.search(_REMARK, re.sub(r"\b(is|are|was|were)n't\b", r"\1 not", raw.replace("\u2019", "'"), flags=re.IGNORECASE), flags=re.IGNORECASE):
+        return ParseResult(None, "If something should stay out of the list, please say it as 'without ...', for example '5 legs without draws'.",
+                           notes, raw)
     said = _read(t, names, new_acca)
     if said.refused is not None:
         return ParseResult(None, said.refused, notes, raw)

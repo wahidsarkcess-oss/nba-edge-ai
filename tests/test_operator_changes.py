@@ -1033,7 +1033,7 @@ def test_what_is_not_about_a_pick_replaces_nothing(games, text):
 
 def test_a_match_that_is_played_later_is_not_over(games):
     """"Start over" is not a pick called "start" that is over, and a match that is played tonight is not one that runs already."""
-    for text in ("Madrid is playing tonight", "Madrid playing tomorrow", "Madrid is live today", "Madrid live", "number 3 over", "Madrid is on today"):
+    for text in ("Madrid is playing tonight", "Madrid playing tomorrow", "Madrid is live today", "Madrid live", "number 3 over", "Madrid is on today", "picks with no odds", "Madrid with no odds"):
         t = _Talk(games, FIVE).say(text)
         assert "Madrid" in t.list and "Brugge" in t.list, (text, t.list, t.said)
 
