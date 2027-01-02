@@ -11,6 +11,7 @@ import pytest
 
 from nba_edge.system_operator import engine as E
 from nba_edge.ui import slip
+from tests.test_home_and_saved_requests import store  # noqa: F401 - the fixture
 from tests.test_system_operator import (  # noqa: F401 - the fixture
     PAGE,
     _page_env,
@@ -102,6 +103,8 @@ def test_a_list_is_changed_with_taps_and_taken_back(page):
     assert f"{ASK} → *2 more*" in _page_text(at)
     _tap(at, "1 fewer")
     assert (_picks(at), _marked(at)) == (START + " Anderlecht", 0)
+    at.run()                                                                              # a tap on anything else: the change is not made again
+    assert _picks(at) == START + " Anderlecht" and len(at.session_state["op_talk"]["history"]) == 2
     _tap(at, "Undo")
     assert _picks(at) == START + " Anderlecht Arsenal"
     _tap(at, "Undo")
@@ -142,6 +145,9 @@ def test_the_box_at_the_top_takes_changes_and_new_requests(page):
     at.button[0].click().run()
     assert not at.exception, at.exception
     assert _picks(at) == "Barcelona Madrid Inter Everton Arsenal" and at.text_area(key="op_text").value == ASK
+    at.button[0].click().run()                                                            # the same request again: a new list
+    assert _picks(at) == START and at.session_state["op_talk"]["history"] == []
+    _say(at, "2 more")
     at.text_area(key="op_text").input("Give me 3 football legs")
     at.button[0].click().run()
     assert _picks(at) == "Barcelona Madrid Brugge" and at.session_state["op_talk"]["history"] == []
@@ -172,7 +178,8 @@ def test_a_changed_list_goes_to_the_builder(page):
 
 
 def test_an_error_is_shown_once_and_the_list_is_still_there(page, monkeypatch):
-    at = _page_run(ASK)
+    at = _say(_page_run(ASK), "without Belgium")
+    changed = "Barcelona Madrid Inter Everton Arsenal"
     real = E.change
 
     def broken(*_a, **_kw):
@@ -182,9 +189,18 @@ def test_an_error_is_shown_once_and_the_list_is_still_there(page, monkeypatch):
     assert at.exception and "made up" in at.exception[0].value
     monkeypatch.setattr(E, "change", real)
     at.run()
-    assert not at.exception and _picks(at) == START
-    _say(at, "2 more")
-    assert _picks(at) == START + " Anderlecht Arsenal"
+    assert not at.exception and _picks(at) == changed                                     # as it was, with the change before
+    _say(at, "1 more")
+    assert _picks(at) == changed + " Napoli"
+
+
+def test_only_a_request_can_be_saved_and_not_what_became_of_it(page, store):
+    at = _page_run(ASK)
+    assert _labels(at, "op_save") == ["Save request"]
+    _tap(at, "2 more")
+    assert not _labels(at, "op_save")
+    _tap(at, "Undo")
+    assert _labels(at, "op_save") == ["Save request"]
 
 
 def test_a_list_from_before_an_update_of_the_app(page):

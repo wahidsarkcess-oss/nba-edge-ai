@@ -57,6 +57,7 @@ class Change:
     only_out: str = ""
     to_fill: str = ""
     none: str = ""
+    than: float | None = None                # "replace the weakest": its chance, to say when the new pick is less likely still
     beats: float | None = None               # "higher odds": what the list is worth together, and the new one has to be worth more
     text: str = ""                           # what was read: an answer such as "2" as the change it completes ("2 more")
     unread: bool = False                     # nothing in the text could be read as a change
@@ -64,6 +65,8 @@ class Change:
 
 
 # ---------------------------------------------------------------- the words
+# what asks for something, said as "give me ..." (``_plainer``): "i'll take ...", "show me ...", "i want ..."
+_WANT = r"i(?:'d)?\s+(?:want|need|would\s+like|like|prefer)|give\s+me|show\s+me|get\s+me|let'?s\s+have|have"
 _CARDINALS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
               "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
 _ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
@@ -71,9 +74,9 @@ _CARD = rf"(?:\d{{1,2}}|{'|'.join(sorted(_CARDINALS, key=len, reverse=True))})"
 _ORD = rf"(?:\d{{1,2}}(?:st|nd|rd|th)|{'|'.join(_ORDINALS)}|last)"
 _NOUN = r"(?:predictions?|selections?|legs?|picks?|games?|matches|match|fixtures?|tips?|bets?|ones?)"
 _REPLACE = r"(?:replace|swap(?:\s+out)?|change|switch(?:\s+out)?|exchange|substitute)"
-_REMOVE = r"(?:remove|delete|drop|take\s+out|take\s+off|take\s+away|take|cut\s+out|cut|scrap|kick\s+out|get\s+rid\s+of|throw\s+out)"
+_REMOVE = r"(?:remove|delete|drop|take\s+out|take\s+off|take\s+away|cut\s+out|cut|scrap|kick\s+out|get\s+rid\s+of|throw\s+out)"
 _WITHOUT = r"(?:without|excluding|exclude|except(?:\s+for)?|leave\s+out|skip|avoid|ignore)"
-_ADD = r"(?:add|include|including|put\s+in|put|plus|also)"
+_ADD = r"(?:add|include|including|put\s+in|put(?!\s+together)|plus|also)"
 _KEEP = r"(?:only\s+keep|just\s+keep|keep)"
 _LIST_WORD = r"(?:it|this|that|them|these|those|the\s+(?:whole\s+)?list|the\s+slip)"
 # a number that counts picks: not 80%, 1.5, 3 odds, 2 goals, 3 days or 6pm
@@ -94,7 +97,15 @@ _THINGS = r"(?:picks?|ones?|legs?|matches|games?|list|selections?|set|options?|c
 _OTHERS = (rf"(?:(?:{_REPLACE}|refresh|shuffle|reshuffle)\s+(?:(?:them|it)\s+)?(?:all(?:\s+of\s+(?:them|it))?|everything|the\s+(?:whole\s+)?list|"
            r"every\s+(?:pick|leg|one)|them)|refresh|shuffle|reshuffle"
            rf"|(?:(?:some|a|an|the|all|completely|totally|entirely)\s+)*(?:other|others|different|new|fresh)(?:\s+{_THINGS})?"
-           rf"|(?:something|anything)\s+(?:else|different|new)|another\s+(?:list|set|slip|acca|accumulator)|none\s+of\s+(?:these|those|them))")
+           rf"|(?:something|anything)\s+(?:else|different|new)|another\s+(?:list|set|slip|acca|accumulator)|none\s+of\s+(?:these|those|them)"
+           rf"|(?:i\s+)?(?:(?:really|just)\s+)*(?:{P.NEVER}\s+(?:want|like|need|trust)|hate|dislike)\s+(?:any\s+of\s+)?(?:it|them|this|that|(?:these|those|the)"
+           r"(?:\s+(?:picks|ones|legs|matches|games|list|selections|choices|tips|bets|slip|acca|accumulator))?)(?:\s+(?:at\s+all|list|slip|acca|accumulator))?)")
+# the least likely and the likeliest picks of the list, by the system's own chance
+_WEAK = (r"(?:weakest|riskiest|worst|(?:least|most\s+un)\s*(?:likely|safe|certain|sure)|most\s+(?:risky|dangerous)|lowest\s+(?:chance|probability)|"
+         r"(?:risky|riskier|weak|weaker|bad|dangerous|unlikely)(?=\s+(?:picks|ones|legs|games|matches|selections|tips|bets)\b))")
+_STRONG = r"(?:strongest|safest|best|likeliest|surest|most\s+(?:likely|certain|secure)|highest\s+(?:chance|probability))"
+_RANKED = (rf"\b(?:(?:the|my|your|its)\s+)?(?:{_NOUN}\s+with\s+(?:the\s+)?)?(?:(?P<n>{_CARD})\s+)?(?:(?P<weak>{_WEAK})|{_STRONG})\b(?!\s+(?:odds|prices?)\b)"
+           rf"(?:\s+(?P<m>{_CARD})\b)?(?:\s+(?P<sport>{P._ANY_SPORT})\b)?(?:\s+(?P<noun>{_NOUN})\b)?(?:\s+(?:of|from|in)\s+(?:the\s+list|them|these|those|it|this|all)\b)?")
 _BIT = r"(?:(?:a\s+(?:bit|little)|much|even|little|slightly|way|some(?:thing)?|any(?:thing)?)\s+)*"
 _SAFE_WORD = (rf"{_BIT}(?:safer|less\s+risky|lower\s+risk|less\s+risk|more\s+(?:secure|certain|likely)|surer|likelier|"
               r"(?:lower|smaller|shorter|less)\s+(?:odds|prices?))")
@@ -139,6 +150,44 @@ _RESIZED = (rf"(?:make\s+{_LIST_WORD}|(?:{_REPLACE}|make|set|cut|reduce|shorten|
             rf"(?:{_LIST_WORD}\s+)?(?:back\s+)?(?:down\s+|up\s+)?(?:to|into))\s+(?:only\s+|just\s+)?{_CARD}\b{_NOT_COUNT}(?:\s+{_NOUN})?")
 _ALL_OF_IT = rf"(?:(?:{_REMOVE}|clear|empty)\s+(?:(?:them\s+)?all(?:\s+of\s+them)?|everything|the\s+(?:whole\s+|entire\s+)?list)|clear)"
 _STARTS = rf"\b(?P<verb>{_REPLACE}|{_REMOVE}|{_ADD}|{_KEEP})\b"
+
+
+# "take Madrid out", "kick number 3 and 4 out of it"
+_TAKEN_OUT = (r"\b(?:take|throw|kick|cut|get|pull|i(?:'d)?\s+(?:want|like|need))\s+(?!out\b|off\b|away\b|rid\b)((?:(?!\b(?:but|then|keep|leave|take|give|show|add|make|only)\b)[^,;.]){1,60}?)"
+              r"\s+(?:out|off|away)\b(?:\s+(?:of\s+)?(?:it|this|that|them|the\s+(?:list|slip|acca))\b)?")
+_ASKED = (r"\b(?:i(?:'d)?\s+(?:want|need|would\s+like|like|prefer)|(?:i(?:'ll|\s+will)|let\s+me|let'?s)\s+(?:take|have|use|pick|choose|select)|"
+          r"(?:show|get|send|find)\s+me)\b(?!\s+(?:to|you|it|this|that|them|these|those|all|both|more|fewer|less)\b)(?=\s+\S)")
+_TAKEN = (r"(^|[,;&+]|\b(?:and|but|then|please|so)\b)(\s*)(?:(?:take|use|have)(?=\s)|(?:pick|choose|select)(?=\s+[^\W\d]))"
+          r"(?!\s+(?:it|this|that|them|these|those|out|off|away|a\s+look|[^,;&]*\bback)\b)")
+# "no football, show me NBA", "football out, NBA in": one change, as a list without any sport can't be
+_SWAP = (rf"(?:{_REMOVE}|{_WITHOUT}|no|not)\s+(?:(?:the|any|all)\s+)*(?P<old>{P._ANY_SPORT})(?:\s+{_NOUN})?\s*"
+         rf"(?:,|(?:[,;]\s*)?\bbut\b|(?:[,;]\s*)?(?:\b(?:and|then|so)\s+)?(?=(?:only|just|add|give\s+me|with)\b))\s*"
+         rf"(?:(?:only|just|add|give\s+me|with|the|some)\s+)*(?:(?P<n>{_CARD})\s+)?(?P<new>{P._ANY_SPORT})(?:\s+(?:{_NOUN}|only|instead))*")
+# a change that is not wanted: "don't remove Madrid"
+_LEFT_ALONE = (rf"(?:(?:please|pls|ok(?:ay)?|but|and|no|i)\s+)*{P.NEVER}\s+(?:(?:ever|you|want\s+(?:you\s+)?to)\s+)*(?:{_REPLACE}|{_REMOVE}|{_WITHOUT}|take|touch|lose|"
+               r"reset|undo|move|leave)\b.*")
+
+
+_NO_MORE = (rf"(?:(?:please|no|but|and|i)\s+)*{P.NEVER}\s+(?:(?:add|include|give\s+me|show\s+me|want|need|put)\s+)(?:(?:any|anything|{_CARD}|some)\s+)*"
+            rf"(?:more|extra|others?|else|new|another)(?:\s+(?:{_THINGS}|ones?))?")
+
+
+def _plainer(text: str) -> str:
+    """A text in fewer ways of saying it: what is not wanted as "no ..." or "without ..." (``parser.plainly``), "take ... out" as "remove
+    ...", and "I want ...", "show me ..." or "take ..." as "give me ..."."""
+    if re.fullmatch(_NO_MORE, _clean(text)):
+        return text
+    s = re.sub(_TAKEN_OUT, r"remove \1", " ".join(P.plainly(text).split()), flags=re.IGNORECASE)
+    if re.fullmatch(_LEFT_ALONE, _clean(s)) is None:
+        s = re.sub(_TAKEN, r"\1\2give me", re.sub(_ASKED, "give me", s, flags=re.IGNORECASE), flags=re.IGNORECASE)
+    s = re.sub(rf"^give\s+me\s+(?={_CARD}$)", "", s, flags=re.IGNORECASE) if re.match(r"\s*(?:i'll\s+)?take\b", text, flags=re.IGNORECASE) else \
+        re.sub(rf"^(?:pick|choose|select)\s+(?={_CARD}$)", "", s, flags=re.IGNORECASE)
+    s = re.sub(rf"\bdrop\s+(?:{_LIST_WORD}\s+)?(?:back\s+)?(?:down\s+)?to\s+(?={_CARD}\b)", "cut it to ", s, flags=re.IGNORECASE)
+    if m := re.fullmatch(rf"(?P<out>{P._ANY_SPORT})(?:\s+{_NOUN})?\s+out[\s,;&]+(?:and\s+)?(?P<in>{P._ANY_SPORT})(?:\s+{_NOUN})?\s+in", s, flags=re.IGNORECASE):
+        return f"replace {m['out']} with {m['in']}"
+    if m := re.fullmatch(_SWAP, s, flags=re.IGNORECASE):
+        return f"only {m['n']} {m['new']} picks" if m["n"] else f"replace {m['old']} with {m['new']}"
+    return s
 
 
 def _number(word: str) -> int:
@@ -193,20 +242,27 @@ def _is(pattern: str, text: str) -> bool:
 
 def is_change(text: str) -> bool:
     """Whether a text typed as a request can only mean a change to the list on the page: "without Belgium", "2 more", "replace
-    number 3". What could be a request of its own ("5 NBA legs", "tomorrow", "over 1.5 goals") is not."""
-    s = _clean(text)
-    if not s or len(s) > 200 or re.search(_OWN_SLIP, s) or re.search(
+    number 3", "remove 2 legs". What could be a request of its own ("5 NBA legs", "tomorrow", "over 1.5 goals") is not."""
+    if len(str(text)) > 200:
+        return False
+    raw = _plainer(text)
+    s = _clean(raw)
+    if not s or re.search(_OWN_SLIP, s) or re.search(
             r"\b(?:give|show|find|build|make)\s+me\s+(?:an?\s+)?\d+\b(?!\s+(?:more|extra|fewer|less)\b)", s):
         return False
-    if any(_is(p, text) for p in (_UNDO, _RESET, _OTHERS, _SAFER, _BOLDER, _MANY, _FEW)):
+    if any(_is(p, raw) for p in (_UNDO, _RESET, _OTHERS, _SAFER, _BOLDER, _MANY, _FEW, _LEFT_ALONE, _NO_MORE)):
         return True
-    if len(parts := steps(text)) > 1:
+    if len(parts := steps(raw)) > 1:
         return all(is_change(part) for part in parts)
     s = re.sub(r"^(?:(?:please|pls|ok(?:ay)?|now|and|then|but|so|can\s+you|could\s+you)\s+)+", "", s)
-    more = rf"(?:give\s+me\s+|show\s+me\s+)?(?:another\b|{_CARD}\s+(?:more|less|fewer|extra)\b(?!\s+than))"
-    own = r"\b\d{1,2}\s*-?\s*(?:legs?|folds?|picks?|selections?)\b"         # "remove NBA and give me 5 legs" is a request
-    return (re.match(more, s) or re.match(_SOME_MORE, s)) is not None or not re.search(own, s) and (re.match(
-        rf"(?:{_REPLACE}|{_REMOVE}|{_KEEP}|{_WITHOUT}|no|not|add|also|make\s+(?:it|this|that|them))\b", s) or
+    more = (rf"(?:give\s+me\s+|show\s+me\s+)?(?:another\b|{_CARD}\s+(?:more|less|fewer|extra)\b(?!\s+than)|"
+            rf"(?:{_CARD}|an?)\s+{_NOUN}\s+(?:more|less|fewer|extra)\b(?!\s+(?:than|likely|risky|odds)\b))")
+    if any(re.match(p, s) for p in (more, _SOME_MORE, _RESIZED, rf"(?:only|just)\s+{_CARD}\s+{_NOUN}$")):
+        return True
+    # "remove the last 2 legs", "add 2 legs from Spain": of this list. "Remove NBA and give me 5 legs" is a request
+    s = re.sub(rf"^({_REPLACE}|{_REMOVE}|{_KEEP}|{_ADD})\s+(?:(?:the|only|just|first|last|top|{_WEAK}|{_STRONG})\s+)*{_CARD}\b", r"\1", s)
+    return re.search(r"\b\d{1,2}\s*-?\s*(?:legs?|folds?|picks?|selections?)\b", s) is None and (re.match(
+        rf"(?:{_REPLACE}|{_REMOVE}|{_KEEP}|{_WITHOUT}|{_ADD}|no|not|make\s+(?:it|this|that|them))\b", s) or
         re.search(rf"\b(?:{_INSTEAD})\b", s)) is not None
 
 
@@ -217,7 +273,7 @@ def steps(text: str, pending: dict | None = None) -> list[str]:
     raw = " ".join(str(text or "").split())
     if len(raw) > LONGEST:                                           # ``read`` says so
         return [raw]
-    raw = (pending and _answered(raw, pending)) or raw
+    raw = _plainer((pending and _answered(raw, pending)) or raw)
     if re.search(_OWN_SLIP, _clean(raw)):
         return [raw]
     at, a = [], 0
@@ -231,6 +287,12 @@ def steps(text: str, pending: dict | None = None) -> list[str]:
         kind = _wish(raw[a:b])
         if out and kind == "more" and out[-1][2] == "" and re.search(_LIMITS, _clean(raw[out[-1][0]:a])) is None:
             out[-1] = (out[-1][0], b, kind)                          # "NBA, 2 more"
+        elif out and out[-1][2] == "change" and re.fullmatch(rf"(?:give\s+me\s+)?(?:{_CARD}\s+)?{_OTHER_ONE}", _clean(raw[a:b])) and \
+                re.match(rf"(?:{_KEEP}|{_REPLACE})\b", _clean(raw[out[-1][0]:a])):
+            out[-1] = (out[-1][0], b, "change")                      # "keep 1 and 2, other picks", "change number 3, give me another one"
+        elif out and kind == "count" and out[-1][2] == "change" and re.match(r"\s*give\s+me\b", raw[a:b], flags=re.IGNORECASE) and \
+                re.search(_LIMITS, _clean(raw[a:b])) is None:        # "remove Madrid and give me one from Italy"
+            out[-1] = (out[-1][0], b, "change")
         elif out and out[-1][2] in _WITH[kind] and not (
                 kind == "" and out[-1][2] in ("add", "change") and re.search(_LIMITS, _clean(raw[a:b]))):
             out[-1] = (out[-1][0], b, out[-1][2])
@@ -256,7 +318,7 @@ def _wish(part: str) -> str:
     """The sort of wish that a part of a text is: "whole" ("safer", "other picks", "undo"), "size" ("make it 5"), "more" ("2 more NBA"),
     "out" ("without ..."), "add", "change" ("remove", "replace", "keep"), "only", "count" ("3 from Spain"), or nothing of its own ("NBA",
     "tomorrow", "3")."""
-    if any(_is(p, part) for p in (_SAFER, _BOLDER, _OTHERS, _UNDO, _RESET)):
+    if any(_is(p, part) for p in (_SAFER, _BOLDER, _OTHERS, _UNDO, _RESET, _LEFT_ALONE, _NO_MORE)):
         return "whole"
     if _is(_RESIZED, part) or re.fullmatch(rf"(?:only|just)\s+{_CARD}\b{_NOT_COUNT}(?:\s+{_NOUN})?", _clean(part)):
         return "size"
@@ -395,7 +457,8 @@ class _Working:
         self.added: dict[str, int] = {}      # new picks of a kind, asked for so far
         self.plus, self.opened = 0, 0        # new picks of any kind, and places that this change has emptied
         self.left = 0                        # picks taken out for good, without new ones
-        self.beats: float | None = None
+        self.beats: float | None = None      # see ``Change``, as for ``than``
+        self.than: float | None = None
         self.out: tuple[str, ...] = ()       # sports left out by this change
         self.said: list[str] = []
         self.notes: list[str] = []
@@ -782,7 +845,7 @@ def _two_wishes(left: str, raw: str, one_pick: bool = False) -> _Refused | None:
     for wish, word in _INSIDE.items():
         if re.search(rf"\b{word}\b(?!\s+than\b)", left) is None or (m := re.search(rf"\b{word}\b", raw, flags=re.IGNORECASE)) is None:
             continue
-        rest = " ".join(f"{raw[:m.start()]} {raw[m.end():]}".split())
+        rest = " ".join(f"{raw[:m.start()]} {raw[m.end():]}".split()).strip(" ,;&+")
         rest = re.sub(rf"\s+(?:with|for|by|to|into)(?:\s+(?:an?|the|some))?(?:\s+{_NOUN})?$", "", rest, flags=re.IGNORECASE)
         rest = "1 more" if re.fullmatch(rf"(?:{_ADD})(?:\s+(?:an?|one))?(?:\s+{_NOUN})?", rest, flags=re.IGNORECASE) else _core(rest)
         if re.fullmatch(_CARD, rest.lower()):                        # "2 safer picks"
@@ -962,23 +1025,35 @@ def _which(question: str, *choices: str) -> _Refused:
     return _Refused(f"{question} Say {NM._listed([f"'{x}'" for x in choices])}.", {"kind": "choice", "choices": list(choices)})
 
 
-def _keep(w: _Working, x: P._Text, change_rest: bool, shown: list[dict]) -> None:
+def _keep(w: _Working, x: P._Text, names, shown: list[dict], others: list[int | None]) -> None:
+    """"Keep number 1 and 2", "keep Madrid", "keep the first 3". ``others``: the rest is changed, perhaps to a number of picks."""
     m = re.match(rf"\s*(?:only\s+|just\s+)?(?P<which>{_PLACES})(?:\s+only)?\s*$", x.s)
     if m is None:
-        raise _nothing(x, f"keep {x.s}", w.rows)
-    if (first := re.fullmatch(rf"\s*(?:the\s+)?(?:first|top)\s+({_CARD})(?:\s+{_NOUN})?\s*", m["which"])) and not change_rest:
-        return w.set_size(_number(first[1]))
-    if re.fullmatch(rf"\s*{_CARD}(?:\s+{_NOUN})?\s*", m["which"]) and not change_rest:
-        n = _number(re.search(_CARD, m["which"])[0])
-        raise _which(f"Do you want {n} pick{'s' * (n != 1)}, or only number {n}?", f"make it {n}", f"keep number {n}")
-    keep = _numbered(w, m["which"], shown)
+        y = _slice(x, 0, len(x.s))
+        y.take(r"^\s*(?:only|just)\b")
+        said = _read(y, names)
+        if not any(said.v.get(k) for k in _KINDS) or _whole(said) or said.out or any(said.v.get(k) for k in _OUT_KINDS):
+            raise _nothing(x, f"keep {x.s}", w.rows)
+        if not (keep := _fitting(w.rows, said.v)):
+            raise _Refused("No pick of this list fits that, so nothing was changed. Say its number, for example 'keep number 2'.")
+    else:
+        if (first := re.fullmatch(rf"\s*(?:the\s+)?(?:first|top)\s+({_CARD})(?:\s+{_NOUN})?\s*", m["which"])) and not others:
+            return w.set_size(_number(first[1]))
+        if (n := re.fullmatch(rf"\s*(?P<n>{_CARD})(?P<noun>\s+{_NOUN})?\s*", m["which"])) and not others:
+            k = _number(n["n"])
+            if n["noun"]:                                            # "keep 3 legs"
+                return w.set_size(k)
+            raise _which(f"Do you want {k} pick{'s' * (k != 1)}, or only number {k}?", f"make it {k}", f"keep number {k}")
+        keep = _numbered(w, m["which"], shown)
     rest = [r for r in w.rows if r not in keep]
     if rest:
-        w.take_out(rest, change_rest)
+        w.take_out(rest, bool(others))
+    if others and others[0] not in (None, len(rest)):
+        w.more(others[0] - len(rest))
+        w.new = others[0]
     w.said.append(f"Kept: {_picks_in_words(keep)}.")
 
 
-_WANT = r"i(?:'d)?\s+(?:want|need|would\s+like|like|prefer)|give\s+me|show\s+me|get\s+me|let'?s\s+have|have"
 _MORE = (rf"\b(?P<n>{_CARD}|a\s+couple(?:\s+of)?)\s+(?:more|extra|additional|further)\b(?!\s+(?:than|odds))(?:\s+{_NOUN}\b)?",
          rf"\banother\s+(?P<n>{_CARD})\b{_NOT_COUNT}(?:\s+{_NOUN}\b)?",
          rf"\b(?:another|an?\s+(?:extra|additional))\b(?!\s+(?:list|set|slip|acca|accumulator)\b)(?:\s+(?:one|{_NOUN})\b)?")
@@ -1025,6 +1100,8 @@ def _plain(w: _Working, x: P._Text, names, shown: list[dict], raw: str, adding: 
     done = False
     if not (without or off) and (gone := re.fullmatch(rf"\s*(?P<what>\S.*?)\s+{_GONE}\s*", x.s)):      # "Belgium out", "the Arsenal game is off"
         return _object(w, "replace" if _refills(gone) else "remove", _slice(x, *gone.span("what")), names, shown, raw)
+    if without and re.fullmatch(rf"{_CARD}\s+(?!ones?\b){_NOUN}", without["which"].strip()):          # "without 2 legs from Spain"
+        raise _Refused("Which ones? Say their numbers, for example '2 and 4'.", {"kind": "places", "fill": f"without number {SLOT}"})
     if m := without or off:                                          # "without number 3", "number 3 is postponed"
         rows = _numbered(w, m["which"], shown)
         x.blank(*m.span())
@@ -1283,6 +1360,8 @@ def read(text: str, c: C.Constraints, shown: list[dict], names: NM.Catalog | Non
         if not full:
             return Change(action="keep")
         raw = full
+    if len(raw) <= LONGEST:
+        raw = _plainer(raw)
     if not raw:
         return Change(ask=f"Say what to change. {HINT}")
     if len(raw) > LONGEST:
@@ -1293,7 +1372,7 @@ def read(text: str, c: C.Constraints, shown: list[dict], names: NM.Catalog | Non
         return Change(action="undo")
     if _is(_RESET, raw):
         return Change(action="reset")
-    if _is(_FINE, raw) or not _bare(raw):
+    if _is(_FINE, raw) or not _bare(raw) or _is(_LEFT_ALONE, raw) or _is(_NO_MORE, raw):
         return Change(action="keep")
     if re.match(_NOT_HERE, _bare(raw)) or re.match(_BET_ON_IT, _clean(raw)):
         return Change(ask="The operator only makes the list: it saves, books and sends nothing. The button under the list puts the picks into "
@@ -1337,12 +1416,82 @@ def read(text: str, c: C.Constraints, shown: list[dict], names: NM.Catalog | Non
     if replace(got.constraints, keep=()) == replace(c, keep=()) and not w.new:
         return Change(ask=" ".join([*said, "The list is like that already, so nothing was changed."]), same=True)
     to_fill = f"Say '{w.left} more' to fill the place{'s' * (w.left > 1)}." if w.left and not (w.added or w.plus) else ""
-    return Change(got.constraints, said, new=w.new, of=w.of, swap=w.swap, only_out=w.only_out, to_fill=to_fill, none=w.none, beats=w.beats, text=raw)
+    return Change(got.constraints, said, new=w.new, of=w.of, swap=w.swap, only_out=w.only_out, to_fill=to_fill, none=w.none, beats=w.beats, than=w.than, text=raw)
+
+
+def _one_more(x: P._Text, names) -> bool:
+    """Whether a text asks for picks to add ("Arsenal", "an NBA pick", "one from Italy"), and not for a list of only those ("Spain",
+    "tomorrow")."""
+    number = re.match(rf"\s*(?:{_ONE_PICK}|another\b|{_CARD}\b{_NOT_COUNT})(?:\s+(?:from|in|of)\b)?", x.s)
+    try:
+        said = _read(_slice(x, number.end() if number else 0, len(x.s)), names)
+    except _Refused:
+        return number is not None
+    kinds = _kinds_said(said.v)
+    return bool(kinds) and not _whole(said) and not said.out and (number is not None or all(k.startswith("team:") for k in kinds))
+
+
+def _only_a_place(w: _Working, words: str, shown: list[dict]) -> None:
+    """"Number 3", "the last one": what should happen to it? "3" alone and "the first 3" are read elsewhere."""
+    m = re.fullmatch(rf"\s*(?:give\s+me\s+)?(?P<which>{_PLACES})\s*", words)
+    if m is None or re.fullmatch(rf"(?:the\s+)?(?:(?:first|top)\s+)?(?!ones?\b){_CARD}(?:\s+{_NOUN})?", m["which"].strip()):
+        return
+    rows = _numbered(w, m["which"], shown)
+    if said := _numbers(rows, shown):
+        raise _which(f"{said.capitalize()} {'are' if len(rows) > 1 else 'is'} {_picks_in_words(rows)}. What do you want to do with "
+                     f"{'them' if len(rows) > 1 else 'it'}?", f"replace {said}", f"remove {said}", f"keep {said}")
+
+
+_ONE_PICK = r"(?:an?|one|some(?:thing|one))\b"
+_THIS_ONE = rf"(?P<verb>{_REPLACE}|{_REMOVE}|{_WITHOUT}|{_KEEP}|no|not)\s+(?:this|that)\s+{_NOUN}(?:\s+(?:please|out))?"
+
+
+def _ranked(w: _Working, raw: str) -> str:
+    """"Replace the weakest" -> "replace number 9", "keep the best 3" -> "keep number 1, 2 and 10": by the system's own chance."""
+    m = re.search(_RANKED, raw, flags=re.IGNORECASE)
+    if m is None or re.match(r"\s*(?:from|in|of|for|with)\s", raw[m.end():], flags=re.IGNORECASE) and re.match(rf"(?:{_REPLACE})\b", raw, flags=re.IGNORECASE) is None:
+        return raw
+    verb = re.match(rf"(?:{_REPLACE}|{_REMOVE}|{_KEEP}|{_WITHOUT}|no)\b", raw, flags=re.IGNORECASE)
+    number = m["n"] or m["m"]
+    alone = _core(_clean(raw)) == _core(_clean(m[0]))
+    if not verb and not (alone or re.fullmatch(r"(?:give\s+me|only|just)\s*", raw[:m.start()], flags=re.IGNORECASE) and not raw[m.end():].strip()):
+        return raw
+    if w.open:
+        if m["weak"] is None and number:                             # "the best 5" of all that fit: the first five
+            return raw
+        raise _Refused("The list shows every pick that fits. Say for example 'make it 5' first.")
+    rows = [r for r in w.rows if not m["sport"] or r["sport"] == P._sport(m["sport"].lower())]
+    if not number and m["noun"] and re.fullmatch(r"\w+s", m["noun"].lower()) and len(rows) > 1:
+        raise _Refused("How many of them?", {"kind": "number", "fill": f"{raw[:m.start()]}the {SLOT} {'weakest' if m['weak'] else 'safest'}"
+                                                                          f"{' ' + m['sport'] if m['sport'] else ''} picks{raw[m.end():]}"})
+    n = _number(number.lower()) if number else 1
+    if n > len(rows):
+        raise _Refused(f"The list has {len(rows) or 'no'} {m['sport'] + ' ' if m['sport'] else ''}pick{'s' * (len(rows) != 1)}, so nothing was changed.")
+    # of two that are as likely, the later one is the weaker one
+    order = sorted(rows, key=lambda r: (round(float(r["prob"]), 6), -rows.index(r)), reverse=m["weak"] is None)[:n]
+    places = sorted(w.place(r) or 0 for r in order)
+    if not all(places):
+        raise _Refused("One of them came in just now and has no number yet. Please say that on its own, after the first change.")
+    said = f"number {NM._listed([str(i) for i in places], 'and')}"
+    if not verb:
+        if m["weak"] is None:
+            return f"keep {said}"
+        raise _which(f"{'They are' if n > 1 else 'It is'} {said}{'' if n > 1 else f', at {order[0]['prob']:.0%}'}: {_picks_in_words(order)}. What do you want "
+                     f"to do with {'them' if n > 1 else 'it'}?", f"replace {said}", f"remove {said}")
+    if m["weak"]:
+        w.than = min(float(r["prob"]) for r in order)
+    return f"{raw[:m.start()]}{said}{raw[m.end():]}"
 
 
 def _reworded(raw: str) -> str:
     """Ways to say it that are another change in other words: "Real Madrid out, Arsenal in", "make number 3 an NBA pick"."""
     s = re.sub(r"(?:[.!?,\s]|\b(?:please|pls|plz|now|thanks?|thank\s+you)\b)+$", "", raw, flags=re.IGNORECASE) or raw
+    ask = r"[\s,;&+]*(?:\b(?:and|but|then)\s+)*\bgive\s+me\s+"        # "replace Madrid, i want Arsenal", "keep number 1 and give me 4 others"
+    if m := re.fullmatch(rf"(?P<old>(?:{_REPLACE})\b(?:(?!\b(?:with|for|by|to|into|give\s+me)\b).)+?){ask}(?P<new>\S.*)", s, flags=re.IGNORECASE):
+        s = f"{m['old']} with {m['new']}"
+    if m := re.fullmatch(rf"(?P<keep>(?:{_KEEP})\b(?:(?!\b(?:give\s+me|{_REPLACE})\b).)+?)(?:{ask}|[\s,;&+]+(?:(?:and|but|then)\s+)*)(?:(?P<n>{_CARD})\s+)?{_OTHER_ONE}", s,
+                         flags=re.IGNORECASE):
+        s = f"{m['keep']} and change the rest" + (f" to {m['n']}" if m["n"] else "")
     verb = rf"(?:{_REPLACE}|{_REMOVE}|{_ADD}|{_KEEP}|{_WITHOUT})\b"
     if re.match(verb, s, flags=re.IGNORECASE) is None:
         m = re.fullmatch(r"(?P<a>\S.*?)\s+(?P<how>in|out|off)\b[\s,;&]*(?:and\s+|with\s+)?(?P<b>\S.*?)\s+(?P<then>in|out|off)", s, flags=re.IGNORECASE)
@@ -1361,8 +1510,10 @@ def _reworded(raw: str) -> str:
 
 
 def _parts_of(w: _Working, raw: str, names, shown: list[dict]) -> None:
-    """Reads a change part by part: each verb ("replace", "remove", "add", "keep") starts a new one."""
-    t = P._Text(_reworded(raw.replace("\u2019", "'")))
+    """Reads a change part by part: each verb ("replace", "remove", "add", "keep") starts a new one, and so does "give me" after one."""
+    if (m := re.fullmatch(_THIS_ONE, _clean(raw))) and w.rows:       # "remove this one"
+        raise _Refused(f"Which one? Say its number, for example '{len(w.rows)}'.", {"kind": "places", "fill": f"{m['verb']} number {SLOT}"})
+    t = P._Text(_reworded(_ranked(w, raw)))
     t.s = re.sub(r"[!?;]|\.(?!\d)", " ", t.s)
     t.take(rf"^\s*(?:(?:{_FILLER})\s+)+(?=(?:{_REPLACE}|{_REMOVE}|{_ADD}|{_KEEP}|{_WITHOUT}|no|not)\b)")
     # "make it 8", "change it to tomorrow", "cut it down to 4" set something; they replace or remove no pick
@@ -1370,24 +1521,37 @@ def _parts_of(w: _Working, raw: str, names, shown: list[dict]) -> None:
            rf"increase|raise|lower|expand|move|go)\s+(?:{_LIST_WORD}\s+)?(?:back\s+)?(?:down\s+|up\s+)?to\b")
     if swapped := _swapped(t):
         return _instead(w, *swapped, names, shown, raw)
-    rest = r"\b(?:and\s+)?(?:replace|change|swap|switch)\s+(?:the\s+|all\s+)*(?:rest|others|remaining(?:\s+ones?)?|other\s+(?:ones|picks|legs))\b"
-    change_rest = bool(t.take(rest))
+    rest = r"\b(?:and\s+)?(?:replace|change|swap|switch)\s+(?:the\s+|all\s+)*(?:rest|others|remaining(?:\s+ones?)?|other\s+(?:ones|picks|legs))\b(?:\s+to\s+(?P<n>"
+    rest += rf"{_CARD})\b)?"
+    others = [int(_number(m["n"])) if m["n"] else None for m in t.take(rest)]
     cuts = [m for m in re.finditer(_STARTS, t.s) if not re.search(r"\b(?:don'?t|not|no)\s+$", t.s[:m.start()])
             and not (re.fullmatch(_ADD, m["verb"]) and m["verb"] != "add" and not t.s[m.end():].strip())]
+    no = re.search(rf"\b(?:{_WITHOUT}|no|not)\b", t.s)
+    first = min([m.start() for m in [*cuts, no] if m], default=len(t.s))
+    cuts = sorted([*cuts, *(m for m in re.finditer(r"\bgive\s+me\b(?=\s+\S)", t.s) if m.start() > first)], key=lambda m: m.start())
     edges = [0, *(m.start() for m in cuts), len(t.s)]
     if head := t.s[edges[0]:edges[1]].strip():
         if re.fullmatch(_ONLY_FILLER, head) is None:
-            _plain(w, _slice(t, edges[0], edges[1]), names, shown, raw)
+            x = _slice(t, edges[0], edges[1])
+            if not cuts:
+                _only_a_place(w, x.s, shown)
+            # "give me one from Italy", "give me Arsenal and remove Madrid"; "give me 7" is a size
+            one = re.match(rf"\s*(?P<ask>give\s+me\s+)?(?P<one>{_ONE_PICK}\s+)?(?=\S)", x.s)
+            if one["ask"] and (one["one"] or cuts):
+                x.blank(*one.span("ask"))
+            _plain(w, x, names, shown, raw, adding=bool(one["one"] or one["ask"] and cuts) and _one_more(x, names))
         elif not cuts:
             raise _nothing(_slice(t, edges[0], edges[1]), raw, w.rows)
     for m, end in zip(cuts, edges[2:], strict=True):
         x = _slice(t, m.end(), end)
         x.take(r"\b(?:and|then|also|but|please|pls)\s*$")
-        verb = " ".join(m["verb"].split())
+        verb = " ".join(m.groupdict().get("verb", "").split())
         if not x.s.strip():
             raise _nothing(x, raw, w.rows)
-        if re.fullmatch(_KEEP, verb):
-            _keep(w, x, change_rest, shown)
+        if not verb:                                                 # "remove Madrid and give me Arsenal"
+            _plain(w, x, names, shown, raw, adding=_one_more(x, names))
+        elif re.fullmatch(_KEEP, verb):
+            _keep(w, x, names, shown, others)
         elif re.fullmatch(_ADD, verb):
             _plain(w, x, names, shown, raw, adding=True)
         else:

@@ -79,6 +79,87 @@ def test_markets_to_leave_out(text, out):
     assert (r.constraints.not_markets, r.constraints.count) == (out, 5)
 
 
+@pytest.mark.parametrize(("text", "out", "only"), [
+    ("Give me 5 football legs without draws and Arsenal", ("epl:Arsenal",), ()), ("Give me 5 football legs without Arsenal and draws", ("epl:Arsenal",), ()),
+    ("Give me 5 football legs no draws and no Arsenal", ("epl:Arsenal",), ()), ("Give me 5 football legs no draws and Arsenal only", (), ("epl:Arsenal",)),
+    ("Give me 5 football legs without draws and only Arsenal", (), ("epl:Arsenal",)), ("Give me 5 football legs no draws, Arsenal", (), ("epl:Arsenal",)),
+])
+def test_what_follows_a_left_out_market(text, out, only):
+    """"And Arsenal" is left out too, "and only Arsenal" is asked for."""
+    c = P.parse(text).constraints
+    assert (c.not_markets, c.not_teams, c.teams) == (("draw",), out, only)
+
+
+@pytest.mark.parametrize("words", [
+    "without {}", "no {}", "don't show me {}", "don't give me {}", "don't include {}", "don't add any {}", "don't put {}", "don't pick {}", "don't use {}", "dont give me {}",
+    "don't play {}", "do not include {}", "i don't want {}", "i don't like {}", "i don't need {}", "i don't trust {}", "i do not want {}", "i really don't want any {}",
+    "i don't want to see {}", "please don't include any {}", "don\u2019t include {}", "i don\u2019t want {}", "never pick {}", "i hate {}", "nothing from {}", "none from {}",
+    "i don't want anything from {}", "i don't bet on {}", "i'm not interested in {}", "stay away from {}", "leave {} out", "leave out {}", "keep {} out", "take {} out",
+])
+def test_what_is_not_wanted_is_left_out(words):
+    """Never the other way round. An iPhone types a curved apostrophe."""
+    def read(what):
+        r = P.parse(f"Give me 5 legs, {words.format(what)}")
+        assert r.ok and r.constraints.count == 5, r.clarification
+        return r.constraints
+    c = read("Belgium")
+    assert (c.not_leagues, c.leagues, c.sports) == (("belgium",), (), ("NBA", "Soccer"))
+    c = read("Arsenal")
+    assert (c.not_teams, c.teams) == (("epl:Arsenal",), ())
+    c = read("draws")
+    assert (c.not_markets, c.markets) == (("draw",), ())
+    assert read("NBA").sports == ("Soccer",)
+
+
+@pytest.mark.parametrize("words", ["no {}, {} or {}", "without {}, {} or {}", "don't give me {}, {} or {}", "i hate {}, {} or {}", "no {}, no {} and no {}", "no {} or {} or {}",
+                                   "without {}, {} and {}", "don't show me {}, {} and {}", "neither {} nor {} nor {}"])
+def test_every_one_of_a_list_is_left_out(words):
+    """"No draws, overs or NBA" are three things, and not draws alone."""
+    for things in (("draws", "Belgium", "NBA"), ("NBA", "Belgium", "draws"), ("Belgium", "draws", "college or NBA"), ("Belgium", "NBA", "draws")):
+        c = P.parse(f"Give me 5 legs, {words.format(*things)}").constraints
+        assert (c.sports, c.leagues, c.markets, c.not_leagues, c.not_markets) == (("Soccer",), (), (), ("belgium",), ("draw",)), things
+
+
+@pytest.mark.parametrize("noun", ["games from the {}", "picks from {}", "any matches in {}", "{} games", "anything from {}", "one from {}", "teams that are in {}"])
+def test_what_is_not_wanted_has_a_noun_before_it(noun):
+    for no in ("no", "without", "not", "i don't want", "i never bet on", "don't give me"):
+        if (no, noun) == ("without", "one from {}"):
+            continue                                                 # which one? Nobody says that
+        text = f"Give me 5 legs, {no} {noun.format('Belgium')}"
+        c = P.parse(text).constraints
+        assert (c.not_leagues, c.leagues, c.sports) == (("belgium",), (), ("NBA", "Soccer")), text
+
+
+def test_limits_with_no_are_the_right_way_round():
+    def read(text):
+        r = P.parse(f"Give me 5 legs, {text}")
+        assert r.ok, r.clarification
+        return r.constraints
+    for no in ("nothing", "i don't want anything", "don't give me anything", "no picks", "none", "never", "not", "i don't want games"):
+        assert (read(f"{no} under 1.3 odds").min_odds, read(f"{no} under 1.3 odds").max_odds) == (1.3, None), no
+        assert read(f"{no} over 1.5 odds").max_odds == 1.5, no
+        assert read(f"{no} below 75%").min_prob == 0.75, no
+
+
+def test_other_words_with_dont():
+    def read(text):
+        r = P.parse(text)
+        assert r.ok, r.clarification
+        return r.constraints
+    c = read("Give me 5 safe legs, i don't want to lose")
+    assert (c.sports, c.markets, c.not_markets) == (("NBA", "Soccer"), (), ())
+    assert read("Give me 5 legs, don't give me odds below 1.3").min_odds == 1.3
+    assert read("Give me 5 legs, don't show me picks under 75%").min_prob == 0.75
+    assert read("Give me 5 legs, don't give me more than 2 per market").max_per_market == 2
+    assert read("Give me 5 legs, i don't want any before 6pm").clock == read("Give me 5 legs after 6pm").clock == (18 * 60, 6 * 60)
+    assert read("Give me 5 legs, nothing after 9pm").clock == read("Give me 5 legs before 9pm").clock == (0, 21 * 60)
+    assert read("Give me 5 legs and don't forget Arsenal").teams == ("epl:Arsenal",)
+    for text in ("Give me 5 legs, don't include tomorrow", "Give me 5 legs, don't give me evening games"):
+        assert P.parse(text).clarification.startswith("I can't leave out a day or a time of day."), text
+    for text in ("Give me 5 legs, don't exclude Belgium", "Give me 5 legs, don't leave out Arsenal", "Give me 5 legs, don't skip draws"):
+        assert "Please say only what you want, or what to leave out" in P.parse(text).clarification, text
+
+
 def test_what_cannot_be_left_out_is_said():
     for text, says in (("Give me 5 over 1.5 legs without over 1.5", "both asked for and left out"),
                        ("Give me 5 legs no college winners", "Winners can only be left out all together."),

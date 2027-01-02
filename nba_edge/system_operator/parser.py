@@ -68,6 +68,79 @@ class ParseResult:
         return self.constraints is not None and self.clarification is None
 
 
+# ---------------------------------------------------------------- what is not wanted
+# "Don't show me any draws", "I hate Belgium", "no games from the NBA", "nothing before 6pm": said in one way ("no draws", "no Belgium", "no NBA",
+# "not before 6pm") before anything else reads the text. Else what should be left out would be the only thing asked for.
+NEVER = r"(?:do\s*n[o']?t|(?:wo|would)\s*n'?t|(?:will|would)\s+not|never)"
+_WISHED = (r"(?:want\s+(?:you\s+)?to\s+(?:see|have|get|play|bet|pick|take|include|use|add|show|give|go)|want|like|need|trust|show|give|get(?!\s+rid\b)|"
+           r"send|find|include|add|put|use|pick|choose|select|bet|go(?=\s+(?:below|above|under|over|for|with)\b)|play|"
+           r"take(?!\s[^,;&]*\s(?:out|off|away)\b)|(?:start|begin|kick\s+off)(?=\s+(?:before|after|earlier|later)\b))")
+_SOME_NOUN = rf"(?:{_COUNT_NOUN}|kick[-\s]?offs?|ones|teams?)"
+# "I don't like these picks", "don't show me them": nothing is named that could be left out
+_NO_NAME = (rf"(?!\s*$|\s*[,;.!?&]|\s+(?:(?:any\s+of\s+)?(?:it|them|this|that|these|those|the)|much|many|too\s+(?:much|many))\b"
+            rf"(?:\s+(?:{_SOME_NOUN}|lists?|slip|acca|accumulator|at\s+all|again|now|please))*\s*(?:$|[,;.!?&]|\b(?:and|but|so)\b))")
+_UNWANTED = (rf"\b(?:i(?:\s+am|'m)?\s+)?(?:(?:really|just|still|also)\s+)*(?:{NEVER}\s+(?:(?:ever|even|really)\s+)*{_WISHED}(?!\s+to\b)(?:\s+me\b)?|"
+             r"hate|dislike|ca\s*n'?t\s+stand|not\s+(?:interested\s+in|into|a\s+fan\s+of)|(?:tired|sick)\s+of|"
+             r"(?:stay|keep|steer)\s+(?:away|clear)\s+(?:from|of)|no\s+need\s+(?:for|of)|(?:everything|anything|all)\s+(?:but|except(?:\s+for)?)|"
+             rf"(?<!t\s)(?<!not\s)(?<!never\s)forget(?:\s+about)?)(?:\s+one(?=\s+(?:from|of|in)\b))?\b{_NO_NAME}")
+# the words between "no" and what is not wanted: "no games from the NBA", "without any matches that start after 9pm"
+_LEAVES_OUT = (r"\b(?:no(?:\s+one)?|not(?:\s+(?:a\s+single\s+)?one)?|never|without|nothing|none|excluding|exclude|except(?:\s+for)?|skip(?:ping)?|avoid(?:ing)?|ignor(?:e|ing)|minus|"
+               r"leave\s+out|leaving\s+out|other\s+than|apart\s+from)")
+_BETWEEN = (rf"(?:\s+(?:any(?:thing)?|all|the|these|those|more(?!\s+than\b)))*(?:\s+{_SOME_NOUN}\b)?(?:\s+(?:that|which|who)\b(?:\s+are\b)?)?"
+            r"(?:\s+(?:start|begin|kick|play)(?:s|ing|ed)?\b(?:\s+off\b)?)?")
+_NOT_FROM = (rf"{_LEAVES_OUT}{_BETWEEN}\s+(?:from|in|of|on|with|for|involving|during)(?:\s+(?:the|any|all))*(?=\s+\S)"
+             r"(?!\s+(?:\d|(?:it|them|this|that|these|those|an?|same|at|less|more|lower|higher|min|max|chances?|probabilit\w*|confidence)\b))")
+_NOT_AT = (rf"{_LEAVES_OUT}{_BETWEEN}(?=\s+(?:before|after|earlier\s+than|later\s+than|(?:(?:in|on|at|for|during)\s+)?(?:the\s+|this\s+)?(?:today|tonight|"
+           r"tomorrow|(?:early\s+|late\s+)?(?:mornings?|afternoons?|evenings?|nights?)))\b)")
+# "nothing under 75%": a limit, and not a market ("no under 1.5")
+_LIMIT = r"\s+(?:(?:below|above)\s+\d|(?:under|over)\s+\d+(?:\.\d+)?\s*(?:%|percent\b|odds?\b))"
+# "no draws, overs or NBA": each of them
+_NO_ITEM = (r"(?!(?:or|nor|and|but|then|only|just|i|give|show|make|add|remove|replace|swap|change|keep|take|drop|with|without|no|not|for|from|more|less|fewer|than|safer|"
+            r"riskier|other|others|new|different|higher|lower|bigger|better|earlier|later|another|at|in|on|maximum|minimum|max|min|odds|any|all|please|now|also)\b)")
+_ITEM = (rf"{_NO_ITEM}(?!(?:today|tonight|tomorrow|next|this)\b)[^\W\d][\w'.-]*(?:\s+{_NO_ITEM}[^\W\d][\w'.-]*){{0,4}}")
+_BUT_FOR = r"(?:without|excluding|exclude|except(?:\s+for)?|skip|avoid|ignore|minus|leave\s+out)"
+_NONE_OF = (rf"\b(?:neither|no|not|{_BUT_FOR})\s+(?P<list>{_ITEM}(?:\s*,\s*{_ITEM})*(?:(?:\s*,)?\s+n?or\s+{_ITEM})+)",
+            rf"\b{_BUT_FOR}\s+(?P<list>{_ITEM}(?:\s*,\s*{_ITEM})+(?:\s*,)?\s+and\s+{_ITEM})")       # after "no" a comma can start something new
+_BARE_NO = (r"\b(?:(?:no|nothing|none)(?:\s+(?:any(?:thing)?|more(?!\s+(?:than|legs?|picks?|games?)\b)))+|(?:nothing|none|never)(?!\s+(?:but|else|other|new|"
+            r"(?:under|over)(?!\s+[\d.]+\s+goals?\b)|above|below|less|more|lower|higher|greater|before|after|earlier|later|of|to|is|was|mind|remove|drop|delete|replace|change|swap|"
+            r"switch|exclude|skip|avoid|ignore|leave|take|forget)\b))\b(?=\s+\S)")
+
+
+# "leave Belgium out", "keep draws and NBA out of it"
+_THING_OUT = r"\s+(?!out\b)((?:(?!\b(?:but|then|keep|leave|take|give|show|add|make|only)\b)[^,;.]){1,60}?)\s+out\b(?:\s+of\s+(?:it|this|that|them|the\s+list)\b)?"
+_TAKE_OUT = r"(?:remov(?:e|ing)|drop(?:ping)?|delet(?:e|ing)|(?:take|throw|kick|cut)\s+out|get\s+rid\s+of)"
+_LEAVE_OUT = rf"(?:{_TAKE_OUT}|exclude|leave\s+out|skip|avoid|ignore)"
+
+
+def plainly(text: str) -> str:
+    """A text with everything that is not wanted said as "no ..." or "without ...", and with the straight apostrophe."""
+    def short(m: re.Match) -> str:
+        rest = m.string[m.end():]
+        if re.match(_LIMIT, rest, flags=re.IGNORECASE):
+            return "nothing"
+        if re.match(r"\s+(?:before|after|earlier|later)\b", rest, flags=re.IGNORECASE):
+            return "not"
+        return "without" if m.re.pattern == _UNWANTED and re.match(r"\s+(?:\w+\s+)?than\b", rest, flags=re.IGNORECASE) is None else "no"
+
+    def each(m: re.Match) -> str:
+        return ", ".join(f"no {x}" for x in re.split(r"(?:\s*,|\s+(?:n?or|and)\b)\s*(?:(?:n?or|and)\s+)?(?:no\s+|any\s+)?", m["list"]) if x)
+
+    text = re.sub(r"\b(is|are|was|were)\s*n't\b", r"\1 not", text.replace("\u2019", "'"), flags=re.IGNORECASE)
+    text = re.sub(rf"\b(?:leave|keep){_THING_OUT}", r"without \1", text, flags=re.IGNORECASE)
+    for pattern in (_UNWANTED, _NOT_FROM, _NOT_FROM, _NOT_AT, rf"{_LEAVES_OUT}{_BETWEEN}(?={_LIMIT})", _BARE_NO):
+        text = re.sub(pattern, short, text, flags=re.IGNORECASE)
+    for pattern in _NONE_OF:
+        text = re.sub(pattern, each, text, flags=re.IGNORECASE)
+    return text
+
+
+def _requested(raw: str) -> str:
+    """A request for predictions in the fewer ways of ``plainly``. "Remove the draws" is "without the draws" here; on the page it takes picks
+    out of the list (``changes``)."""
+    s = re.sub(rf"\btake{_THING_OUT}", r"without \1", raw, flags=re.IGNORECASE)
+    return plainly(re.sub(rf"\b{_TAKE_OUT}(?=\s+[^\W\d])", "without", s, flags=re.IGNORECASE))
+
+
 class _Text:
     """The request, lower-cased, with consumed phrases blanked out, and what the user is told about its reading."""
 
@@ -1337,6 +1410,11 @@ def parse(text: str | None, names: NM.Catalog | None = None) -> ParseResult:
         return ParseResult(c, None, notes, raw)
 
     # ---- everything the request names
+    if not removed_when and (plain := _requested(raw)) != raw:       # said in fewer ways, now that it is not about a saved slip
+        t = _Text(plain)
+        t.notes = notes
+    if re.search(rf"\b{NEVER}\s+{_LEAVE_OUT}\b", raw.replace("\u2019", "'"), flags=re.IGNORECASE):       # "don't exclude Belgium"
+        asks.append("Please say only what you want, or what to leave out, for example 'only Belgium' or 'without draws'.")
     said = _read(t, names, new_acca)
     if said.refused is not None:
         return ParseResult(None, said.refused, notes, raw)

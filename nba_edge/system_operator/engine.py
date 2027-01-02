@@ -125,8 +125,8 @@ def change(talk: dict, text: str, now=None, db_path: Path | None = None, pool_fn
     for i, step in enumerate(steps):
         c, rows, past = C.from_dict(at["constraints"]), at["rows"], at["history"]
         ch = CH.read(step, c, rows, names, talk["pending"] if len(steps) == 1 else None, talk["rows"])
-        if ch.action == "keep":
-            return stays(None, said=("Nothing was changed.",))
+        if ch.action == "keep":                  # "don't remove Madrid", "great"
+            continue
         if ch.action is not None:                # undo, reset
             if not past:
                 return stays("This is the list as you first asked for it, so there is nothing to take back.")
@@ -147,6 +147,8 @@ def change(talk: dict, text: str, now=None, db_path: Path | None = None, pool_fn
         if ch.same and i < len(steps) - 1 + bool(done):
             continue
         if ch.constraints is None:
+            if ch.unread and len(steps) == 1:    # in the user's own words
+                ch.ask = re.sub(re.escape(f"'{step}'"), lambda _m: f"'{' '.join(text.split())}'", ch.ask, count=1, flags=re.IGNORECASE)
             return stays(ch.ask, CH.within(ch.pending, steps, i))
         p = PR.build(ch.constraints, **where)
         got = p.selected[ROW].to_dict("records")
@@ -164,6 +166,8 @@ def change(talk: dict, text: str, now=None, db_path: Path | None = None, pool_fn
         said += [*ch.said, ch.to_fill] if ch.to_fill and len(steps) == 1 else ch.said
         done.append(ch)
         at = {**at, "constraints": ch.constraints.to_dict(), **drawn(p, C.MAX_LEGS)}
+    if p is None:
+        return stays(None, said=("Nothing was changed.",))
     return _news(talk, at, done, said, p, " and ".join(steps) if len(steps) > 1 else ch.text)
 
 
@@ -184,6 +188,10 @@ def _news(talk: dict, at: dict, done: list[CH.Change], said: list[str], p: PR.Pr
         said.append(f"New: {_few([f'{x['match']}, {x['market']}' for x in N.rows(pd.DataFrame(new)).to_dict('records')])}.")
         if 0 < len(new) < sum(ch.new for ch in done):
             said.append(f"No other {of}pick qualifies.")
+        than, low = next((ch.than for ch in done if ch.than is not None and ch.swap), None), min(float(r["prob"]) for r in new)
+        if than is not None and f"{low:.0%}" != f"{than:.0%}" and low < than:            # the likelier ones were in the list already
+            said.append(f"The new pick is less likely than the one it replaces: {low:.0%} instead of {than:.0%}." if len(new) == 1 else
+                        f"The new picks are less likely than those they replace: from {low:.0%} instead of {than:.0%}.")
     elif len(got) == len(rows):
         said.append("The picks stay the same. The change counts for new ones too.")
     return Result(c.intent, talk["request"], C.describe(c), proposal=p), \
