@@ -116,6 +116,8 @@ def test_filling_goes_up_to_fifty(db_path, monkeypatch):
     assert labels == {3: "3 legs · 62% fair 1.61", 5: "5 legs · 40% fair 2.52", 10: "10 legs · 13% fair 7.68", 20: "20 legs · 1% fair 71.53",
                       30: "30 legs · 1 in 666", 50: "50 legs · 1 in 57,800"}
     assert all(labels[n].startswith(f"{n} legs · {A.chance(p)}") for n, p in chances.items())
+    lines = {n: _fill(at, n).label.replace("\u00a0", "_").split(" ") for n in (10, 50)}     # a phone may begin a new line only here
+    assert lines == {10: ["10_legs_·_13%", "fair_7.68"], 50: ["50_legs_·", "1_in_57,800"]}
     _fill(at, 30).click().run()
     assert len(at.session_state["acc_legs"]) == 30 and all(_fill(at, n).disabled for n in (3, 5, 10, 20, 30))
     _fill(at, 50).click().run()
@@ -247,6 +249,9 @@ def test_the_builder_says_when_this_device_cannot_keep_them_all(db_path, monkeyp
     assert len(at.session_state["acc_legs"]) == 30 and _metrics(at)["Legs"] == "30"        # on this visit all of them are there
     at = _go(_app(acc_legs=_keys(rows[:5]), acc_odds=0), "accumulator")
     assert "This device keeps" not in _captions(at)
+    monkeypatch.setattr(A, "can_save", lambda: False)                                      # where nothing can be saved nobody is told to
+    at = _go(_app(acc_legs=_keys(rows), acc_odds=0), "accumulator").run()
+    assert "of your legs until your next visit." in _captions(at) and "to keep all of them" not in _captions(at)
 
 
 # ---------------------------------------------------------------- saved, sent, and on the other pages
@@ -416,6 +421,15 @@ def _names(t: _Talk) -> list[str]:
     return [m.split(" vs ")[0].removeprefix("Home ") for m in t.p.selected["match"]]
 
 
+@pytest.mark.parametrize("text", ["remove number 25", "without the Premier League and remove number 25"])
+def test_a_search_counts_only_the_picks_that_it_lists(season, text):
+    """It has found more than 200 and lists twenty: what is further down has no number yet."""
+    t = _Talk(season, "Show me football predictions")
+    before = _names(t)
+    t.say(text)
+    assert t.ask == "The list has 20 picks, so there is no number 25." and _names(t) == before and len(before) > 200
+
+
 @pytest.fixture
 def thirty(season):
     t = _Talk(season, "Give me 30 football legs")
@@ -479,6 +493,8 @@ def test_many_picks_are_not_all_named_in_the_answer(thirty):
                                   f"Home {before[22]} vs Away {before[22]} and 7 more.")
     thirty.say("undo", "remove 2 to 4")                                                    # a few are, as before
     assert thirty.said.startswith("Numbers 2, 3 and 4 are out: ") and "more" not in thirty.said.partition("Say")[0]
+    thirty.say("undo", "remove numbers 1, 2, 3, 4, 5 and 9")                               # six, but not one after the other
+    assert thirty.said.startswith("Numbers 1, 2, 3, 4, 5 and 9 are out: ")
     thirty.say("undo", "replace the last 10")
     assert "Say 'remove numbers 21 to 30' to only take them out." in thirty.said or "New: " in thirty.said
     thirty.say("undo", "keep 1 to 25")
@@ -522,10 +538,13 @@ def test_a_lost_long_slip(db):
                          "away_score": 0 if i == 4 else 1} for i in range(30)], db)
     legs = [{**r, "t": "2026-12-12T15:00:00+00:00", "market": "Over 1.5", "status": "pending"} for r in _matches(30)]
     slip_ = {"id": "a", "name": "Long one", "created_at": "2026-12-12T09:00:00+00:00", "legs": legs}
-    said = K.answer("Why did my last accumulator lose?", now=NOW, db_path=db,
-                    saved_loaders={"load_accumulators": lambda: [slip_], "load_mixed": list})
-    assert "29 of 30 legs won" in said.title
-    assert "Before kick-off the system gave the whole slip about a 1 in 808 chance (legs treated as independent)" in " ".join(said.lines)
+    for prob, chance in ((.8, "about a 1 in 808 chance"), (.6, "a chance of under 1 in a million")):
+        slip_["legs"] = [{**x, "prob": prob} for x in legs]
+        said = K.answer("Why did my last accumulator lose?", now=NOW, db_path=db,
+                        saved_loaders={"load_accumulators": lambda: [slip_], "load_mixed": list})
+        assert "29 of 30 legs won" in said.title
+        assert (f"Before kick-off the system gave the whole slip {chance} (legs treated as independent), so a loss was the more likely "
+                "outcome.") in " ".join(said.lines)
 
 
 def test_the_operator_says_how_many_the_builder_takes(db):

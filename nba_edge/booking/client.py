@@ -258,7 +258,7 @@ def _next_step(code: str, status: int, wait: str) -> str:
 def soon_over(e: ApiError) -> bool:
     """Whether the same question can have an answer in a few minutes: the provider was busy, out of order or out of reach, and nothing has to
     be settled or changed before."""
-    if e.code in (*_ACCOUNT, "plan_quota_exhausted", "search_quota_exhausted", "invalid_key", "keys_revoked"):
+    if e.code in (*_ACCOUNT, "plan_quota_exhausted", "search_quota_exhausted"):
         return False
     return e.code in ("client_timeout", "client_network", "bad_response", "bookmaker_unavailable", "timeout") \
         or e.status == 429 or (e.status or 0) >= 500

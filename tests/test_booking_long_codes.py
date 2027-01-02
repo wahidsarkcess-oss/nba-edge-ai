@@ -10,8 +10,10 @@ The provider and GitHub are the stand-ins of test_booking_codes: no test uses th
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -27,10 +29,10 @@ from nba_edge.booking import workflow as W
 from nba_edge.ui import slip
 from tests.test_accumulator import mem_store  # noqa: F401 - the saved accumulators, in memory
 from tests.test_booking_browser import BUILDER, _app, _chosen, _go, _pick
-from tests.test_booking_codes import BOOK, KEY, NOW, SPORTY, Answer, _pool, _refusal, _yes, new_ledger, provider  # noqa: F401
+from tests.test_booking_codes import BOOK, KEY, NOW, SPORTY, Answer, _pool, _refusal, _row, _yes, new_ledger, provider  # noqa: F401
 from tests.test_booking_fewer_lookups import _check, _code, _desk, _football, _lookups, _memory, _ok, _plan, _searched
 from tests.test_booking_long_lists import CHANGED, TOO_MANY, Index, _many, _others, _with
-from tests.test_booking_next_steps import _links, _message, _save, slips  # noqa: F401
+from tests.test_booking_next_steps import _generate, _links, _message, _save, slips  # noqa: F401
 from tests.test_booking_page import SOON, _button, _open, _started_anew, _text, _tick, fixtures  # noqa: F401
 from tests.test_booking_sportybet import _choose
 from tests.test_booking_usage import _ask
@@ -184,6 +186,19 @@ def test_another_name_of_a_team_is_tried_as_long_as_requests_are_left(provider):
     assert index.asked == [(0, ["Home 16 vs Man Utd"]), (0, ["Home 16 vs Manchester United"])]
 
 
+def test_another_name_in_a_second_sport_waits_as_well(provider):
+    """The other names of 16 football teams take the four requests that are left. So an NBA match with two names waits for the next check."""
+    index, desk = Index(provider, 3), _desk(_memory())
+    late = _row("nba:400:pick", "NBA", "LAL @ BOS", "Boston Celtics to win", "home", competition="NBA")
+    rows = [*(_football(300 + i, match=f"Home {i} vs Manchester United") for i in range(16)), *_many(32, ("Soccer", "NBA")), late]
+    index.whole = lambda q, whole=index.whole: [] if "Man Utd" in q["q"] or "Lakers" in q["q"] else whole(q)
+    done = _check(desk, *rows)
+    assert _refused(done) == {late["key"]: UNFINISHED} and done.problems[0].again and len(index.asked) == CALLS
+    index.asked.clear()
+    assert _lines(_ok(desk, *rows)) == _keys(rows)
+    assert index.asked == [(0, ["Boston Celtics vs Los Angeles Lakers"]), (0, ["BOS vs LAL"])]
+
+
 def test_nobody_is_told_to_check_again_if_that_changes_nothing(provider):
     """Without a memory the next check begins at the start, and if this one has found nothing new, the next one won't either."""
     index, rows = Index(provider), _many(50)
@@ -283,6 +298,18 @@ def test_a_match_is_only_kept_from_a_list_that_was_read_to_its_end(provider):
     with pytest.raises(C.ApiError) as e:
         _check(desk, *rows)
     assert _remembered(desk, rows) == _keys(rows[1:]) and GOES_ON.format(49, 50) in e.value.next_step
+
+
+def test_a_match_that_is_only_in_another_picks_list_is_not_kept(provider):
+    """The sixth match stands in the list of the first as well. Its own list, in which it could be twice, was not read any more."""
+    index, rows, desk = Index(provider), _many(50), _desk(_memory())
+    index.lists[rows[0]["match"]] = [index.right({"q": rows[i]["match"]}) for i in (0, 5)]
+    _breaks(index, 2, requests.Timeout())
+    with pytest.raises(C.ApiError):
+        _check(desk, *rows)
+    assert _remembered(desk, rows) == _keys(rows[:4])
+    _works_again(index)
+    assert _lines(_ok(desk, *rows)) == _keys(rows)
 
 
 def test_a_list_that_was_changed_on_the_way_is_not_kept(provider):
@@ -574,7 +601,7 @@ def test_a_check_that_is_not_finished_is_no_mistake_of_the_picks(monkeypatch, fi
         index.lists[SLIP[i]["match"]] = _with(_others(60), (55, index.right({"q": SLIP[i]["match"]})))
     at = _checked(_open(monkeypatch, rows=SLIP, legs=_keys(SLIP[:50]), bookmaker=SPORTY))
     assert [e.value for e in at.error] == [] and [i.value for i in at.info] == [
-        "The check is not finished: 2 picks are left. Tap \"Check selections\" again, and the app goes on with them."]
+        "The check is not finished: 2 picks are left. Wait a minute, then tap \"Check selections\" again: the app goes on with them."]
     assert _text(at).count(UNFINISHED) == 2 and _button(at, "bc_generate_") is None
     st.cache_resource.clear()
     index.lists[SLIP[40]["match"]] = []
@@ -595,6 +622,50 @@ def test_the_list_of_codes_stays_short(monkeypatch, fixtures):
     assert first.count("Over 2.5 · Home") == 20 and "Home 19 vs Away 19" in first and "Home 20 vs" not in first
     [rest] = [e for e in at.expander if e.label == "The other 30 picks"]
     assert "Home 20 vs Away 20<br>" in "".join(h.proto.body for h in rest.get("html")) and "Home 49 vs Away 49" in _text(at)
+
+
+def test_the_large_odds_of_a_code_have_commas(monkeypatch, fixtures, slips):
+    """In its record, those of the provider and those the owner confirmed, and in the message."""
+    fixtures.odds = {f"ev-Home {i}": "1.30" for i in range(50)}
+    at = _open(monkeypatch, rows=SLIP, legs=_keys(SLIP[:50]), bookmaker=SPORTY)
+    record = "".join(h.proto.body for h in _generate(at, fixtures, picks=[{}] * 50, total_odds="497930.5").get("html"))
+    assert '<div class="k">Combined odds</div><div class="v">497,930.5</div>' in record
+    assert '<div class="k">Odds you confirmed</div><div class="v">497,929.22</div>' in record
+    assert "497,930.5" in _message(_links(at)["WhatsApp"][0].url) and not at.warning
+
+
+def test_only_a_long_code_ends_the_note_that_none_was_tried(monkeypatch, fixtures, slips):
+    """A code of 20 picks says nothing about one of 21, and neither does a request that made no code."""
+    def visit(n):
+        st.cache_data.clear()
+        return _open(monkeypatch, rows=SLIP, legs=_keys(SLIP[:n]), bookmaker=SPORTY)
+
+    never = "No code with more than 20 picks has been tried here yet."
+    _whole(fixtures, 20)
+    _generate(visit(20), fixtures)
+    at = visit(21)
+    assert never in _caption(at)
+    fixtures.answers["/book"] = _refusal(422, "odds_changed")
+    _generate(at, fixtures)
+    assert [(len(r.picks), r.status) for r in new_ledger().records()] == [(21, L.FAILED), (20, L.CREATED)]
+    at = visit(21)
+    assert never in _caption(at)
+    _whole(fixtures, 21)
+    _generate(at, fixtures)
+    assert never not in _caption(at) and "Count the picks in the SportyBet Ghana app before you bet." in _caption(at)
+
+
+def test_a_refusal_from_before_the_update_is_still_shown(monkeypatch, fixtures):
+    """An update of the app finds the result of a check in an open visit. Its picks don't say yet whether they only need another check."""
+    index = Index(fixtures, 1)
+    index.lists[SLIP[1]["match"]] = []
+    at = _checked(_open(monkeypatch, rows=SLIP, legs=_keys(SLIP[:3]), bookmaker=SPORTY))
+    kept = at.session_state["bc_prepared"]
+    [old] = [SimpleNamespace(key=p.key, title=p.title, message="Not at this bookmaker.") for p in kept["done"].problems]
+    at.session_state["bc_prepared"] = {**kept, "done": replace(kept["done"], problems=(old,))}
+    at.run()
+    assert not at.exception and [e.value for e in at.error] == [
+        "No code can be made yet: 1 pick did not pass. Remove it above and check again."] and old.message in _text(at)
 
 
 def test_every_question_of_a_long_slip_is_asked_once(provider):

@@ -184,8 +184,9 @@ has made such a code for that bookmaker.
   them moves in between. Then no code is made and no credit is spent, but all odds have to be checked again. So check shortly before you
   want the code, and compare without a long break: a check is good for 10 minutes.
 * **"The check is not finished":** some matches are left because the check could not send any more requests. Nothing is wrong with these
-  picks. Tap **Check selections** again: the app goes on with them and remembers the others. It also remembers what it has found if a check
-  breaks off because the provider is busy or doesn't answer, and says how many matches that are.
+  picks. Wait a minute, because the provider counts the requests of each minute, then tap **Check selections** again: the app goes on with
+  them and remembers the others. It also remembers what it has found if a check breaks off because the provider is busy or doesn't answer,
+  and says how many matches that are.
 
 ### Your picks, and those of the Accumulator Builder
 

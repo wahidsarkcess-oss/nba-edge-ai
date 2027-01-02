@@ -511,10 +511,10 @@ def _slip_loss_answer(text: str, db_path=None, saved_loaders=None) -> Answer:
             import math
 
             from nba_edge.accumulator import chance
-            lines.append(f"Before kick-off the system gave the whole slip about a {chance(math.prod(probs))} chance "
-                         "(legs treated as independent), so a loss was the more likely outcome."
-                         if math.prod(probs) < 0.5 else
-                         f"Before kick-off the system gave the whole slip about a {chance(math.prod(probs))} chance.")
+            whole = math.prod(probs)
+            said = f"a chance of {chance(whole)}" if whole < 1e-6 else f"about a {chance(whole)} chance"
+            lines.append(f"Before kick-off the system gave the whole slip {said}" + (
+                " (legs treated as independent), so a loss was the more likely outcome." if whole < 0.5 else "."))
     return Answer("slip_loss", title, lines + notes, source=src)
 
 

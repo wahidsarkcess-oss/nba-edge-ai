@@ -681,8 +681,8 @@ def _problems(problems, rows) -> None:
                  "check again." + (f" {more} more {'are' if more > 1 else 'is'} not finished: the next check goes on with {them}." if more else ""),
                  icon=":material/block:")
     else:
-        st.info(f"The check is not finished: {more} pick{'s are' if more > 1 else ' is'} left. Tap \"Check selections\" again, and the app "
-                f"goes on with {them}.", icon=":material/hourglass_empty:")
+        st.info(f"The check is not finished: {more} pick{'s are' if more > 1 else ' is'} left. Wait a minute, then tap \"Check selections\" "
+                f"again: the app goes on with {them}.", icon=":material/hourglass_empty:")
     with glass.panel("bc_problems"):
         for p in problems:
             facts = getattr(p, "facts", "")                   # a result from before an update of the app has none
