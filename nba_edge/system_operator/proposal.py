@@ -245,9 +245,8 @@ def _why_none(c: C.Constraints, kind: str, x, dropped: list[dict], now_ts, w: R.
         return f"the system's pick in {r['match']} is {r['market']}, at {r['prob']:.0%}."
     waiting = by.pop("no_record_screener", [])
     by.pop("outside_dates", None)
-    if other_hours := by.pop("outside_hours", None):
-        if not by:
-            return f"no match at {H.text(c.clock)}. The next one is {_when(min(other_hours, key=lambda e: e['t']))}."
+    if (other_hours := by.pop("outside_hours", None)) and not by:
+        return f"no match at {H.text(c.clock)}. The next one is {_when(min(other_hours, key=lambda e: e['t']))}."
     if by:
         code = max(by, key=lambda k: len(by[k]))
         return f"nothing qualifies ({REASON_LABELS[code][0].lower()}{REASON_LABELS[code][1:]})."

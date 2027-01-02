@@ -17,7 +17,16 @@ from nba_edge.system_operator import hours as H
 from nba_edge.system_operator import parser as P
 from nba_edge.system_operator import proposal as PR
 from nba_edge.system_operator import retrieval as R
-from tests.test_system_operator import EVENING4, NEW20, NOW, OLD4, _pool_fn, _run, _saved, db  # noqa: F401 - the games
+from tests.test_system_operator import (  # noqa: F401 - the games
+    EVENING4,
+    NEW20,
+    NOW,
+    OLD4,
+    _pool_fn,
+    _run,
+    _saved,
+    db,
+)
 
 
 def at(day: int, hour: int, minute: int = 0) -> datetime:

@@ -371,8 +371,8 @@ _UNSUPPORTED_MARKETS = (
     (r"\b(?:total\s+)?shots?\s+(?:on|off)\s+(?:target|goal)\b|\btotal\s+shots\b", "Shots on target"),
     (r"\boff\s?sides?\b", "Offside"),
     (r"\bpenalt(?:y|ies)\b", "Penalty"),
-    (r"\bplayer\s+(?:props?|points?|assists?|rebounds?|goals?|specials?)\b|\bprops\b|\b(?:double|triple)[-\s]doubles?\b"
-     r"|\b(?:three|3)[-\s]pointers?\b", "Player prop"),
+    ((r"\bplayer\s+(?:props?|points?|assists?|rebounds?|goals?|specials?)\b|\bprops\b|\b(?:double|triple)[-\s]doubles?\b"
+      r"|\b(?:three|3)[-\s]pointers?\b"), "Player prop"),
     (r"\b(?:(?:first|1st|second|2nd|third|3rd|fourth|4th|last)[-\s])?(?:quarters?|qtrs?)\b(?![-\s]?finals?\b)", "Quarter"),
 )
 _PROB_BEFORE = r"(?:probability|chance|confidence|likelihood)\s+(?:of\s+)?$"
