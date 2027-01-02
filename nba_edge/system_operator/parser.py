@@ -76,12 +76,21 @@ _WISHED = (r"(?:want\s+(?:you\s+)?to\s+(?:see|have|get|play|bet|pick|take|includ
            r"send|find|include|add|put|use|pick|choose|select|bet|go(?=\s+(?:below|above|under|over|for|with)\b)|play|"
            r"take(?!\s[^,;&]*\s(?:out|off|away)\b)|(?:start|begin|kick\s+off)(?=\s+(?:before|after|earlier|later)\b))")
 _SOME_NOUN = rf"(?:{_COUNT_NOUN}|kick[-\s]?offs?|ones|teams?)"
+# "nothing under 75%": a limit, and not a market ("no under 1.5")
+_LIMIT = r"\s+(?:(?:below|above)\s+\d|(?:under|over)\s+\d+(?:\.\d+)?\s*(?:%|percent\b|odds?\b))"
+# "any league but La Liga", "everything except draws": without it. "No league but La Liga", "nothing except draws": only that
+_ANY_NOUN = rf"(?:{_SOME_NOUN}|types?\s+of\s+\w+|(?:sport|league|competition|division|team|club|market|nation|kind|type)s?|countr(?:y|ies))"
+_ALL = (rf"(?:(?:every|any)(?:thing|one|body)|(?:all|any|every|each)(?:\s+(?:of|the|these|those|them|other)\b)*(?:\s+{_ANY_NOUN}\b)?)")
+_BUT = r"(?:but(?:\s+for)?|except(?:ing)?(?:\s+for)?|excluding|other\s+than|apart\s+from|besides)"
+# after "but" a name or a market, and no other wish ("all games but only NBA", "no draws but at least 75%")
+_BUT_ONE = (r"(?=\s+[^\W_])(?!\s+(?:only|just|no|not|without|with|make|give|show|find|keep|add|change|replace|swap|switch|remove|drop|delete|take|leave|i|it|at|if|please|now|then|maximum|minimum|max|min|more|less|fewer|higher|lower|"
+            r"safer?|riskier|(?:under|over|below|above)\s+[\d.]+\s*(?:%|percent\b|odds?\b)|\d)\b)")
 # "I don't like these picks", "don't show me them": nothing is named that could be left out
 _NO_NAME = (rf"(?!\s*$|\s*[,;.!?&]|\s+(?:(?:any\s+of\s+)?(?:it|them|this|that|these|those|the)|much|many|too\s+(?:much|many))\b"
             rf"(?:\s+(?:{_SOME_NOUN}|lists?|slip|acca|accumulator|at\s+all|again|now|please))*\s*(?:$|[,;.!?&]|\b(?:and|but|so)\b))")
 _UNWANTED = (rf"\b(?:i(?:\s+am|'m)?\s+)?(?:(?:really|just|still|also)\s+)*(?:{NEVER}\s+(?:(?:ever|even|really)\s+)*{_WISHED}(?!\s+to\b)(?:\s+me\b)?|"
              r"hate|dislike|ca\s*n'?t\s+stand|not\s+(?:interested\s+in|into|a\s+fan\s+of)|(?:tired|sick)\s+of|"
-             r"(?:stay|keep|steer)\s+(?:away|clear)\s+(?:from|of)|no\s+need\s+(?:for|of)|(?:everything|anything|all)\s+(?:but|except(?:\s+for)?)|"
+             rf"(?:stay|keep|steer)\s+(?:away|clear)\s+(?:from|of)|no\s+need\s+(?:for|of)|{_ALL}\s+{_BUT}{_BUT_ONE}|(?:everything|anything|all)\s+{_BUT}(?={_LIMIT})|(?:(?:had|have)\s+)*(?<!not\s)enough\s+(?:of|with)|"
              rf"(?<!t\s)(?<!not\s)(?<!never\s)forget(?:\s+about)?)(?:\s+one(?=\s+(?:from|of|in)\b))?\b{_NO_NAME}")
 # the words between "no" and what is not wanted: "no games from the NBA", "without any matches that start after 9pm"
 _LEAVES_OUT = (r"\b(?:no(?:\s+one)?|not(?:\s+(?:a\s+single\s+)?one)?|never|without|nothing|none|excluding|exclude|except(?:\s+for)?|skip(?:ping)?|avoid(?:ing)?|ignor(?:e|ing)|minus|"
@@ -92,8 +101,6 @@ _NOT_FROM = (rf"{_LEAVES_OUT}{_BETWEEN}\s+(?:from|in|of|on|with|for|involving|du
              r"(?!\s+(?:\d|(?:it|them|this|that|these|those|an?|same|at|less|more|lower|higher|min|max|chances?|probabilit\w*|confidence)\b))")
 _NOT_AT = (rf"{_LEAVES_OUT}{_BETWEEN}(?=\s+(?:before|after|earlier\s+than|later\s+than|(?:(?:in|on|at|for|during)\s+)?(?:the\s+|this\s+)?(?:today|tonight|"
            r"tomorrow|(?:early\s+|late\s+)?(?:mornings?|afternoons?|evenings?|nights?)))\b)")
-# "nothing under 75%": a limit, and not a market ("no under 1.5")
-_LIMIT = r"\s+(?:(?:below|above)\s+\d|(?:under|over)\s+\d+(?:\.\d+)?\s*(?:%|percent\b|odds?\b))"
 # "no draws, overs or NBA": each of them
 _NO_ITEM = (r"(?!(?:or|nor|and|but|then|only|just|i|give|show|make|add|remove|replace|swap|change|keep|take|drop|with|without|no|not|for|from|more|less|fewer|than|safer|"
             r"riskier|other|others|new|different|higher|lower|bigger|better|earlier|later|another|at|in|on|maximum|minimum|max|min|odds|any|all|please|now|also)\b)")
@@ -110,6 +117,10 @@ _BARE_NO = (r"\b(?:(?:no|nothing|none)(?:\s+(?:any(?:thing)?|more(?!\s+(?:than|l
 _THING_OUT = r"\s+(?!out\b)((?:(?!\b(?:but|then|keep|leave|take|give|show|add|make|only)\b)[^,;.]){1,60}?)\s+out\b(?:\s+of\s+(?:it|this|that|them|the\s+list)\b)?"
 _TAKE_OUT = r"(?:remov(?:e|ing)|drop(?:ping)?|delet(?:e|ing)|(?:take|throw|kick|cut)\s+out|get\s+rid\s+of)"
 _LEAVE_OUT = rf"(?:{_TAKE_OUT}|exclude|leave\s+out|skip|avoid|ignore)"
+_NOTHING_BUT = (rf"\b(?:i\s+)?(?:(?:(?:{NEVER}\s+(?:(?:ever|even|really)\s+)*{_WISHED}(?:\s+me)?|{_LEAVE_OUT}|{_BUT_FOR}|no|not)\s+(?:{_ALL}|{_ANY_NOUN})|nothing|none|nobody|no\s+one)"
+                rf"\s+{_BUT}{_BUT_ONE}|(?:no|not\s+any|without(?:\s+any)?)\s+other\s+{_ANY_NOUN}\s+than(?=\s+[^\W\d]))")
+# "all football picks but draws"
+_ALL_OF = rf"(\b(?:all|any|every|each)(?:\s+(?!{_BUT}\b)[\w.'-]+){{1,4}}\s+)but{_BUT_ONE}"
 
 
 def plainly(text: str) -> str:
@@ -127,6 +138,7 @@ def plainly(text: str) -> str:
 
     text = re.sub(r"\b(is|are|was|were)\s*n't\b", r"\1 not", text.replace("\u2019", "'"), flags=re.IGNORECASE)
     text = re.sub(rf"\b(?:leave|keep){_THING_OUT}", r"without \1", text, flags=re.IGNORECASE)
+    text = re.sub(_ALL_OF, r"\1without", re.sub(_NOTHING_BUT, "only", text, flags=re.IGNORECASE), flags=re.IGNORECASE)
     for pattern in (_UNWANTED, _NOT_FROM, _NOT_FROM, _NOT_AT, rf"{_LEAVES_OUT}{_BETWEEN}(?={_LIMIT})", _BARE_NO):
         text = re.sub(pattern, short, text, flags=re.IGNORECASE)
     for pattern in _NONE_OF:
@@ -1415,6 +1427,8 @@ def parse(text: str | None, names: NM.Catalog | None = None) -> ParseResult:
         t.notes = notes
     if re.search(rf"\b{NEVER}\s+{_LEAVE_OUT}\b", raw.replace("\u2019", "'"), flags=re.IGNORECASE):       # "don't exclude Belgium"
         asks.append("Please say only what you want, or what to leave out, for example 'only Belgium' or 'without draws'.")
+    if m := re.search(rf"\b(?P<many>(?:too|so|that)\s+(?:many|much))\s+(?!(?:{_COUNT_NOUN}|risk|money|odds?|of|to|as|for|time)\b)[^\W\d]", raw, flags=re.IGNORECASE):
+        asks.append(f"The list can't go by '{m['many'].lower()}': say how many you want of each, for example '2 NBA and 3 football'.")
     said = _read(t, names, new_acca)
     if said.refused is not None:
         return ParseResult(None, said.refused, notes, raw)

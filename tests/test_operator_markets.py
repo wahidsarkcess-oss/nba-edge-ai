@@ -174,3 +174,44 @@ def test_numbers_for_each_country():
     c = P.parse("Give me 2 from Italy and 2 from Spain").constraints
     assert (c.count, c.name_counts) == (4, (("league:serie_a+serie_b", 2), ("league:laliga+laliga2", 2)))
     assert P.parse("Give me 5 legs without Arsenal vs Everton").constraints.not_teams == ("epl:Arsenal", "epl:Everton")
+
+
+def _asks(text):
+    """What a request asks for, without what only says which of it are the defaults."""
+    r = P.parse(text)
+    return r.clarification or {k: v for k, v in r.constraints.to_dict().items() if k != "defaults_used"}
+
+
+THINGS = (("NBA", "sport"), ("La Liga", "league"), ("Arsenal", "team"), ("Spain", "country"), ("draws", "market"))
+
+
+@pytest.mark.parametrize("said", ["any {noun} but {x}", "every {noun} but {x}", "all {noun}s but {x}", "any {noun} except {x}", "all {noun}s except {x}", "every {noun} apart from {x}", "all {noun}s other than {x}",
+                                  "everything but {x}", "everything except {x}", "anything except for {x}", "all but {x}", "all games but {x}", "any pick except {x}", "enough of {x}", "i had enough of {x}"])
+def test_everything_but(said):
+    """"Any league but La Liga" leaves La Liga out. Before, it was the only league of the list."""
+    for x, noun in THINGS:
+        text = said.format(x=x, noun=noun).replace("countrys", "countries")
+        assert _asks(f"5 legs, {text}") == _asks(f"5 legs without {x}"), text
+
+
+@pytest.mark.parametrize("said", ["nothing but {x}", "nothing except {x}", "no {noun} but {x}", "no {noun} except {x}", "no {noun}s other than {x}", "no other {noun} than {x}", "without any {noun} but {x}", "none but {x}",
+                                  "remove everything except {x}", "remove all but {x}", "drop everything but {x}", "get rid of all {noun}s except {x}", "without anything but {x}", "ignore everything but {x}", "skip all {noun}s except {x}",
+                                  "leave out everything except {x}", "exclude everything apart from {x}", "i don't want anything but {x}", "don't show me anything except {x}", "don't give me any {noun} other than {x}"])
+def test_nothing_but(said):
+    """And the other way round: these ask for that alone."""
+    for x, noun in THINGS:
+        text = said.format(x=x, noun=noun).replace("countrys", "countries")
+        assert _asks(f"5 legs, {text}") == _asks(f"5 legs, only {x}"), text
+
+
+def test_but_starts_something_else_too():
+    assert _asks("5 legs, all games but only NBA") == _asks("5 legs, only NBA")
+    assert _asks("5 NBA legs but no more than 1.5 odds each") == _asks("5 NBA legs, no more than 1.5 odds each")
+    assert _asks("5 legs, no draws but at least 75%") == _asks("5 legs without draws, at least 75%")
+    assert _asks("5 legs, no more than 2 days") == _asks("5 legs, max 2 days")
+
+
+@pytest.mark.parametrize("text", ["5 legs, not too many draws", "5 legs without too much NBA", "5 legs, last time there were too many draws", "5 football legs, not so many draws"])
+def test_too_many_of_something_is_asked_about(text):
+    """The list can't go by "not too many", and before, these gave a list of nothing else."""
+    assert "how many you want of each" in _asks(text)

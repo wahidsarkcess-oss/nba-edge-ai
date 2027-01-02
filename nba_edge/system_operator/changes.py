@@ -99,7 +99,9 @@ _OTHERS = (rf"(?:(?:{_REPLACE}|refresh|shuffle|reshuffle)\s+(?:(?:them|it)\s+)?(
            rf"|(?:(?:some|a|an|the|all|completely|totally|entirely)\s+)*(?:other|others|different|new|fresh)(?:\s+{_THINGS})?"
            rf"|(?:something|anything)\s+(?:else|different|new)|another\s+(?:list|set|slip|acca|accumulator)|none\s+of\s+(?:these|those|them)"
            rf"|(?:i\s+)?(?:(?:really|just)\s+)*(?:{P.NEVER}\s+(?:want|like|need|trust)|hate|dislike)\s+(?:any\s+of\s+)?(?:it|them|this|that|(?:these|those|the)"
-           r"(?:\s+(?:picks|ones|legs|matches|games|list|selections|choices|tips|bets|slip|acca|accumulator))?)(?:\s+(?:at\s+all|list|slip|acca|accumulator))?)")
+           r"(?:\s+(?:picks|ones|legs|matches|games|list|selections|choices|tips|bets|slip|acca|accumulator))?)(?:\s+(?:at\s+all|list|slip|acca|accumulator))?"
+           r"|(?:they|these|those|this|it|the\s+(?:list|picks|legs|games))\s+(?:is|are|looks?)\s+(?:(?:all|too|very|so|really|just)\s+)*(?:bad|terrible|awful|rubbish|trash|useless|garbage|"
+           r"no\s+good|not\s+(?:very\s+|so\s+)?good))")
 # the least likely and the likeliest picks of the list, by the system's own chance
 _WEAK = (r"(?:weakest|riskiest|worst|(?:least|most\s+un)\s*(?:likely|safe|certain|sure)|most\s+(?:risky|dangerous)|lowest\s+(?:chance|probability)|"
          r"(?:risky|riskier|weak|weaker|bad|dangerous|unlikely)(?=\s+(?:picks|ones|legs|games|matches|selections|tips|bets)\b))")
@@ -125,7 +127,7 @@ _ONLY_FILLER = rf"\s*+(?:(?:{_FILLER})\b\s*+)*+"
 _FINE = (r"(?:(?:that'?s|this\s+is|it'?s|looks?|sounds?|very|all|so|the|well|ok(?:ay)?|fine|good|great|nice|cool|perfect|super|excellent|alright|right|"
          r"thanks?|thank\s+you|thx|cheers|sure|yes|yeah|no|nope|done|same|never\s*mind|nothing|it|job|much|lot|now|again)\b\s*)+|"
          r"(?:i\s+)?(?:like|love|want)\s+(?:it|this|that|them)|"
-         r"(?:i(?:'ll|\s+will)?\s+)?(?:keep|leave)\s+(?:it|this|that|them|these|(?:them\s+)?all|everything|the\s+(?:list|picks))"
+         r"(?:i(?:'ll|\s+will)?\s+)?(?:keep|leave)\s+(?:it|this|that|them|these|(?:them\s+)?all|everything|the\s+(?:list|picks|rest|others))"
          r"(?:\s+(?:all|like\s+(?:this|that)|as\s+(?:it|they)\s+(?:is|are)|alone))?")
 _WHEN = rf"(?:(?:some(?:thing)?|anything|a\s+bit|much|an?|only|with|at)\s+)*(?:earlier|later)(?:\s+(?:{_THINGS}|times?|kick-?\s?offs?))?"
 # "more NBA", "fewer wins", "a longer list for tomorrow": not "more than 2", "more likely" or "less odds"
@@ -167,9 +169,143 @@ _SWAP = (rf"(?:{_REMOVE}|{_WITHOUT}|no|not)\s+(?:(?:the|any|all)\s+)*(?P<old>{P.
 _LEFT_ALONE = (rf"(?:(?:please|pls|ok(?:ay)?|but|and|no|i)\s+)*{P.NEVER}\s+(?:(?:ever|you|want\s+(?:you\s+)?to)\s+)*(?:{_REPLACE}|{_REMOVE}|{_WITHOUT}|take|touch|lose|"
                r"reset|undo|move|leave)\b.*")
 
-
 _NO_MORE = (rf"(?:(?:please|no|but|and|i)\s+)*{P.NEVER}\s+(?:(?:add|include|give\s+me|show\s+me|want|need|put)\s+)(?:(?:any|anything|{_CARD}|some)\s+)*"
             rf"(?:more|extra|others?|else|new|another)(?:\s+(?:{_THINGS}|ones?))?")
+
+# what is said about a pick: "is fine", "looks too risky", "is not on SportyBet"
+_IS = r"(?:'s|'re|\s+(?:is|are|was|were|looks?|seems?|sounds?))"
+_VERY = r"(?:(?:all|too|very|so|really|quite|pretty|just|simply|much|way|far|still|that|a\s+(?:bit|little))\s+)*"
+_THERE = r"(?:on|in|at)\s+(?:sporty(?:\s*bet)?|it|there|(?:the|my)\s+app)"
+_GOOD = (rf"{_IS}\s+(?:{_VERY}(?:fine|good|ok(?:ay)?|great|nice|perfect|cool|safe|sure|likely|solid|strong|"
+         rf"a\s+(?:good|great|safe|nice)\s+(?:one|{_NOUN}))|not\s+{_VERY}(?:risky|dangerous|bad))(?:\s+(?:too|as\s+well|for\s+me))?")
+_LOCKED = (rf"(?:{_IS}|\s+(?:has|have|got))?(?:\s+(?:already|now|been|just|being))*\s+(?:locked|suspended|unavailable|missing|started|"
+           rf"kicked\s+off|finished|not\s+(?:there|available|found|listed|offered|{_THERE})|can(?:'?t|\s*not)\s+be\s+(?:found|played|booked|seen))"
+           rf"(?:\s+(?:yet|any\s*more|already|now|{_THERE}))*")
+_BAD = (rf"(?:{_IS}\s+(?:{_VERY}(?:risky|dangerous|unsafe|bad|weak|hard|difficult|tricky|unlikely)|"
+        rf"not\s+{_VERY}(?:good|great|safe|sure|likely|convincing)|not(?=\s*(?:$|[,;.!?])))|{_LOCKED})")
+_VERBS = rf"(?:{_REPLACE}|{_REMOVE}|{_ADD}|{_KEEP}|{_WITHOUT}|give|show|make|no|not|{_CARD}\s+(?:more|less|fewer))"
+_APPROVED = (rf"(?!{_CARD}\s)(?:(?!(?:{_VERBS}|more|less|fewer|only|just|another|other|safer|higher|lower)\b)\S+\s+){{0,7}}?"
+             rf"(?!(?:{_VERBS}|more|less|fewer)\b)\S+?{_GOOD}")
+# texts that change nothing
+_NOTHING = (_LEFT_ALONE, _NO_MORE, _APPROVED)
+_NOT_SURE = r"i'm not sure about (?P<what>\S.*)"
+
+# ---------------------------------------------------------------- what stays is named, and not what goes
+_REST = rf"(?:(?:the|all|my)\s+)*(?:rest|others|remaining(?:\s+{_THINGS})?|other\s+{_THINGS})\b(?:\s+of\s+(?:them|it|the\s+list)\b)?"
+_ALL = rf"(?:{P._ALL}|(?:them|it)\s+all|the\s+(?:whole\s+)?list)"
+_AND = r"(?:[\s,;&]|\b(?:and|but|then|so)\b)+"
+_STAYS = (rf"(?P<stays>(?:(?!\b(?:{_VERBS}|rest|others?|remaining)\b)[^;.!?]){{1,100}}?)(?=\s*(?:$|[;.!?]|{_AND}{_VERBS}\b))")
+_SAME = r"(?:\s+(?:as\s+(?:it|they)\s+(?:is|are)|alone|the\s+same))?"
+_KEPT_REST = rf"(?:(?:{_KEEP}|leave)\s+{_REST}{_SAME}|{_REST}(?:{_GOOD}|\s+(?:stays?|can\s+stay)))"
+_BUT_KEEP = rf"(?:\s+{P._BUT}(?:\s+{_KEEP})?|{_AND}(?:{_KEEP}|leave|not|{P.NEVER}\s+(?:{_REPLACE}|{_REMOVE}|touch)))\s+(?:(?:only|just)\s+)?"
+_STAYING = (
+    # "remove everything except Madrid", "change all but number 1 and 2", "drop the rest, keep Madrid"
+    (rf"\b(?P<verb>{_REPLACE}|{_REMOVE}|clear)\s+(?:{_ALL}|{_REST}){_BUT_KEEP}{_STAYS}", ""),
+    (rf"\b(?:{_KEEP}|leave)\s+(?:{_ALL}|{_REST})\s+{P._BUT}\s+{_STAYS}", r"remove \g<stays>"),                # "keep all but Madrid"
+    # "Madrid is good, change the rest", "only number 1 and 2, drop the others"
+    (rf"^(?:(?:{_KEEP}|only|just|leave|i\s+(?:(?:only|just|really)\s+)*(?:like|love|want|need|keep))\s+)?{_STAYS}{_AND}(?P<verb>{_REPLACE}|{_REMOVE})\s+{_REST}", ""),
+    # "the rest is fine, replace number 3", "replace number 3, the rest is fine"
+    (rf"^{_KEPT_REST}{_AND}(?=\S)", ""), (rf"(?<=\S)(?<!\bthe)(?<!\ball)(?<!\bmy){_AND}{_KEPT_REST}\s*$", ""))
+_ONLY_THE_REST = rf"(?P<verb>{_REPLACE}|{_REMOVE})\s+{_REST}"
+
+# ---------------------------------------------------------------- what is said about a pick, and about the list
+_ENDS = r"(?=\s*(?:$|[,;.!?]|\b(?:and|but|so|then)\b))"
+_IT = r"(?:it|they|this|that|these|those|there|(?:the|this|my|your)\s+(?:list|slip|acca|accumulator|picks|legs|games))\b"
+# the words of one wish before what is said about them
+_ABOUT = (rf"(?:^|(?<=[,;])|(?<=\band)|(?<=\bbut)|(?<=\bthen))\s*(?P<what>(?!(?:{_IT}|(?:the\s+)?odds|and|but|then|so|if|because)\b)"
+          rf"(?:(?!\b(?:{_VERBS}|more|less|fewer|only|just|safer|higher|lower|but|then|because|since|if)\b)[^,;.!?]){{1,60}}?)")
+# "I can't find number 3", "SportyBet doesn't have Madrid"
+_WHAT = r"(?P<what>[^,;.!?]{1,60}?)"
+_HAS_NOT = r"(?:(?:does|do|has|have)\s*n'?t|(?:does|do|has|have)\s+not|(?:has|have)\s+no)\s+(?:(?:have|show|offer|list|got)\s+)?"
+_MISSING = (rf"\b(?:i\s+)?(?:can(?:'?t|\s*not)|could(?:n't|\s+not))\s+(?:find|see)\s+{_WHAT}(?:\s+{_THERE})?{_ENDS}",
+            rf"\b(?:sporty(?:\s*bet)?|they)\s+{_HAS_NOT}{_WHAT}(?:\s+{_THERE})?{_ENDS}")
+# "number 3 is locked, replace it with Arsenal", "Madrid is too risky, give me another"
+_NO_GOOD = (rf"(?:(?:i\s+)?(?:{P.NEVER}\s+(?:want|like|need|trust)|hate|dislike)\s+(?P<no>[^,;.!?]{{1,60}}?)|"
+            rf"(?P<what>(?:(?!\b(?:{_VERBS})\b)[^,;.!?]){{1,60}}?)(?:{_BAD}|\s+{_GONE}))")
+_CHANGE_IT = (rf"^(?:{_NO_GOOD}{_AND}|(?P<place>{_PLACES})\s*[,;]\s*)(?:(?P<verb>{_REPLACE}|{_REMOVE})\s+(?:it|them|that|this)\b|"
+              r"(?P<take>(?:take|throw|kick|get)\s+(?:it|them|that|this)\s+(?:out|off|away))\b)")
+_ANOTHER = rf"^{_NO_GOOD}{_AND}(?:(?:give|show|get|find)\s+me|i\s+want|add|with)\s+{_OTHER_ONE}(?:\s+instead)?\s*$"
+# a reason: "replace number 3, it's too risky"
+_BECAUSE = (rf"(?<=\S)(?:{_AND}|\s+(?:because|since|as|cause|cos)\s+)(?:it|they|this|that|these|those)"
+            rf"(?:{_BAD}|{_GOOD}|{_IS}\s+{_VERY}(?:long|short|big|small|many|few|low|high))\s*$")
+_ANY = r"[^,;.!?\d]{1,50}?"
+_RATHER = (rf"^(?:i\s+prefer|i'd\s+prefer|(?:i'd\s+|i\s+would\s+)?rather(?:\s+have)?)\s+(?P<new>{_ANY})\s+(?:to|than|over|instead\s+of)\s+(?P<old>{_ANY})\s*$",
+           rf"^(?P<new>{_ANY}){_IS}\s+{_VERY}better\s+than\s+(?P<old>{_ANY})\s*$")
+# a doubt: "I'm not sure about number 3", "Madrid pays too little"
+_LOW = rf"{_VERY}(?:low|small|little|bad|poor|short)"
+_I_DOUBT = (r"i(?:'?m|\s+am)\s+not\s+(?:(?:so|very|really|too|that)\s+)*sure\s+(?:about|of)|i\s+have\s+(?:my\s+|some\s+)?doubts?\s+(?:about|on)|"
+            r"i(?:'?m|\s+am)\s+worried\s+about")
+_UNSURE = (rf"\b(?:{_I_DOUBT})\s+(?P<what>\S[^,;.!?]*?){_ENDS}", rf"\b(?:the\s+)?odds\s+(?:of|for|on)\s+{_WHAT}{_IS}\s+{_LOW}{_ENDS}")
+_PAYS_LITTLE = rf"{_ABOUT}(?:\s+(?:has|have)\s+{_LOW}\s+odds|\s+pays?\s+(?:{_VERY}(?:little|badly)|nothing)|{_IS}\s+{_VERY}(?:low|small|high)){_ENDS}"
+# what is said about the whole list, and the change that it asks for
+_TOO_MUCH = rf"{_VERY}(?<=\btoo\s)"
+_THE_LIST = rf"(?:{_IT}(?:{_IS}|\s+(?:has|have))\s+)?"
+_ODDS = rf"(?:(?:the|these|those|all|my|its)\s+)*(?:odds|prices?|payout|returns?)(?:{_IS})?\s+{_VERY}"
+_OF_THEM = rf"(?:\s+(?:of\s+them|{_THINGS}))?"
+_TOO = {
+    "safer": rf"{_THE_LIST}(?:{_TOO_MUCH}(?:risky|dangerous|unsafe|bold|much\s+risk)|not\s+safe(?:\s+enough)?)",
+    "lower odds": rf"{_ODDS}(?<=\btoo\s)(?:high|big|large)",
+    "higher odds": (rf"(?:{_THE_LIST}(?:{_TOO_MUCH}(?:safe|boring)|not\s+risky\s+enough)|(?:{_IT}\s+)?pays?\s+too\s+little|"
+                    rf"{_ODDS}(?:(?<=\btoo\s)(?:low|small|short|little|bad|poor)|not\s+(?:good|high|big)\s+enough))"),
+    "fewer": rf"(?:{_THE_LIST}{_TOO_MUCH}(?:many|much|long|big){_OF_THEM}|(?:shorten|trim|reduce)(?:\s+{_LIST_WORD})?)",
+    "more": (rf"(?:{_THE_LIST}(?:{_TOO_MUCH}(?:few|short|small){_OF_THEM}|not\s+(?:long|big|many)\s+enough|not\s+enough(?:\s+{_THINGS})?)|"
+             rf"(?:extend|lengthen|expand)(?:\s+{_LIST_WORD})?)")}
+_HAS = r"(?:\b(?:there\s+(?:are|is)|(?:i|we|you|it|they)\s+(?:have|has|got|see|gave\s+me)|(?:it|that|this)'?s)\s+)?"
+_DAY = r"(?:today|tonight|tomorrow|(?:this|the)\s+(?:morning|afternoon|evening|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
+
+
+def _staying(text: str) -> str:
+    """"Remove everything except Madrid" -> "keep Madrid", "number 3 is fine, change the others" -> "keep number 3 and change the rest"."""
+    def keep(m: re.Match) -> str:
+        stays = re.sub(rf"{_GOOD}$", "", m["stays"].strip(" ,"), flags=re.IGNORECASE)
+        return f"keep {stays}{' and change the rest' if re.fullmatch(_REPLACE, m['verb'], flags=re.IGNORECASE) else ''}"
+
+    for pattern, new in _STAYING:
+        text = re.sub(pattern, new or (keep if "<verb>" in pattern else ""), text, count=1, flags=re.IGNORECASE)
+    return text
+
+
+def _told(text: str) -> str:
+    """What is said about a pick or about the list, as the change it asks for: "number 3 is locked", "NBA is too risky", "too many legs",
+    "the odds are too low"."""
+    if is_question(text):
+        return text
+
+    def sub(pattern: str, new, s: str) -> str:
+        return re.sub(pattern, new, s, flags=re.IGNORECASE)
+
+    def before(m: re.Match) -> str:                                   # what stands before the words that ``_ABOUT`` names
+        return m[0][:m.start("what") - m.start()]
+
+    s = sub(r"\b(is|are|was|were)\s*n't\b", r"\1 not", text)
+    for pattern in _MISSING:
+        s = sub(pattern, r"\g<what> is locked", s)
+    s = sub(rf"^(?:if\s+(?=.*{_BAD})|(?:what|how)\s+about\s+(?={_PLACES}\s*\??$))", "", s)
+    s = sub(_BECAUSE, "", s)
+    if m := re.match(_CHANGE_IT, s, flags=re.IGNORECASE):
+        s = f"{m['verb'] or 'remove'} {m['no'] or m['what'] or m['place']}{s[m.end():]}"
+    elif m := re.match(_ANOTHER, s, flags=re.IGNORECASE):
+        s = f"replace {m['no'] or m['what']}"
+    for pattern in _RATHER:
+        s = sub(pattern, r"replace \g<old> with \g<new>", s)
+    had = s
+    for word, pattern in _TOO.items():
+        s = sub(rf"(?:^|(?<=[,;])|(?<=\bbut)|(?<=\band)|(?<=\bso))(\s*){pattern}{_ENDS}", rf"\g<1>{word}", s)
+    if s != had:                                                      # "too many, make it 3"
+        s = sub(rf"^(?:fewer|more)\s*[,;]\s*(?:(?:and|so|then)\s+)?(?=(?:.*\s)?{_CARD}\b)", "", s)
+    limit = rf"\s+(\d+\.\d+)(?:\s+odds)?{_IS}\s+{_VERY}"
+    s = sub(rf"\b(?:odds\s+)?(?:under|below|less\s+than){limit}(?:low|small|little){_ENDS}", r"odds at least \1", s)
+    s = sub(rf"\b(?:odds\s+)?(?:over|above|more\s+than){limit}(?:high|big|large|much){_ENDS}", r"odds at most \1", s)
+    s = sub(rf"{_HAS}\btoo\s+(?:many|much)\s+(?=[^\W\d])", "fewer ", s)
+    s = sub(rf"{_HAS}\b(?:too\s+few|not\s+enough)\s+(?=[^\W\d])", "more ", s)
+    for pattern in _UNSURE:
+        s = sub(pattern, r"i'm not sure about \g<what>", s)
+    s = sub(_PAYS_LITTLE, lambda m: f"{before(m)}i'm not sure about {m['what']}", s)
+    s = sub(rf"(^|[,;]\s*|\b(?:and|but|so)\s+)({_CARD})(?:\s+{_NOUN})?{_IS}\s+(?:enough|plenty){_ENDS}", r"\1make it \2", s)
+    s = sub(rf"^({_DAY}){_GOOD}$", r"\1", s)
+    also = rf"(?:{_AND}(?P<also>(?:(?!\b(?:{_VERBS})\b)[^,;.!?]){{1,40}}?)(?:{_IS})?\s+(?:too|as\s+well|also){_ENDS})?"
+    s = sub(rf"{_ABOUT}{_BAD}{_ENDS}{also}", lambda m: f"{before(m)}without {m['what']}{' and ' + m['also'] if m['also'] else ''}", s)
+    return sub(rf"(?<=\d){_AND}without\s+(?={_MARK}\s*{_CARD}\b)", " and ", s)                  # "without number 3, without number 4"
 
 
 def _plainer(text: str) -> str:
@@ -177,7 +313,12 @@ def _plainer(text: str) -> str:
     ...", and "I want ...", "show me ..." or "take ..." as "give me ..."."""
     if re.fullmatch(_NO_MORE, _clean(text)):
         return text
-    s = re.sub(_TAKEN_OUT, r"remove \1", " ".join(P.plainly(text).split()), flags=re.IGNORECASE)
+    s = P.plainly(_staying(_told(" ".join(text.replace("\u2019", "'").split()))))
+    s = re.sub(r"\bi\s+(?:only|just)\s+(?:want|need|like|love)\b|\bi\s+(?:want|need|like|love)\s+(?:only|just)\b", "only", s, flags=re.IGNORECASE)
+    which = rf"(?=\s+(?:the\s+)?(?:{_MARK}\s*{_CARD}\b|{_ORD}\s+(?:ones?|{_NOUN})\b))"
+    s = re.sub(rf"(^|[,;]\s*|\b(?:and|but|then|ok(?:ay)?)\s+)(?:only|just){which}", r"\1keep", s, flags=re.IGNORECASE)              # "only number 3"
+    s = re.sub(rf"\b(?:no|not){which}|\bminus(?=\s+[^\W\d])", "without", s, flags=re.IGNORECASE)
+    s = re.sub(_TAKEN_OUT, r"remove \1", " ".join(s.split()), flags=re.IGNORECASE)
     if re.fullmatch(_LEFT_ALONE, _clean(s)) is None:
         s = re.sub(_TAKEN, r"\1\2give me", re.sub(_ASKED, "give me", s, flags=re.IGNORECASE), flags=re.IGNORECASE)
     s = re.sub(rf"^give\s+me\s+(?={_CARD}$)", "", s, flags=re.IGNORECASE) if re.match(r"\s*(?:i'll\s+)?take\b", text, flags=re.IGNORECASE) else \
@@ -250,7 +391,7 @@ def is_change(text: str) -> bool:
     if not s or re.search(_OWN_SLIP, s) or re.search(
             r"\b(?:give|show|find|build|make)\s+me\s+(?:an?\s+)?\d+\b(?!\s+(?:more|extra|fewer|less)\b)", s):
         return False
-    if any(_is(p, raw) for p in (_UNDO, _RESET, _OTHERS, _SAFER, _BOLDER, _MANY, _FEW, _LEFT_ALONE, _NO_MORE)):
+    if any(_is(p, raw) for p in (_UNDO, _RESET, _OTHERS, _SAFER, _BOLDER, _MANY, _FEW, _NOT_SURE, *_NOTHING)):
         return True
     if len(parts := steps(raw)) > 1:
         return all(is_change(part) for part in parts)
@@ -299,8 +440,9 @@ def steps(text: str, pending: dict | None = None) -> list[str]:
         else:
             out.append((a, b, kind))
     wishes = [raw[a:b].strip() for a, b, _kind in out]
+    once = [x for i, x in enumerate(wishes) if not (i and any(_is(p, x) and _is(p, wishes[i - 1]) for p in (_SAFER, _BOLDER, _OTHERS)))]
     against = any(_is(_SAFER, x) for x in wishes) and any(_is(_BOLDER, x) for x in wishes)           # "safer but higher odds": asked about
-    return wishes if len(wishes) > 1 and not against else [raw]
+    return once if len(wishes) > 1 and not against else [raw]            # "too risky, give me safer ones" is one wish, said twice
 
 
 # days, times, odds and chances: what counts for a whole list
@@ -318,7 +460,7 @@ def _wish(part: str) -> str:
     """The sort of wish that a part of a text is: "whole" ("safer", "other picks", "undo"), "size" ("make it 5"), "more" ("2 more NBA"),
     "out" ("without ..."), "add", "change" ("remove", "replace", "keep"), "only", "count" ("3 from Spain"), or nothing of its own ("NBA",
     "tomorrow", "3")."""
-    if any(_is(p, part) for p in (_SAFER, _BOLDER, _OTHERS, _UNDO, _RESET, _LEFT_ALONE, _NO_MORE)):
+    if any(_is(p, part) for p in (_SAFER, _BOLDER, _OTHERS, _UNDO, _RESET, _NOT_SURE, *_NOTHING)):
         return "whole"
     if _is(_RESIZED, part) or re.fullmatch(rf"(?:only|just)\s+{_CARD}\b{_NOT_COUNT}(?:\s+{_NOUN})?", _clean(part)):
         return "size"
@@ -545,6 +687,8 @@ class _Working:
             raise _Refused("The list has no number of picks yet: it shows every one that fits. Say for example 'make it 5' first, or 'add "
                            "NBA' to see those too.")
         self.of = kind_in_words(wanted[0][0]) if len(wanted) == 1 and not self.new else ""
+        before = sum(self.added.values())
+        self.new -= min(self.opened, before + sum(n for _k, n in wanted)) - min(self.opened, before)         # they fill places emptied by this change
         for k, n in wanted:
             self.added[k] = self.added.get(k, 0) + n
             self.new += n
@@ -1372,7 +1516,7 @@ def read(text: str, c: C.Constraints, shown: list[dict], names: NM.Catalog | Non
         return Change(action="undo")
     if _is(_RESET, raw):
         return Change(action="reset")
-    if _is(_FINE, raw) or not _bare(raw) or _is(_LEFT_ALONE, raw) or _is(_NO_MORE, raw):
+    if not _bare(raw) or any(_is(p, raw) for p in (_FINE, *_NOTHING)):
         return Change(action="keep")
     if re.match(_NOT_HERE, _bare(raw)) or re.match(_BET_ON_IT, _clean(raw)):
         return Change(ask="The operator only makes the list: it saves, books and sends nothing. The button under the list puts the picks into "
@@ -1443,7 +1587,7 @@ def _only_a_place(w: _Working, words: str, shown: list[dict]) -> None:
 
 
 _ONE_PICK = r"(?:an?|one|some(?:thing|one))\b"
-_THIS_ONE = rf"(?P<verb>{_REPLACE}|{_REMOVE}|{_WITHOUT}|{_KEEP}|no|not)\s+(?:this|that)\s+{_NOUN}(?:\s+(?:please|out))?"
+_THIS_ONE = rf"(?:please\s+|ok(?:ay)?\s+)*(?P<verb>{_REPLACE}|{_REMOVE}|{_WITHOUT}|{_KEEP}|no|not)\s+(?:it|this|that)(?:\s+{_NOUN})?(?:\s+(?:please|out))?"
 
 
 def _ranked(w: _Working, raw: str) -> str:
@@ -1511,6 +1655,12 @@ def _reworded(raw: str) -> str:
 
 def _parts_of(w: _Working, raw: str, names, shown: list[dict]) -> None:
     """Reads a change part by part: each verb ("replace", "remove", "add", "keep") starts a new one, and so does "give me" after one."""
+    if (m := re.fullmatch(_ONLY_THE_REST, _clean(raw))) and w.rows:
+        raise _Refused("Which ones should stay? Say their numbers, for example '1 and 2'.",
+                       {"kind": "places", "fill": f"keep number {SLOT}{' and change the rest' * (re.fullmatch(_REPLACE, m['verb']) is not None)}"})
+    if m := re.fullmatch(_NOT_SURE, raw.strip(" .!?,"), flags=re.IGNORECASE):
+        _only_a_place(w, m["what"].lower(), shown)
+        raise _which("If you don't want that in the list, tap or say it.", f"without {m['what']}")
     if (m := re.fullmatch(_THIS_ONE, _clean(raw))) and w.rows:       # "remove this one"
         raise _Refused(f"Which one? Say its number, for example '{len(w.rows)}'.", {"kind": "places", "fill": f"{m['verb']} number {SLOT}"})
     t = P._Text(_reworded(_ranked(w, raw)))
