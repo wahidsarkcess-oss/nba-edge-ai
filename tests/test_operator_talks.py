@@ -86,6 +86,19 @@ def test_changes_are_taken_back_one_by_one(games):
     assert t.list == START
 
 
+def test_a_change_is_remembered_in_the_users_own_words(games):
+    """"Only 1 and 2 are open" is done as "keep number 1 and 2 and change the rest", but that is not what the user said."""
+    for text in ("only 1 and 2 are open", "number 3 is locked", "2 more and no draws", "I don't want Madrid"):
+        t = _Talk(games, FIVE).say(text)
+        assert [x["text"] for x in t.kept["history"]] == [text]
+        assert t.say("undo").said == f"Back to the list before '{text}'."
+    t = _Talk(games, FIVE).say("2 are locked", "3 and 4")                       # the answer alone would say too little
+    assert [x["text"] for x in t.kept["history"]] == ["without number 3 and 4"]
+    long = "2 more, without Belgium and without Madrid, no draws and no double chance"
+    kept = _Talk(games, FIVE).say(long).kept["history"][0]["text"]
+    assert len(kept) <= 60 and kept.endswith("...") and long.startswith(kept[:-3])
+
+
 def test_back_to_the_start(games):
     t = _Talk(games, FIVE).say("without Belgium", "2 more", "start again")
     assert (t.list, t.said, t.kept["history"]) == (START, "Back to the list as you first asked for it.", [])

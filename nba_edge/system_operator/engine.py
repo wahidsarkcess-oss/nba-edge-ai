@@ -168,7 +168,9 @@ def change(talk: dict, text: str, now=None, db_path: Path | None = None, pool_fn
         at = {**at, "constraints": ch.constraints.to_dict(), **drawn(p, C.MAX_LEGS)}
     if p is None:
         return stays(None, said=("Nothing was changed.",))
-    return _news(talk, at, done, said, p, " and ".join(steps) if len(steps) > 1 else ch.text)
+    own = " ".join(text.split())                 # an answer ("3 and 4") says too little by itself, so the change that it completes is kept
+    words = (" and ".join(steps) if len(steps) > 1 else ch.text) if talk["pending"] else own
+    return _news(talk, at, done, said, p, words if len(words) <= 60 else f"{words[:57].rstrip()}...")
 
 
 def _news(talk: dict, at: dict, done: list[CH.Change], said: list[str], p: PR.Proposal, text: str) -> tuple[Result, dict]:
