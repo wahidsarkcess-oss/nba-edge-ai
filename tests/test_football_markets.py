@@ -1,6 +1,7 @@
 """The other football markets of a match (nba_edge.football_markets): the chances, the results, and the pages that show them.
 Invented matches and chances only."""
 
+import html
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -175,6 +176,32 @@ def test_the_result_of_a_pick(side, score, first, said):
     ("ah-home-m1", (1, 0), None, True, ("void", True)), ("h1o25", (1, 0), None, True, ("pending", True))])
 def test_a_pick_during_the_match(side, score, first, half_over, said):
     assert F.now(side, *map(float, score), first, half_over) == said
+
+
+@pytest.mark.parametrize(("side", "first", "said"), [
+    ("h1-home", (0, 4), "lost"), ("h1-away", (5, 0), "lost"), ("h1-home", (4, 0), "won"), ("h1-draw", (4, 0), "lost"),
+    ("h1ah-home-p0", (0, 4), "lost"), ("h1ah-away-p0", (4, 0), "lost"), ("htft-11", (0, 5), "lost"), ("both-home", (0, 4), "lost"),
+    ("h1ah-home-p0", (0, 11), "lost"), ("h1ah-home-p0", (11, 0), "won")])                          # here only the stake can still come back
+def test_in_the_first_half_many_goals_can_still_change_a_pick(side, first, said):
+    """Four goals or more of one team before half-time are rare, but until then nothing is decided."""
+    assert F.now(side, *map(float, first), tuple(map(float, first)), False) == (said, True)
+    game = _live(*map(float, first), tuple(map(float, first)), False)
+    state = slip_live.judge({"key": f"{KEY}:{side}", "side": side, "match": "Arsenal vs Everton"}, game)[0]
+    assert state == (slip_live.WINNING if said == "won" else slip_live.BEHIND)
+
+
+def test_a_pick_is_called_decided_in_the_first_half_only_if_no_goals_can_change_it():
+    """Every market of the halves, from 0-0 to 5-5, with every way in which up to eight more goals can fall. Eight are enough to turn each
+    of them: six for the lead at half-time after 0-5 and two for another result at the end."""
+    more = [x for x in np.ndindex(9, 9, 9, 9) if sum(x) <= 8]
+    decided = 0
+    for side in (c for c, m in F.MARKETS.items() if m.half):
+        for home, away in np.ndindex(6, 6):
+            at, can_change = F.now(side, home, away, (home, away), False)
+            ends = {F.result(side, home + x + v, away + y + w, (home + x, away + y)) for x, y, v, w in more}
+            assert at == F.result(side, home, away, (home, away)) and can_change == (ends != {at}), (side, home, away)
+            decided += not can_change
+    assert decided > 100
 
 
 def _live(home, away, first, half_over, live=True):
@@ -402,6 +429,30 @@ def test_the_line_of_50_percent_holds_for_these_codes_too(pages, monkeypatch, fi
     at = _open(monkeypatch, rows=mine, legs=[key], bookmaker=W.SPORTYBET)
     assert not at.exception and "A code takes only picks of 50% or more" in "\n".join(x.value for x in at.markdown)
     assert at.button(key="bc_check").disabled and fixtures.calls == []
+
+
+@pytest.mark.parametrize(("side", "why"), [("ah-away-p1.5", B.HANDICAP), ("1x-o15", B.MIXED)])
+def test_the_reason_why_a_pick_has_no_code_fits_on_a_phone(pages, monkeypatch, fixtures, side, why):  # noqa: F811
+    """A label is one line that is never broken, so a whole sentence in it runs off the screen. The sentence stands beside it."""
+    key = f"{KEY}:{side}"
+    mine = [r for r in F.with_picked(_pool(t=SOON), [key]).to_dict("records") if r["side"] in ("home", side)]
+    monkeypatch.setattr(F, "with_picked", lambda pool, keys, *a: pool)
+    at = _open(monkeypatch, rows=mine, legs=[key], bookmaker=W.SPORTYBET)
+    [row] = [x.value for x in at.markdown if "edge-chip" in x.value and "Arsenal vs Everton" in x.value]
+    assert not at.exception and re.findall(r'<span class="edge-chip[^>]*>(.*?)</span>', row) == ["No booking code"]
+    assert f"</span> {html.escape(why)}</div>" in row and fixtures.calls == []
+
+
+def test_every_row_with_a_button_beside_its_text_is_shown_whole():
+    """Streamlit pulls up what follows a text, and in such a row that cuts off the last line. The style sheet has to take that away for
+    every one of these lists, also for a new one."""
+    css = (ROOT / "nba_edge/ui/assets/edge.css").read_text(encoding="utf-8")
+    code = "\n".join(f.read_text(encoding="utf-8") for d in ("app_pages", "nba_edge/ui") for f in sorted((ROOT / d).glob("*.py")))
+    rows = set(re.findall(r'st\.container\(horizontal=True, wrap=False,[^\n]*key=f"(\w+_)\{', code))
+    assert {"acc_row_", "acc_mine_", "bc_row_", "bc_mine_", "more_row_"} <= rows
+    whole = re.search(r':is\(([^()]*)\)\s*\[data-testid="stMarkdownContainer"\] \{ margin-bottom: 0; \}', css)[1]
+    line = re.search(r"([^{}]*)\{\s*padding-bottom: 0\.7rem; border-bottom:", css)[1]
+    assert not [k for k in rows if f'[class*="st-key-{k}"]' not in whole or f'[class*="st-key-{k}"]' not in line]
 
 
 def test_booking_codes_names_the_pick_and_never_offers_one(pages, monkeypatch, fixtures):

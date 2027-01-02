@@ -397,9 +397,9 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
 .edge-card.edge-limit { gap: 0.2rem; max-width: 46rem; }
 .edge-loss-bar i { position: absolute; top: -4px; width: 2px; height: 14px; margin-left: -1px; border-radius: 1px; background: var(--edge-text);
   box-shadow: 0 0 0 2px var(--edge-bg); }
-[class*="st-key-acc_row_"], [class*="st-key-acc_mine_"], [class*="st-key-bc_row_"], [class*="st-key-bc_mine_"] {
+[class*="st-key-acc_row_"], [class*="st-key-acc_mine_"], [class*="st-key-bc_row_"], [class*="st-key-bc_mine_"], [class*="st-key-more_row_"] {
   padding-bottom: 0.7rem; border-bottom: 1px solid var(--edge-glass-line-soft); }
-:is([class*="st-key-acc_row_"], [class*="st-key-acc_mine_"], [class*="st-key-bc_row_"], [class*="st-key-bc_mine_"])
+:is([class*="st-key-acc_row_"], [class*="st-key-acc_mine_"], [class*="st-key-bc_row_"], [class*="st-key-bc_mine_"], [class*="st-key-more_row_"])
   [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
 .edge-foot { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; color: var(--edge-text-2); font-size: 0.75rem; }
 .edge-pregame { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.65rem 0.75rem; border-radius: 12px;
