@@ -181,6 +181,7 @@ def test_what_is_offered_as_buttons(games, request_, offers):
 @pytest.mark.parametrize("text", [
     "without Belgium", "2 more", "replace number 3", "another one", "1 fewer", "undo", "start again", "safer", "other picks", "higher odds", "no draws",
     "add Arsenal", "make it 3", "Arsenal instead of Real Madrid", "give me 2 more", "without Belgium and 2 more", "can you replace number 3?",
+    "remove Madrid and give me one from Italy", "drop number 2 and take one from Spain",
     "please make it safer", "more NBA", "is there anything safer?",
 ])
 def test_what_can_only_be_a_change(text):

@@ -705,6 +705,15 @@ def test_numbers_of_legs_that_belong_to_a_change(text):
     assert CH.is_change(text)
 
 
+def test_no_other_pick_is_said_only_when_one_is_missing(games):
+    """A pick that is asked for by name and takes an emptied place is all that was wanted."""
+    for text in ("replace 2 and 3 and add Arsenal", "number 3 is too risky, give me Arsenal", "without Real Madrid and add Arsenal"):
+        t = _Talk(games, FIVE).say(text)
+        assert "Arsenal" in t.list and "New: " in t.said and "No other" not in t.said, (text, t.said)
+    t = _Talk(games, FIVE).say("without number 2 and add 2 from Italy")                     # only Napoli is left of Italy
+    assert t.list == "Barcelona Brugge Inter Everton Napoli" and "No other pick qualifies." in t.said, t.said
+
+
 @pytest.mark.parametrize(("text", "want"), [
     ("take the first 3", "Barcelona Madrid Brugge"), ("take 3 legs", "Barcelona Madrid Brugge"), ("i'll take the first 3", "Barcelona Madrid Brugge"),
     ("pick the first 3", "Barcelona Madrid Brugge"),
