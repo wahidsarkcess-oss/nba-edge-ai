@@ -132,12 +132,12 @@ def test_what_cannot_go_in_stays_out_with_the_reason():
     assert f"only one pick per match is added: {SPORTY} vs Barcelona." in _captions(names)
 
 
-def test_the_builder_never_gets_more_than_its_twenty_legs():
+def test_the_builder_never_gets_more_legs_than_it_takes():
     full = [_leg(f"nhl:{i}:pick", .6, "NHL") for i in range(slip.MAX_LEGS)]
     rows = [_leg(f"epl:{i}:home", .8, match=f"Home {i} vs Away {i}") for i in range(6)]
     at = _put(rows, full, acc_legs=[r["key"] for r in full[:-1]])
-    assert _labels(at) == {"add": "Add 1 of these 6 picks to my 19 legs", "only": "Use only these 6 picks"}
-    assert "Left out, because the Builder takes 20 legs at most: 5 picks." in _captions(at)
+    assert _labels(at) == {"add": "Add 1 of these 6 picks to my 49 legs", "only": "Use only these 6 picks"}
+    assert "Left out, because the Builder takes 50 legs at most: 5 picks." in _captions(at)
     assert len(_legs(_tap(at, "x_put_add"))) == slip.MAX_LEGS and _legs(at)[-1] == "epl:0:home"
     at = _put(rows, full, acc_legs=[r["key"] for r in full])
     assert _labels(at) == {"only": "Use only these 6 picks"} and not at.success
@@ -187,7 +187,7 @@ def test_no_button_for_what_failed_a_check_and_a_hint_for_a_long_search(db, monk
             return replace(r, proposal=replace(r.proposal, selected=sel, **new))
         monkeypatch.setattr(E, "run", run)
         return _open("ai_operator", op_last=ASK)
-    hint = "To put picks in the Accumulator Builder with one tap, ask for a number of them, up to 20."
+    hint = "To put picks in the Accumulator Builder with one tap, ask for a number of them, up to 50."
     assert _labels(at := changed(status="failed")) == {} and hint not in _captions(at)
     assert _labels(at := changed(20)) and hint not in _captions(at)
     assert _labels(at := changed(21)) == {} and hint in _captions(at)

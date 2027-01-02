@@ -580,7 +580,7 @@ def test_the_builder_sends_the_picked_legs(monkeypatch, fixtures, slips):
 
 
 def test_the_longest_slip_still_fits_in_an_address(monkeypatch, fixtures, slips):
-    """20 legs with long names, which is what the Builder and a code can hold at most."""
+    """20 legs with long names, and their kick-offs. More of them are sent without these: see test_booking_long_codes.py."""
     rows = [{**ARSENAL, "key": f"epl:{i}:dc1x", "match_key": f"epl:{i}", "t": SOON, "prob": .8, "side": "dc1x",
              "match": f"Wolverhampton Wanderers {i} vs Brighton & Hove Albion {i}",
              "market": f"Wolverhampton Wanderers {i} or draw (1X)"} for i in range(20)]

@@ -352,11 +352,11 @@ def test_the_picked_legs(monkeypatch):
     for k in ("a", "b", "a", "c"):
         slip.toggle(k)
     assert slip.legs() == ["b", "c"]
-    for i in range(30):
+    for i in range(60):
         slip.toggle(f"k{i}")
-    assert len(slip.legs()) == slip.MAX_LEGS == 20
+    assert len(slip.legs()) == slip.MAX_LEGS == 50
     slip.toggle("b")                                                                       # a full slip can still lose one
-    assert len(slip.legs()) == 19 and "b" not in slip.legs()
+    assert len(slip.legs()) == 49 and "b" not in slip.legs()
     slip.clear()
     assert slip.legs() == []
 

@@ -389,8 +389,8 @@ def test_two_picks_from_one_match_a_gone_pick_and_too_many(desk, provider):
     other = {**EPL, "key": "epl:2:btts", "side": "btts"}
     assert len(desk.prepare([EPL["key"], other["key"]], _pool(EPL, other), BOOK).problems) == 2
     assert "off the app's list" in desk.prepare(["epl:99:o25"], _pool(EPL), BOOK).problems[0].message
-    many = [_row(f"epl:{i}:o25", "Soccer", f"Home {i} vs Away {i}", "Over 2.5", "o25") for i in range(21)]
-    assert "20 picks at most" in desk.prepare([r["key"] for r in many], _pool(*many), BOOK).problems[0].message
+    many = [_row(f"epl:{i}:o25", "Soccer", f"Home {i} vs Away {i}", "Over 2.5", "o25") for i in range(51)]
+    assert "50 picks at most" in desk.prepare([r["key"] for r in many], _pool(*many), BOOK).problems[0].message
     empty = desk.prepare([], _pool(EPL), BOOK)
     assert empty.review is None and provider.calls == []
 

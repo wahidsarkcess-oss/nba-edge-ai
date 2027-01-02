@@ -4,7 +4,7 @@ They are the keys of the shared pool (``accumulator.pool``) in ``st.session_stat
 the Accumulator Builder's own list. ``keep()``, called once per run by ``streamlit_app.py``, carries them from page to page
 (Streamlit forgets a widget's value on a page that does not draw the widget) and leaves them on this device in one small
 cookie, so closing the app does not lose them: only their keys and kick-off times, for a month at most (as far ahead as
-the Builder looks), and no leg whose game has started. ``booking_bar()`` leads from the picked legs to a booking code on
+the Builder looks), no leg whose game has started, and not more than a browser takes (``ROOM``). ``booking_bar()`` leads from the picked legs to a booking code on
 every page, and ``open_code()`` and ``send()`` from a finished slip to SportyBet and to WhatsApp. Nothing here predicts, saves
 an accumulator, asks for a code or bets.
 """
@@ -29,7 +29,8 @@ from nba_edge.leagues import LEAGUES
 
 _edge_source_mtime = os.path.getmtime(__file__)   # for ui.fresh: loaded again only when an update changed this file
 KEY = "acc_legs"
-MAX_LEGS = 20
+MAX_LEGS = 50                         # as many as one booking code can have at the provider (``booking.workflow.MAX_LEGS``)
+LONG = 20                             # more legs than this is a long slip: a page shows so many of them at first
 LOWEST = 0.50                         # no leg below this chance is offered anywhere: the lowest the Builder can be set to
 BUILDER, SPORTYBET, LIVE = "app_pages/accumulator.py", "app_pages/mixed_slip.py", "app_pages/live_slips.py"
 BOOKING, CHECK = "app_pages/booking_codes.py", "app_pages/slip_check.py"
@@ -39,6 +40,7 @@ LISTED_DAYS = 7                       # how far ahead SportyBet's list goes, as 
 STARTS = "edge_leg_starts"            # {key: kick-off, in minutes since 1970} of the legs picked on this visit
 NEW_CODE = "edge_new_code"            # the slip of a code that Booking Codes has left for My Slips to save, after a tap there
 COOKIE, COOKIE_DAYS = "edge_legs", 31
+ROOM = 3000                           # signs of the legs in it: a browser refuses a cookie of more than about 4,096 and would keep the old one
 _READ = "edge_legs_read"              # this visit has already read the cookie
 _UNDO = "edge_legs_undo"              # the last ``put_all`` tap: (the picks it was for, the legs before it, the legs after)
 _LEG = re.compile(r"([A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)+)@(\d{1,9})")      # one leg in the cookie, and nothing else
@@ -333,10 +335,26 @@ def _on_device() -> str | None:
     return st.context.cookies.get(COOKIE)     # None without a browser (tests, bare mode)
 
 
+def _fits() -> list[str]:
+    """"key@minutes" of every leg still to start (0: start unknown), in the order they were picked, as far as there is ``ROOM``."""
+    starts, out, size = st.session_state.get(STARTS) or {}, [], 0
+    for k in waiting():
+        if _LEG.fullmatch(x := f"{k}@{starts.get(k, 0)}"):
+            size += len(x) + bool(out)
+            if size > ROOM:
+                break
+            out.append(x)
+    return out
+
+
 def _cookie() -> str:
-    """The cookie's value: "key@minutes" of every leg still to start (0: start unknown), joined by "~"."""
-    starts = st.session_state.get(STARTS) or {}
-    return "~".join(x for k in waiting() if _LEG.fullmatch(x := f"{k}@{starts.get(k, 0)}"))
+    """The cookie's value: the legs that fit, joined by "~"."""
+    return "~".join(_fits())
+
+
+def left_behind() -> int:
+    """How many of the picked legs this device can't keep until the next visit."""
+    return len(waiting()) - len(_fits())
 
 
 def _read(value) -> dict[str, int]:

@@ -71,6 +71,10 @@ _WANT = r"i(?:'d)?\s+(?:want|need|would\s+like|like|prefer)|give\s+me|show\s+me|
 _CARDINALS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
               "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
 _ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
+# the others that a list of fifty needs, which are read in digits (``_digits``)
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50}
+_LATER = {word: 11 + i for i, word in enumerate(("eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth",
+                                                 "eighteenth", "nineteenth", "twentieth"))} | {"thirtieth": 30, "fortieth": 40, "fiftieth": 50}
 _CARD = rf"(?:\d{{1,2}}|{'|'.join(sorted(_CARDINALS, key=len, reverse=True))})"
 _ORD = rf"(?:\d{{1,2}}(?:st|nd|rd|th)|{'|'.join(_ORDINALS)}|last)"
 _NOUN = r"(?:predictions?|selections?|legs?|picks?|games?|matches|match|fixtures?|tips?|bets?|ones?)"
@@ -386,6 +390,23 @@ def _plainer(text: str) -> str:
     return s
 
 
+def _digits(text: str) -> str:
+    """The numbers above twenty that are written as words, and the places above the tenth, in digits: "twenty-five" -> "25", "the thirty
+    first" -> "the 31st". Else "number twenty seven" would be the numbers 20 and 7."""
+    def said(m: re.Match) -> str:
+        if (later := (m["later"] or "").lower()):
+            return f"{_LATER[later]}th"
+        tens, one = _TENS[m["tens"].lower()], (m["one"] or "").lower()
+        if not one:
+            return str(tens) if tens > 20 else m[0]
+        n = _number(one)
+        return f"{tens + n}{({1: 'st', 2: 'nd', 3: 'rd'}.get(n, 'th')) if one in _ORDINALS else ''}"
+
+    ones = "|".join((*_CARDINALS[:9], *_ORDINALS[:9]))
+    return re.sub(rf"\b(?:(?P<tens>{'|'.join(_TENS)})(?:(?:\s*-\s*|\s+)(?P<one>{ones}))?|(?P<later>{'|'.join(_LATER)}))\b", said, text,
+                  flags=re.IGNORECASE)
+
+
 def _number(word: str) -> int:
     digits = re.match(r"\d+", word)
     return int(digits[0]) if digits else (_CARDINALS.index(word) if word in _CARDINALS else _ORDINALS.index(word)) + 1
@@ -441,7 +462,7 @@ def is_change(text: str) -> bool:
     number 3", "remove 2 legs". What could be a request of its own ("5 NBA legs", "tomorrow", "over 1.5 goals") is not."""
     if len(str(text)) > 200:
         return False
-    raw = _plainer(text)
+    raw = _plainer(_digits(text))
     s = _clean(raw)
     if not s or re.search(_OWN_SLIP, s) or re.search(
             r"\b(?:give|show|find|build|make)\s+me\s+(?:an?\s+)?\d+\b(?!\s+(?:more|extra|fewer|less)\b)", s):
@@ -466,7 +487,7 @@ def steps(text: str, pending: dict | None = None) -> list[str]:
     """The wishes of a text that are followed one after the other, because they go by the list as it is then: "without Belgium and 2 more"
     -> ["without Belgium", "2 more"], "tomorrow but safer" -> ["tomorrow", "safer"]. Parts that are one wish stay together: "only NBA and
     La Liga", "2 more, tomorrow", "without Belgium and add Arsenal"."""
-    raw = " ".join(str(text or "").split())
+    raw = _digits(" ".join(str(text or "").split()))
     if len(raw) > LONGEST:                                           # ``read`` says so
         return [raw]
     raw = _plainer((pending and _answered(raw, pending)) or raw)
@@ -1100,7 +1121,9 @@ def _kinds_said(x: dict) -> list[str]:
 
 
 def _picks_in_words(rows: list[dict]) -> str:
-    return "; ".join(f"{N.row(r)['match']}" for r in rows)
+    """The matches of these picks. Of more than five only the first ones: the list itself shows the rest."""
+    names = [f"{N.row(r)['match']}" for r in rows]
+    return "; ".join(names if len(names) <= 5 else names[:3]) + (f" and {len(names) - 3} more" if len(names) > 5 else "")
 
 
 def _numbered(w: _Working, text: str, shown: list[dict]) -> list[dict]:
@@ -1118,10 +1141,14 @@ def _numbered(w: _Working, text: str, shown: list[dict]) -> list[dict]:
 
 
 def _numbers(rows: list[dict], shown: list[dict]) -> str:
-    """"number 3", "numbers 2 and 4"; empty for picks that came in while a text of several wishes was followed."""
+    """"number 3", "numbers 2 and 4", "numbers 21 to 30"; empty for picks that came in while a text of several wishes was followed."""
     keys = {r["key"] for r in rows}
-    places = [str(i) for i, r in enumerate(shown, 1) if r["key"] in keys]
-    return f"number{'s' * (len(places) > 1)} {NM._listed(places, 'and')}" if len(places) == len(rows) else ""
+    places = [i for i, r in enumerate(shown, 1) if r["key"] in keys]
+    if len(places) != len(rows):
+        return ""
+    if len(places) > 5 and places[-1] - places[0] == len(places) - 1:
+        return f"numbers {places[0]} to {places[-1]}"
+    return f"number{'s' * (len(places) > 1)} {NM._listed([str(i) for i in places], 'and')}"
 
 
 def _say_out(w: _Working, rows: list[dict], shown: list[dict], refill: bool) -> None:
@@ -1554,7 +1581,7 @@ def read(text: str, c: C.Constraints, shown: list[dict], names: NM.Catalog | Non
          seen: list[dict] | None = None) -> Change:
     """What ``text`` changes in the list ``shown``, which was retrieved with ``c``. ``pending``: from the question before, if any.
     ``seen``: the list that the user sees and whose numbers count, when an earlier step of the text has changed it already."""
-    raw = " ".join(str(text or "").split())
+    raw = _digits(" ".join(str(text or "").split()))
     if pending and (full := _answered(raw, pending)) is not None:
         if not full:
             return Change(action="keep")

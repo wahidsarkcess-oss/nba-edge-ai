@@ -1,7 +1,7 @@
 """The operator's structured request: a strict schema, validated before anything is retrieved.
 
 Every value is either typed by the user or a documented default (a 5-day window; from the existing Accumulator Lab, 0.70
-minimum leg probability and at most 20 legs; for a request with a number of selections, the Accumulator Builder's
+minimum leg probability and at most 50 legs; for a request with a number of selections, the Accumulator Builder's
 smallest odds). Defaults that were used are listed in ``defaults_used`` so the interpretation shown to the user never
 hides one. ``from_dict`` is the only way structured input from anywhere other
 than ``parser`` (for example a future AI provider) may enter: unknown fields and wrong types are refused, never
@@ -25,7 +25,7 @@ SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this
 
 # the window is the operator's own: it only offers saved predictions, which are made about 36 hours before kick-off, so the
 # Accumulator Builder's month would bring it nothing more. The Accumulator Lab's settings (app_pages/accumulator.py):
-# minimum leg probability slider 0.50-0.99 (default 0.70), at most 20 legs
+# minimum leg probability slider 0.50-0.99 (default 0.70), at most 50 legs
 DEFAULT_DAYS = 5
 MAX_DAYS = 5
 WHY_DAYS = ("only saved predictions are offered here, and those are made about 36 hours before kick-off; the Accumulator "
@@ -38,7 +38,8 @@ START_ODDS = (A.MIN_ODDS, 1.10)
 MIN_PROB_RANGE = (0.50, 0.99)
 # a college over/under is about 66% likely, so the Builder's quick filter for them starts here too
 COLLEGE_MIN_PROB = 0.65
-MAX_LEGS = 20
+MAX_LEGS = 50                # as in the Accumulator Builder (``ui.slip.MAX_LEGS``)
+FIRST = 20                   # a search for every pick that fits lists so many at first, and more on request
 TIMEZONE = "Africa/Accra"
 
 # the sports of a request that names none, and every sport the operator reads: college basketball only when it is named
@@ -662,6 +663,11 @@ def from_dict(d: dict) -> Constraints:
         return validate(Constraints(**kw))
     except TypeError as exc:   # pragma: no cover - dataclass guards
         raise ConstraintError([str(exc)]) from exc
+
+
+def listed(c: Constraints) -> int:
+    """How many picks the page lists at once: all of an accumulator, and the ``FIRST`` ones of a search for every pick that fits."""
+    return FIRST if c.count is None and c.reach_odds is None else MAX_LEGS
 
 
 def in_short(c: Constraints) -> str:

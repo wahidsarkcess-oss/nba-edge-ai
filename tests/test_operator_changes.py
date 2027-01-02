@@ -72,7 +72,7 @@ class _Talk:
 
     def _keep(self, res, kept):
         self.res, self.p = res, res.proposal
-        self.kept = {**kept, **E.drawn(res.proposal, C.MAX_LEGS)}
+        self.kept = {**kept, **E.drawn(res.proposal)}
 
     def say(self, *texts):
         for text in texts:
@@ -343,8 +343,8 @@ def test_an_answer_goes_into_any_text():
     ("", "Say what to change."), ("   ", "Say what to change."), ("hello", "I couldn't read 'hello' as a change to this list"),
     ("x" * 301, "That is too long for a change."), ("asdf qwer", "so nothing was changed"),
     ("make it 0", "That would leave no pick."), ("9 fewer", "That would leave no pick."), ("remove 1 to 5", "That would leave no pick."),
-    ("remove all", "That would leave no pick."), ("clear the list", "That would leave no pick."), ("make it 25", "1 to 20 selections"),
-    ("20 more", "1 to 20 selections"), ("replace number 9", "The list has 5 picks, so there is no number 9."),
+    ("remove all", "That would leave no pick."), ("clear the list", "That would leave no pick."), ("make it 51", "1 to 50 selections"),
+    ("46 more", "1 to 50 selections"), ("replace number 9", "The list has 5 picks, so there is no number 9."),
     ("replace 2 and 9", "so there is no number 9"), ("replace number 0", "there is no number 0"),
     ("remove Napoli", "No pick of this list fits that, so nothing was changed."), ("remove NBA", "No pick of this list fits that"),
     ("remove 3 Spanish games", "The list has only 2 of those"), ("2 fewer from Italy", "The list has 1 Italy"),
@@ -448,7 +448,7 @@ def test_two_wishes_at_once(games, text, want):
 
 
 @pytest.mark.parametrize(("text", "ask"), [
-    ("2 more and make it 25", "1 to 20 selections"), ("safer and corners", "Corners is not a market"), ("2 more, 3 more and add Xyzzytown",
+    ("2 more and make it 51", "1 to 50 selections"), ("safer and corners", "Corners is not a market"), ("2 more, 3 more and add Xyzzytown",
     "I don't know 'Xyzzytown' as a team, country or league, so nothing was changed."),
     ("without Belgium and replace number 3", "Number 3 is out already after the first part of that."),
     ("only La Liga and 4 more", "No other pick qualifies"), ("undo and 2 more", "nothing to take back"),
@@ -657,7 +657,7 @@ def test_overs_of_a_college_list_are_points(games, request_, text, want, markets
 
 def test_no_button_for_more_than_an_accumulator_can_have(games):
     t = _Talk(games, FIVE)
-    assert [n for n in (1, 5, 18, 19, 20) if "2 more" in CH.suggestions(t.c, n, None, t.kept["rows"])] == [1, 5, 18]
+    assert [n for n in (1, 5, 48, 49, 50) if "2 more" in CH.suggestions(t.c, n, None, t.kept["rows"])] == [1, 5, 48]
 
 
 def test_a_league_that_was_removed_does_not_come_back(games):

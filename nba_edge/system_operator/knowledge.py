@@ -509,10 +509,12 @@ def _slip_loss_answer(text: str, db_path=None, saved_loaders=None) -> Answer:
                  if leg.get("prob", leg.get("model_prob")) is not None]
         if probs:
             import math
-            lines.append(f"Before kick-off the system gave the whole slip about a {math.prod(probs):.0%} chance "
+
+            from nba_edge.accumulator import chance
+            lines.append(f"Before kick-off the system gave the whole slip about a {chance(math.prod(probs))} chance "
                          "(legs treated as independent), so a loss was the more likely outcome."
                          if math.prod(probs) < 0.5 else
-                         f"Before kick-off the system gave the whole slip about a {math.prod(probs):.0%} chance.")
+                         f"Before kick-off the system gave the whole slip about a {chance(math.prod(probs))} chance.")
     return Answer("slip_loss", title, lines + notes, source=src)
 
 
@@ -629,7 +631,7 @@ def _help_answer() -> Answer:
         (f"Odds: a number of picks starts at {C.START_ODDS[0]:.2f}, as in the Accumulator Builder. Say 'odds of at least "
          "1.50' for higher ones, or 'any odds' to see every pick. '10 odds' gives as many picks as it takes to reach 10."),
         "Time of day: 'this evening', 'tonight', 'after 6pm', 'between 3pm and 6pm', in Ghana time.",
-        ("Accumulator Builder: one tap under a list of up to 20 picks puts them there, one per match. You change and save "
+        (f"Accumulator Builder: one tap under a list of up to {C.MAX_LEGS} picks puts them there, one per match. You change and save "
          "them in the Builder."),
         ("Teams and leagues: 'Give me 5 Premier League legs', 'Show me Everton predictions', 'Lakers picks', '3 Premier League "
          "and 2 La Liga legs', '10 football legs, no Bundesliga'. Several countries share a league's name, so add the country "

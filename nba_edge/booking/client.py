@@ -32,6 +32,7 @@ API = "https://api.managebetcodes.app/v1"
 CREDITS_PER_CODE = 2              # the documented price of POST /book, per code
 TIMEOUT = (10, 45)                # seconds to connect, seconds to answer
 BOOK_TIMEOUT = (10, 100)          # longer, so that the provider's own time-out, which names the operation, comes first
+LONG = 20                         # picks: a slip with more of them takes longer to check
 _UNDECIDED = ("outcome_unknown", "timeout", "idempotency_conflict")
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _CODE = re.compile(r"[a-z_]{1,40}")      # an error code: plain words, so that nothing else can be shown in its place
@@ -254,6 +255,15 @@ def _next_step(code: str, status: int, wait: str) -> str:
     return f"Checking again will most likely bring the same answer. To find the cause, {_SCREENSHOT}"
 
 
+def soon_over(e: ApiError) -> bool:
+    """Whether the same question can have an answer in a few minutes: the provider was busy, out of order or out of reach, and nothing has to
+    be settled or changed before."""
+    if e.code in (*_ACCOUNT, "plan_quota_exhausted", "search_quota_exhausted", "invalid_key", "keys_revoked"):
+        return False
+    return e.code in ("client_timeout", "client_network", "bad_response", "bookmaker_unavailable", "timeout") \
+        or e.status == 429 or (e.status or 0) >= 500
+
+
 def _error(status: int, body: dict, withheld: bool) -> ApiError:
     """The documented envelope {"error": {"code", "message", "request_id", "details"}} as an ``ApiError``."""
     envelope = body.get("error")
@@ -368,7 +378,7 @@ class ManageBetCodes:
     def resolve(self, bookmaker: str, picks: list[dict]) -> dict:
         payload = {"bookmaker": bookmaker, "picks": picks, "strict": True, "accept_odds_change": False, "detail": "agent"}
         return self._read(RESOLVE, lambda: requests.post(f"{API}/resolve", json=payload, headers=self._headers(),
-                                                         timeout=TIMEOUT, allow_redirects=False))
+                                                         timeout=BOOK_TIMEOUT if len(picks) > LONG else TIMEOUT, allow_redirects=False))
 
     def operation(self, operation_id: str) -> dict:
         if not _token(operation_id):

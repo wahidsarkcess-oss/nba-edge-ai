@@ -378,8 +378,8 @@ def test_the_cookie_holds_keys_and_kick_offs_only(monkeypatch):
     slip.clear()
     for i in range(slip.MAX_LEGS):
         slip.toggle(f"facup:4018{i:05d}:points", t)
-    assert len(slip._cookie()) < 1000 and list(slip._read(slip._cookie())) == slip.legs()
-    many = "~".join(f"epl:{i}:home@0" for i in range(50))
+    assert len(slip._cookie()) <= slip.ROOM and list(slip._read(slip._cookie())) == slip.legs()
+    many = "~".join(f"epl:{i}:home@0" for i in range(70))
     assert len(slip._read(many)) == slip.MAX_LEGS
 
 
@@ -459,7 +459,7 @@ def test_filling_keeps_what_is_picked(db_path, monkeypatch):
 def test_filling_follows_the_filters_and_says_when_a_slip_is_hopeless(db_path, monkeypatch):
     _use(monkeypatch, *(_leg(f"epl:{i}:o15", .55) for i in range(12)), _leg("nba:1:pick", .52, "NBA"))
     at = _open("accumulator", acc_min=.50)
-    assert _fill_labels(at) == ["3 legs · 17% fair 6.01", "5 legs · 5% fair 19.87", "10 legs · under 1%"]
+    assert _fill_labels(at) == ["3 legs · 17% fair 6.01", "5 legs · 5% fair 19.87", "10 legs · 1 in 395"]
     at.pills(key="acc_kind").set_value("NBA").run()
     _fill(at, 3).click().run()
     assert at.session_state["acc_legs"] == ["nba:1:pick"] and "Only 1 instead of 3" in _captions(at)

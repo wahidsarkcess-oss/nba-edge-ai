@@ -547,7 +547,7 @@ def settled_messages(records: list[dict], db_path: Path | None = None) -> list[t
         if k in sent:
             continue
         odds = _number(s.get("sportybet_odds"))
-        price = f" @ {odds:.2f}" if odds else ""
+        price = f" @ {odds:,.2f}" if odds else ""
         void_leg = any(x["status"] == "void" for x in s["legs"])
         title = (f"🧾 Mixed SportyBet slip {s['status'].upper()} (provisional), "
                  f"{s['legs_won']}/{len(s['legs'])} legs won{price}")

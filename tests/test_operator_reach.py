@@ -57,7 +57,7 @@ def test_a_target_with_a_number_of_selections_stays_a_target():
 
 def test_the_request_is_shown_as_read():
     lines = C.describe(P.parse("10 odds today").constraints)
-    assert ("Selections: the first that qualify, in the system's own order, until together they are worth odds of 10 (at most 20)"
+    assert ("Selections: the first that qualify, in the system's own order, until together they are worth odds of 10 (at most 50)"
             in lines)
     assert "A selection without a stored bookmaker price counts with what its chance is worth: 80% is 1.25" in lines
 
@@ -124,7 +124,7 @@ def test_odds_out_of_reach_say_so_and_what_gives_more(db):
     assert one.selected.empty or any(u.startswith("This selection is worth odds of about") for u in one.unmet)
 
 
-def test_an_accumulator_never_has_more_than_twenty(db, monkeypatch):
+def test_an_accumulator_never_has_more_than_its_most(db, monkeypatch):
     monkeypatch.setattr(C, "MAX_LEGS", 3)
     p = _run(db, "10 odds").proposal
     assert _keys(p) == FIRST_FIVE[:3]

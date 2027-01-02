@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 WHATSAPP = "https://wa.me/"
 COMPARE = "Compare every pick and price before you use it."
+WITH_TIMES = 20        # picks in a message that has their kick-offs, too. With more of them the address would become very long
 
 
 def whatsapp(text: str) -> str:
@@ -30,9 +31,12 @@ def code(bookmaker: str, code: str, picks: Iterable[str], odds: str = "", link: 
     return f"{first}\n\n{_numbered(picks)}\n\n" + (f"Combined odds {odds} when it was made. " if odds else "") + COMPARE
 
 
-def picks(rows: Iterable[tuple[str, str]], chance: float) -> str:
-    """The message for picks without a code. ``rows``: each pick with its kick-off, ``chance``: that all of them win."""
-    lines = [f"{pick}\n   {start}" for pick, start in rows]
+def picks(rows: Iterable[tuple[str, str]], chance: float | str) -> str:
+    """The message for picks without a code. ``rows``: each pick with its kick-off, ``chance``: that all of them win, or the words for it."""
+    rows = list(rows)
+    times = len(rows) <= WITH_TIMES
+    lines = [f"{pick}\n   {start}" if times else pick for pick, start in rows]
     first, wins = ("My pick", "it wins") if len(lines) == 1 else (f"My {len(lines)} picks", "all of them win")
-    return (f"{first}\n\n{_numbered(lines)}\n\nKick-offs in Ghana time. Chance that {wins}: {chance:.1%}, by the app's own estimate. "
-            "Informational only, not betting advice.")
+    said = chance if isinstance(chance, str) else f"{chance:.1%}"
+    return (f"{first}\n\n{_numbered(lines)}\n\n{'Kick-offs in Ghana time. ' if times else ''}Chance that {wins}: {said}, by the app's own "
+            "estimate. Informational only, not betting advice.")

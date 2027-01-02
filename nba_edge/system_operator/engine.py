@@ -99,9 +99,10 @@ def talk_about(request: str, res: Result) -> dict | None:
             "said": [], "ask": None, "pending": None, "new": []}
 
 
-def drawn(p: PR.Proposal, show: int) -> dict:
-    """The picks as the page draws them, for what it keeps: the numbers in a change are their places."""
-    return {"rows": p.selected.head(show)[ROW].to_dict("records"), "found": len(p.selected)}
+def drawn(p: PR.Proposal, show: int | None = None) -> dict:
+    """The picks as the page draws them, for what it keeps: the numbers in a change are their places. ``show``: how many, if the user has
+    asked for more than the page lists at once (``constraints.listed``)."""
+    return {"rows": p.selected.head(show or C.listed(p.constraints))[ROW].to_dict("records"), "found": len(p.selected)}
 
 
 def again(talk: dict, now=None, db_path: Path | None = None, pool_fn=None) -> Result:
@@ -141,7 +142,7 @@ def change(talk: dict, text: str, now=None, db_path: Path | None = None, pool_fn
             res = again(at, **where)
             if len(steps) == 1:
                 return res, {**at, "said": said}
-            p, at = res.proposal, {**at, **drawn(res.proposal, C.MAX_LEGS)}
+            p, at = res.proposal, {**at, **drawn(res.proposal)}
             continue
         asks = CH.is_question(step)
         if (ch.unread or asks or step.endswith("?")) and K.answer(step, **where, names=names) is not None:
@@ -165,11 +166,11 @@ def change(talk: dict, text: str, now=None, db_path: Path | None = None, pool_fn
         if ch.beats is not None and (worth := math.prod(A.worth(p.selected))) <= ch.beats:
             n = len(got)
             return stays(f"Only {n} pick{'s' * (n != 1)} that fit{'s' * (n == 1)} {'is' if n == 1 else 'are'} worth odds of "
-                         f"{ch.constraints.min_odds:.2f} or more, about {worth:.2f}{' together' * (n > 1)}. This list is worth about "
-                         f"{ch.beats:.2f}, so it stays as it was. More picks pay more too: say for example '2 more'.")
+                         f"{ch.constraints.min_odds:.2f} or more, about {worth:,.2f}{' together' * (n > 1)}. This list is worth about "
+                         f"{ch.beats:,.2f}, so it stays as it was. More picks pay more too: say for example '2 more'.")
         said += [*ch.said, ch.to_fill] if ch.to_fill and len(steps) == 1 else ch.said
         done.append(ch)
-        at = {**at, "constraints": ch.constraints.to_dict(), **drawn(p, C.MAX_LEGS)}
+        at = {**at, "constraints": ch.constraints.to_dict(), **drawn(p)}
     if p is None:
         return stays(None, said=("Nothing was changed.",))
     own = " ".join(text.split())                 # an answer ("3 and 4") says too little by itself, so the change that it completes is kept
@@ -361,9 +362,9 @@ def headline(p: PR.Proposal) -> str:
         head += f" ({n} of {c.count} requested)"
     price = p.combined.get("independent_price")
     if c.reach_odds is not None:
-        head += f"; worth odds of about {p.combined['worth']:.2f} together ({c.reach_odds:g} asked for)"
+        head += f"; worth odds of about {p.combined['worth']:,.2f} together ({c.reach_odds:g} asked for)"
     elif c.intent == "proposal":
-        head += f"; combined odds {price:.2f}" if price else "; combined odds not available (unpriced selection)"
+        head += f"; combined odds {price:,.2f}" if price else "; combined odds not available (unpriced selection)"
     return head + "."
 
 

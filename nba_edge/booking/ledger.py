@@ -42,7 +42,8 @@ FILE = "booking-ledger.json"
 VERSION, UNFINISHED = 1, 0
 TIMEOUT = (10, 20)
 TRIES = 5                                # reads and writes of the record only; a paid request is never repeated
-KEEP, KEEP_FOR = 300, timedelta(days=30)          # beyond so many, older settled ones go: GitHub gives files up to 1 MB back
+# beyond so many requests, or picks in them, older settled ones go: GitHub gives files up to 1 MB back
+KEEP, KEEP_PICKS, KEEP_FOR = 300, 6_000, timedelta(days=30)
 REPO_SECRET, TOKEN_SECRET = "BOOKING_LEDGER_REPO", "BOOKING_LEDGER_TOKEN"
 _REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
 
@@ -360,7 +361,7 @@ def allowed(records: list[Record], booking: str, after: int, another: bool) -> N
 
 
 def _pruned(records: list[Record], now: datetime) -> list[Record]:
-    if len(records) < KEEP:
+    if len(records) < KEEP and sum(len(r.picks) for r in records) < KEEP_PICKS:
         return records
     return [r for r in records if r.status in BLOCKING or now - r.at < KEEP_FOR]
 

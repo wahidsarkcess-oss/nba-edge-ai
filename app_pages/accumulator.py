@@ -60,7 +60,8 @@ def _checks(legs: pd.DataFrame):
 
 
 ICON_PAIR = {"same_match_linked": "🔗", "same_match_unlinked": "⛔", "same_team": "⚠️"}
-PAGE, ALL, FILL = 15, "All", (3, 5, 10)
+PAGE, ALL, FILL = 15, "All", (3, 5, 10, 20, 30, slip.MAX_LEGS)
+LONG = slip.LONG
 USUAL_CHANCE, COLLEGE_CHANCE = 0.70, 0.65     # the slider's start, and where it goes for college Over/Unders
 # the smallest odds a pick can have, and the highest chance the slider can stay at: 1.60 or more is 62% likely at most
 ODDS = {0: 1.0, 1.10: 1.0, A.MIN_ODDS: 1.0, 1.40: 0.60, 1.60: 0.50}
@@ -72,6 +73,10 @@ PAST_STRONG = {**PAST, 0: (91, 92), 1.10: (86, 86), A.MIN_ODDS: (76, 78), 1.40: 
 
 def _more() -> None:
     st.session_state["acc_show"] = st.session_state.get("acc_show", PAGE) + PAGE
+
+
+def _all_of_mine() -> None:
+    st.session_state["acc_mine_all"] = True
 
 
 def _choice_changed() -> None:
@@ -110,7 +115,7 @@ def _next_days() -> None:
 
 
 def fill_row(v: pd.DataFrame, allp: pd.DataFrame, shut: set, past: tuple[int, int] | None) -> None:
-    """One tap fills the slip up to 3, 5 or 10 legs from the list below: its strong favourites and then its most likely
+    """One tap fills the slip up to 3, 5, 10 or more legs from the list below: its strong favourites and then its most likely
     selections, one per match and from different leagues where there are enough. Nothing picked is taken out, and winners
     that SportyBet probably locks are left alone. ``past``: how such picks did."""
     picked = allp.loc[slip.legs()]
@@ -119,16 +124,18 @@ def fill_row(v: pd.DataFrame, allp: pd.DataFrame, shut: set, past: tuple[int, in
     favourites = A.spread(free[first], picked)
     free = pd.concat([favourites, A.spread(free[~first], pd.concat([picked[["competition"]], favourites[["competition"]]]))])
     st.caption(f"**Fill my slip** with {'strong football favourites first, then ' if A.strong(v).any() else ''}the most likely "
-               "ones, one per match and from different leagues. The % is the stated chance that all of them win."
+               "ones, one per match and from different leagues. Each button says the stated chance that all of them win."
                + (f" On past matches such football picks won {past[0]}% of the time (stated: {past[1]}%)." if past else ""))
     with st.container(horizontal=True, key="acc_fill"):
         for size in FILL:
             new = free.head(max(0, size - len(picked)))
             chance = float(picked["prob"].prod() * new["prob"].prod())
-            tail = f" · {chance:.0%} fair {1 / chance:.2f}" if chance >= .005 else " · under 1%"
+            tail = f" · {A.chance(chance)}" + (f" fair {1 / chance:.2f}" if chance >= .01 else "")     # "1 in 808" is the fair price
             if len(picked) + len(new) != size or picked["match_key"].duplicated().any():     # too few, or linked legs
                 tail = ""
-            label = f"{size} legs{tail}".replace(" ", "\u00a0").replace("\u00a0fair", " fair")     # two lines on a phone
+            label = f"{size} legs{tail}".replace(" ", "\u00a0")
+            for second in ("\u00a0fair", "\u00a01\u00a0in"):                                        # the second of two lines on a phone
+                label = label.replace(second, f" {second[1:]}")
             st.button(label, key=f"acc_fill_{size}", on_click=_fill, args=(list(zip(new["key"], new["t"])), size),
                       disabled=new.empty)
     if (v["t"] > pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=slip.LISTED_DAYS)).any():
@@ -278,11 +285,16 @@ def build():
     picked = slip.legs()
 
     st.subheader("Your legs", anchor="your-legs")
-    for r in ({**shown.loc[k].to_dict(), "key": k} for k in picked):
+    if len(picked) <= LONG:
+        state.pop("acc_mine_all", None)
+    at_first = picked if state.get("acc_mine_all") else picked[:LONG]
+    for r in ({**shown.loc[k].to_dict(), "key": k} for k in at_first):
         with st.container(horizontal=True, wrap=False, vertical_alignment="center", key=f"acc_mine_{r['key']}"):
             st.markdown(cards.leg_row(r, _note(r, shut)), unsafe_allow_html=True, width="stretch")
             st.button("Remove", key=f"acc_drop_{r['key']}", icon=":material/close:", on_click=slip.toggle,
                       args=(r["key"],))
+    if left := len(picked) - len(at_first):
+        st.button(f"Show more ({left} left)", key="acc_mine_more", on_click=_all_of_mine, icon=":material/expand_more:")
     by_name = st.expander("Find a leg by name", icon=":material/search:", key="acc_by_name", on_change="rerun")
     if by_name.open:          # up to some thousand names: only sent when they are wanted
         options = list(dict.fromkeys([*picked, *v["key"]]))
@@ -299,6 +311,9 @@ def build():
         return
     if len(legs) > 1:
         st.button("Remove all", key="acc_clear", icon=":material/delete_sweep:", on_click=slip.clear)
+    if lost := slip.left_behind():
+        st.caption(f"This device keeps the first {len(slip.waiting()) - lost} of your legs until your next visit."
+                   + (" Save the accumulator to keep all of them." if A.can_save() else ""))
     try:
         c = A.combine(legs, _grid)
     except ValueError as exc:
@@ -309,23 +324,26 @@ def build():
         st.error("These legs can't all win together (two legs from the same match rule each other out).",
                  icon=":material/error:")
         return
-    top.caption(f"{n} · **{c['prob']:.0%}** that {'all of them win' if len(legs) > 1 else 'it wins'} · "
-                f"[See them](#your-legs)  \nFair odds {c['fair_price']:.2f} · the last game starts "
-                f"{kickoff_gh(legs['t'].max())}")
+    top.caption(f"{n} · **{A.chance(c['prob'])}**{' chance' if c['prob'] < .01 else ''} that "
+                f"{'all of them win' if len(legs) > 1 else 'it wins'} · [See them](#your-legs)  \n"
+                f"Fair odds {A.total(c['fair_price'])} · the last game starts {kickoff_gh(legs['t'].max())}")
     with st.container(horizontal=True):
         st.metric("Legs", c["legs"], border=True)
-        st.metric("Combined probability", f"{c['prob']:.1%}", border=True,
+        st.metric("Combined probability", A.chance(c["prob"], 1), border=True,
                   help="Product of the legs' probabilities across different matches. Legs from the same match are "
                        "combined with the score model, which knows how they move together.")
-        st.metric("Fair price", f"{c['fair_price']:.2f}", border=True,
+        st.metric("Fair price", A.total(c["fair_price"]), border=True,
                   help="The price at which this combination would break even if the probabilities were exact.")
         if c["linked"]:
             st.metric("Combined bookmaker price", "-", border=True,
                       help="Bookmakers price legs from the same match themselves (bet builder), so multiplying "
                            "their prices would be wrong. Compare the fair price with the bet builder's price.")
         elif c["price"]:
-            st.metric("Combined bookmaker price", f"{c['price']:.2f}", f"EV {c['ev']:+.0%}", delta_color="off",
-                      border=True, help="Product of the legs' saved prices. EV = probability x price - 1.")
+            long = c["legs"] > LONG        # 4% too much on each of 30 legs would be "EV +224%"
+            st.metric("Combined bookmaker price", A.total(c["price"]), None if long else f"EV {c['ev']:+.0%}", delta_color="off",
+                      border=True, help="Product of the legs' saved prices. " + (
+                          f"No expected value is shown for more than {LONG} legs: each leg's small optimism would multiply up."
+                          if long else "EV = probability x price - 1."))
         else:
             st.metric("Combined bookmaker price", "-", border=True,
                       help=f"Only {c['priced_legs']} of {c['legs']} legs have a price in the data.")
@@ -357,7 +375,7 @@ def build():
             if h:
                 st.caption(f"**History check:** over the last 120 days, a {c['legs']}-leg accumulator of each day's "
                            f"strongest soccer goals picks won **{h['wins']} of {h['days']} days ({h['win_rate']:.0%})**, "
-                           f"against {h['avg_estimate']:.0%} estimated. Each leg's small optimism compounds as legs are "
+                           f"against {A.chance(h['avg_estimate'])} estimated. Each leg's small optimism compounds as legs are "
                            "added, so treat the combined probability above as an upper bound.")
 
     with st.container(horizontal=True, vertical_alignment="bottom"):
@@ -373,7 +391,8 @@ def build():
                 _slips.clear()
                 st.success("Saved - see My accumulators, or follow it on Live Slips. You'll get a phone message when it settles.",
                            icon=":material/check_circle:")
-        slip.send(share.picks([(f"{r['market']} · {r['match']}", kickoff_gh(r["t"])) for r in named.to_dict(orient="records")], c["prob"]))
+        slip.send(share.picks([(f"{r['market']} · {r['match']}", kickoff_gh(r["t"])) for r in named.to_dict(orient="records")],
+                              A.chance(c["prob"], 1)))
     if not A.can_save():
         st.caption("Saving is off: add the write token secret to the app to turn it on.")
     if codes := len(slip.bookable(legs["key"])):
@@ -386,6 +405,8 @@ def build():
     slip.link(slip.SPORTYBET, "Put these legs on SportyBet (My Slips)", ":material/receipt:")
     if len(legs) > 3:
         slip.link(slip.CHECK, "One long slip or several short ones?", ":material/call_split:", query_params={"part": "split"})
+    if len(legs) > LONG:
+        st.caption(f"A slip of {len(legs)} legs: check on SportyBet that it takes that many, and the most it pays out for one slip.")
     st.caption("Bookmakers build their margin into every leg, so long accumulators are rarely good value even when "
                "each leg is likely. Combined prices use the prices saved in the data; a real bookmaker's price can "
                "differ.")
@@ -416,13 +437,13 @@ def quality_panel(legs: pd.DataFrame, c: dict) -> None:
         else:
             st.caption("No two legs share a match or a team.")
         if s["correlation_adjustment"] is not None and abs(s["correlation_adjustment"] - 1) > 1e-9:
-            st.caption(f"Combined chance if every leg were unrelated: {s['independent_prob']:.1%}. With same-match "
-                       f"legs linked: {s['combined_prob']:.1%} (x{s['correlation_adjustment']:.2f}).")
+            st.caption(f"Combined chance if every leg were unrelated: {A.chance(s['independent_prob'], 1)}. With same-match "
+                       f"legs linked: {A.chance(s['combined_prob'], 1)} (x{s['correlation_adjustment']:.2f}).")
         if Q.calibrated_estimate_on():
             table, _ = _calibration()
             rp, used = Q.combined_record_prob(legs, table)
             if rp is not None and used:
-                st.caption(f"Record-adjusted combined chance: **{rp:.1%}** ({used} of {len(legs)} legs adjusted to "
+                st.caption(f"Record-adjusted combined chance: **{A.chance(rp, 1)}** ({used} of {len(legs)} legs adjusted to "
                            "how often similar legs won before). Legs multiplied as if unrelated.")
         st.caption("Checks are advice only: they don't block saving and never change a saved accumulator. "
                    "Probabilities come from each sport's own model and record; sports are never mixed.")
@@ -446,9 +467,9 @@ def saved() -> None:
         st.metric("Pending", sum(s["status"] == "pending" for s in slips), border=True)
     icon = {"won": "✅", "lost": "❌", "void": "↩️", "pending": "⏳"}
     for s in sorted(slips, key=lambda x: x["created_at"], reverse=True):
-        price = f" @ {s['price']:.2f}" if s.get("price") else ""
+        price = f" @ {A.total(s['price'])}" if s.get("price") else ""
         title = (f"{icon[s['status']]} **{s['name']}** - {s['status'].upper()} · {s['legs_won']}/{len(s['legs'])} legs "
-                 f"won · {s['prob']:.0%} combined{price}")
+                 f"won · {A.chance(s['prob'])} combined{price}")
         with st.expander(title, expanded=s["status"] == "pending"):
             st.dataframe(pd.DataFrame([{
                 "": icon.get(x["status"], ""), "Kick-off (Ghana)": kickoff_gh(x["t"]),

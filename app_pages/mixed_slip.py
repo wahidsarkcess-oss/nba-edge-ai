@@ -57,6 +57,7 @@ PICKS, CHANGED = "mix_pick_sides", "mix_pick_changes"
 # slip that was just saved (a second tap of Save after the fields were cleared is ignored, not an error).
 CODE, STAKE, CLEAR, NOTICE, JUST_SAVED = "mix_booking_code", "mix_stake", "mix_clear_fields", "mix_notice", "mix_just_saved"
 LIMIT = "mix_limit"          # the field for the weekly limit
+ALL_LEGS = "mix_all_legs"    # set once the user has asked for all legs of a long slip
 ON_TOP = "mix_on_top"        # the code that has just come from Booking Codes: its slip is shown first, until the user leaves the page
 NOTICES = {"success": (st.success, ":material/task_alt:"), "info": (st.info, ":material/delete:"),
            "there": (st.info, ":material/inventory_2:"), "failed": (st.error, ":material/error:")}
@@ -94,8 +95,8 @@ def _nf_key(key: str) -> str:
     return f"mix_nf_{key}"
 
 
-def _fmt(x, pattern: str = "{:.2f}") -> str:
-    return "-" if x is None or pd.isna(x) else pattern.format(x)
+def _fmt(x, pattern: str | None = None) -> str:
+    return "-" if x is None or pd.isna(x) else pattern.format(x) if pattern else A.total(x)
 
 
 def _saved(store: str, key: str, side) -> object:
@@ -419,7 +420,7 @@ def _saved_card(r: dict, can_remove: bool, week: B.Week | None = None) -> None:
         odds = f"SportyBet odds ({'of the code' if made else 'you entered'})"
         with st.container(horizontal=True):
             st.metric(odds, _fmt(r.get("sportybet_odds")), border=True)
-            st.metric("Model probability", _fmt(r.get("model_prob"), "{:.1%}"), border=True)
+            st.metric("Model probability", A.chance(r.get("model_prob"), 1), border=True)
             st.metric("Reference price (app)", _fmt(r.get("reference_price")), border=True)
             entered = r.get("return_source") == "entered"
             if r.get("stake"):
@@ -428,7 +429,7 @@ def _saved_card(r: dict, can_remove: bool, week: B.Week | None = None) -> None:
                 note = "from SportyBet, you entered" if entered else "estimated, provisional"
                 st.metric(f"Return ({note})", _fmt(r["return"]), border=True)
                 if r.get("profit") is not None:
-                    st.metric("Profit/loss", _fmt(r.get("profit"), "{:+.2f}"), border=True)
+                    st.metric("Profit/loss", _fmt(r.get("profit"), "{:+,.2f}"), border=True)
         _amounts(r, can_remove, week)
         prices = [x.get("sportybet_odds") for x in r["legs"]]
         table = pd.DataFrame({
@@ -568,7 +569,7 @@ def _builder(load_error: str | None, booked: list[dict], week: B.Week | None = N
         st.metric("Picked legs", total, border=True)
         st.metric("Ready legs", f"{int((v['status'].isin(['ok', 'odds_changed'])).sum())} of {total}", border=True)
         if ready:
-            st.metric("Combined model probability", _fmt(s["model_prob"], "{:.1%}"), border=True,
+            st.metric("Combined model probability", A.chance(s["model_prob"], 1), border=True,
                       help="Product of every leg's model probability (assumes independent legs).")
             st.metric("Combined reference price (app)", _fmt(s["reference_price"]), border=True,
                       help="Product of the stored reference prices. Not SportyBet's odds.")
@@ -624,8 +625,16 @@ def _builder(load_error: str | None, booked: list[dict], week: B.Week | None = N
     for i, r in enumerate(gone):
         _missing_card(i, r)
     seen = N.rows(v)
-    for r in seen.to_dict(orient="records"):
+    if len(v) <= picked_legs.LONG:
+        st.session_state.pop(ALL_LEGS, None)
+    rows = seen.to_dict(orient="records")
+    at_first = len(rows) if st.session_state.get(ALL_LEGS) else picked_legs.LONG
+    for r in rows[:at_first]:
         _leg_card(r)
+    if rest := rows[at_first:]:                  # what was typed for these stays: _save_entries() keeps it
+        blocked = sum(bool(r["blocking"]) for r in rest)
+        st.button(f"Show more ({len(rest)} left{f', {blocked} blocked' if blocked else ''})", key="mix_more", icon=":material/expand_more:",
+                  on_click=st.session_state.update, args=({ALL_LEGS: True},))
 
     st.subheader("Slip summary")
     table = pd.DataFrame({

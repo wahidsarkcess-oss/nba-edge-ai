@@ -461,7 +461,7 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
         more = [x for x, open_ in (("more days ('the next 5 days')", c.scope != "window" or c.days < C.MAX_DAYS),
                                    ("a lower minimum chance ('at least 60%')", c.min_prob > 0.60)) if open_]
         unmet.append(f"{'This selection is' if len(take) == 1 else f'These {len(take)} selections are'} worth odds of about "
-                     f"{together:.2f}{' together' * (len(take) > 1)}, not {c.reach_odds:g}. "
+                     f"{together:,.2f}{' together' * (len(take) > 1)}, not {c.reach_odds:g}. "
                      + (f"{C.MAX_LEGS} is the most an accumulator can have." if full else
                         "No other selection qualifies under your filters."
                         + (f" {' or '.join(more)[0].upper()}{' or '.join(more)[1:]} can give more." if more else "")))
@@ -656,7 +656,7 @@ def _combined(sel: pd.DataFrame, c: C.Constraints) -> dict:
         elif (lo is not None and price < lo) or (hi is not None and price > hi):
             out["target"] = "not_met"
             want = C._range(lo, hi)
-            out["_unmet"].append(f"Combined odds {price:.2f} do not meet the target ({want}). The selections were not "
+            out["_unmet"].append(f"Combined odds {price:,.2f} do not meet the target ({want}). The selections were not "
                                  "changed to reach it.")
         else:
             out["target"] = "met"
@@ -716,7 +716,7 @@ def _checks(sel, pool, c, w, now_ts, db_path, combined, disclosures):
         worth = math.prod(A.worth(sel))
         ok = math.isclose(worth, combined["worth"], rel_tol=1e-9)
         checks.append(_check("Odds to reach", "fail" if not ok else "pass" if worth >= c.reach_odds else "warn",
-                             f"The selections are worth about {worth:.2f} together ({c.reach_odds:g} asked for): the stored "
+                             f"The selections are worth about {worth:,.2f} together ({c.reach_odds:g} asked for): the stored "
                              "price of each, or 1 / its chance."))
     if c.named or c.not_leagues or c.not_teams or c.not_matches:
         ok = all(c.name_refusal_of(r, c.extra(r)) is None for r in sel.to_dict("records"))

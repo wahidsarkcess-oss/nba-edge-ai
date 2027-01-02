@@ -336,7 +336,7 @@ def live_slip(s: dict) -> str:
     head = (L.LABEL[whole] if whole != "open" else "In play" if s["playing"] else "Open" if s["next"] else "Waiting")
     color = LIVE_COLOR.get(whole, "blue" if whole == "open" and s["playing"] else "gray")
     n = len(s["legs"])
-    said = f"{n} leg{'s' if n > 1 else ''}" + (f" @ {odds:.2f}" if odds else "") + f" · {L.in_words(s['counts'])}"
+    said = f"{n} leg{'s' if n > 1 else ''}" + (f" @ {odds:,.2f}" if odds else "") + f" · {L.in_words(s['counts'])}"
     return (f'<div class="edge-card"><div class="edge-card-head"><div><div class="edge-teams">{_e(s["title"])}</div>'
             f'<div class="edge-meta">{_e(said)}</div></div><span class="edge-chip {color}">{head}</span></div>'
             f'<div class="edge-live">{"".join(leg(x) for x in s["legs"])}</div></div>')
