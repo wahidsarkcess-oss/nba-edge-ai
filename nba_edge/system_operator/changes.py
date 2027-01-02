@@ -29,8 +29,12 @@ SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this
 
 EXAMPLES = ("without Belgium", "replace number 3", "2 more", "add Arsenal", "tomorrow", "higher odds")
 HINT = "Try for example " + ", ".join(f"'{e}'" for e in EXAMPLES[:-1]) + f" or '{EXAMPLES[-1]}'."
-# the Accumulator Builder's smallest odds per pick, and the highest chance its slider can stay at for them
-STEPS = ((1.10, 1.0), (A.MIN_ODDS, 1.0), (1.40, 0.60), (1.60, 0.50))
+# "higher odds": the Accumulator Builder's smallest odds per pick, and the highest minimum chance that leaves room for them
+STEPS = ((1.10, 0.85), (A.MIN_ODDS, 0.75), (1.40, 0.60), (1.60, 0.50))
+# "safer": the smallest chance of a pick. Nothing above the last one: picks of 90% and more pay next to nothing
+SAFER = (0.75, 0.80, 0.85)
+# what a list of "10 odds" can go by instead, for "higher odds" and "safer"
+REACH = (2, 3, 5, 10, 20, 50, 100)
 
 
 @dataclass
@@ -50,6 +54,7 @@ class Change:
     swap: bool = False
     only_out: str = ""
     none: str = ""
+    beats: float | None = None               # "higher odds": what the list is worth together, and the new one has to be worth more
     text: str = ""                           # what was read: an answer such as "2" as the change it completes ("2 more")
     unread: bool = False                     # nothing in the text could be read as a change
 
@@ -209,11 +214,33 @@ def wider(c: C.Constraints) -> list[str]:
     return out
 
 
-def suggestions(c: C.Constraints, n: int, pending: dict | None = None) -> list[str]:
-    """Changes worth a button for a list of ``n`` picks: the answers to an open question, ways to widen an empty list, or else the
-    usual ones, as far as this list has them."""
+def _open(c: C.Constraints) -> bool:
+    """A search without a number: it shows every pick that fits."""
+    return c.count is None and c.reach_odds is None
+
+
+def _higher(c: C.Constraints, rows: list[dict]) -> tuple[float, float] | None:
+    """The next of ``STEPS`` for a list: above its smallest odds, and above what each of its picks is worth already."""
+    least = float(A.worth(pd.DataFrame(rows)).min()) if rows else 1.0
+    return next((step for step in STEPS if step[0] > max(c.min_odds or 1.0, least)), None)
+
+
+def _lowest(c: C.Constraints, rows: list[dict]) -> float:
+    """The chance of the riskiest pick of a list, as the page shows it."""
+    return round(c.min_prob if _open(c) or not rows else min(r["prob"] for r in rows), 2)
+
+
+def _safer(lowest: float) -> float | None:
+    """The next of ``SAFER`` for a list: at least five points above its riskiest pick where there is such a step."""
+    steps = [p for p in SAFER if p > lowest + 1e-9]
+    return next((p for p in steps if p >= lowest + 0.05 - 1e-9), steps[-1] if steps else None)
+
+
+def suggestions(c: C.Constraints, n: int, pending: dict | None = None, rows: list[dict] | None = None) -> list[str]:
+    """Changes worth a button for a list of ``n`` picks, of which ``rows`` are drawn: the answers to an open question, ways to widen an
+    empty list, or else the usual ones, as far as this list has them."""
     if pending is not None:
-        return {"number": ["1", "2", "3"], "yes": ["yes", "no"]}.get(pending["kind"], [])
+        return {"number": ["1", "2", "3"], "yes": ["yes", "no"], "choice": pending.get("choices", [])}.get(pending["kind"], [])
     if not n:
         return wider(c)
     out = []
@@ -221,9 +248,17 @@ def suggestions(c: C.Constraints, n: int, pending: dict | None = None) -> list[s
         out += ["2 more"] * (n + 2 <= C.MAX_LEGS) + ["1 fewer"] * (n > 2)
     elif c.reach_odds is None and n > 5:
         out.append("make it 5")
-    out += ["safer"] * (c.min_odds is not None) + ["higher odds"] * ((c.min_odds or 1.0) < STEPS[-1][0])
+    if c.reach_odds is not None:
+        out += [f"{x[0]:g} odds" for x in (_reach(c.reach_odds, False), _reach(c.reach_odds, True)) if x]
+    else:
+        out += ["safer"] * (_safer(_lowest(c, rows or [])) is not None) + ["higher odds"] * (_higher(c, rows or []) is not None)
     out += ["other picks"] * (c.count is not None or c.reach_odds is not None)
     return out + ["tomorrow"] * (c.scope == "today")
+
+
+def _reach(odds: float, up: bool) -> list[float]:
+    """The next targets above or below the odds that a list goes by, the nearest first."""
+    return [x for x in REACH if x > odds] if up else [x for x in reversed(REACH) if x < odds]
 
 
 def widen_hint(c: C.Constraints) -> str:
@@ -240,6 +275,7 @@ class _Working:
         self.intent, self.any_odds = c.intent, c.any_odds
         self.stay = True                     # the picks of the list stay; False: it is put together anew
         self.new, self.of, self.swap, self.only_out, self.none = 0, "", False, "", ""       # see ``Change``
+        self.beats: float | None = None
         self.out: tuple[str, ...] = ()       # sports left out by this change
         self.said: list[str] = []
         self.notes: list[str] = []
@@ -502,35 +538,50 @@ class _Working:
                 x[k] = tuple(dict.fromkeys((*v[k], *x[k])))
         v.update(x)
 
-    def step(self, up: bool) -> None:
-        """"Higher odds" and "safer": the Accumulator Builder's next choice of the smallest odds per pick."""
-        self.stay = False
-        least = float(A.worth(pd.DataFrame(self.rows)).min()) if self.rows else 1.0
-        now = max(self.before.min_odds or 1.0, least if up else 1.0)
-        if up:
-            step = next(((odds, chance) for odds, chance in STEPS if odds > now), None)
-            if step is None:
-                raise _Refused(f"{STEPS[-1][0]:.2f} per pick is the Accumulator Builder's highest step. For more, say for example 'odds of at "
-                               "least 1.80 and at least 50%'.")
-            self.v["min_odds"], self.any_odds = step[0], False
-            self.none = f"No pick that fits is worth odds of {step[0]:.2f} or more, so the list stays as it was."
-            if self.v.get("max_odds", step[0]) < step[0]:
-                self.v.pop("max_odds")
-            if (self.v.get("min_prob") or C.DEFAULT_MIN_PROB) > step[1]:
-                self.v["min_prob"] = step[1]
-                self.notes.append(f"Picks at {step[0]:.2f} or more are rarely likelier than {1 / step[0]:.0%}, so the minimum chance is "
-                                  f"{step[1]:.0%} now, as in the Accumulator Builder.")
-            return
-        if self.before.min_odds is None:
-            raise _Refused("The list already starts with the system's most likely picks, whatever they pay. "
-                           + ("Fewer picks are safer too: say for example '1 fewer'." if not self.open else
-                              "For the safest of them say for example 'make it 3'."))
-        lower = [odds for odds, _chance in STEPS if odds < now]
-        if lower:
-            self.v["min_odds"] = lower[-1]
-        else:
-            self.v.pop("min_odds", None)
-            self.any_odds = True
+    def _other_target(self, up: bool) -> _Refused:
+        """A list of "10 odds" is as risky with any picks that are worth 10 together: it gets another target."""
+        odds = self.v["reach_odds"]
+        near = [f"{x:g} odds" for x in _reach(odds, up)[:2]] or [f"{2 * odds:g} odds"] * up
+        if not near:
+            return _Refused(f"This list goes by what its picks are worth together, and odds of {odds:g} are about as low as that can go. "
+                            "Fewer picks are safer: say for example '1 fewer'.")
+        return _Refused((f"This list goes by what its picks are worth together, about {odds:g} now. Which odds should it reach?" if up else
+                         f"Other picks that are worth about {odds:g} together are about as risky. Lower odds are safer.")
+                        + f" Say for example '{near[0]}'.", {"kind": "choice", "choices": near, "fill": "{} odds"})
+
+    def higher(self) -> None:
+        """"Higher odds": the Accumulator Builder's next choice of the smallest odds per pick."""
+        if self.v.get("reach_odds"):
+            raise self._other_target(True)
+        self.stay, step = False, _higher(self.before, self.rows)
+        if step is None:
+            raise _Refused(f"{STEPS[-1][0]:.2f} per pick is the Accumulator Builder's highest step. For more, say for example 'odds of at "
+                           "least 1.80 and at least 50%'.")
+        self.v["min_odds"], self.any_odds = step[0], False
+        self.none = f"No pick that fits is worth odds of {step[0]:.2f} or more, so the list stays as it was."
+        self.beats = None if self.open or not self.rows else float(A.worth(pd.DataFrame(self.rows)).prod())
+        if self.v.get("max_odds", step[0]) < step[0]:
+            self.v.pop("max_odds")
+        if (self.v.get("min_prob") or C.DEFAULT_MIN_PROB) > step[1]:
+            self.v["min_prob"] = step[1]
+            self.notes.append(f"Picks at odds of {step[0]:.2f} or more are rarely likelier than {1 / step[0]:.0%}, so the minimum chance is "
+                              f"{step[1]:.0%} now.")
+
+    def safer(self) -> None:
+        """"Safer": a higher minimum chance. Lower smallest odds alone would not do: strong favourites come first whatever they pay."""
+        if self.v.get("reach_odds"):
+            raise self._other_target(False)
+        lowest = _lowest(self.before, self.rows)
+        if (least := _safer(lowest)) is None:
+            raise _Refused(f"Every pick of this list is at least {lowest:.0%} likely by the system's own chance, and likelier ones pay next "
+                           "to nothing." + (" Fewer picks are safer too: say for example '1 fewer'." if len(self.rows) > 1 and not self.open
+                                            else ""))
+        self.set(P._Said(v={"min_prob": least}))
+        if (self.before.starts_at is None and self.v.get("min_odds") or 1.0) > 1 / least / 1.06:      # limits that hardly a pick fits
+            self.v.pop("min_odds")
+        pays = None if self.any_odds else P._start_odds(self.v)
+        self.notes.append(f"Only picks of {least:.0%} or more by the system's own chance now. Likelier picks pay less"
+                          + (f": this list starts at odds of {pays:.2f}." if pays and pays != self.before.min_odds else "."))
 
 
 # ---------------------------------------------------------------- reading a change
@@ -683,11 +734,12 @@ def _object(w: _Working, verb: str, x: P._Text, names, shown: list[dict]) -> Non
         return
     said = _read(wanted, names)
     if not (kinds := _kinds_said(said.v)):
-        raise _nothing(wanted, wanted.s)
+        raise _Refused(f"{WHOLE} Please change them on their own, for example 'tomorrow'.") if _whole(said) else _nothing(wanted, wanted.s)
     if len(kinds) > 1:
         raise _Refused("Please name one kind of pick to take the place, for example 'replace number 2 with an NBA pick'.")
     if w.open:
-        raise _Refused("The list shows every pick that fits, so there is no place to fill. Say for example 'make it 5' first.")
+        raise _Refused("The list shows every pick that fits, so there is no place to fill. Say for example 'only NBA' or 'without draws', or "
+                       "'make it 5' first.")
     w.v["not_matches"] = w._pairs(rows)
     w.rows = [r for r in w.rows if r not in rows]
     w.back_in(said.v)
@@ -768,7 +820,7 @@ def _plain(w: _Working, x: P._Text, names, shown: list[dict], raw: str, adding: 
     adding = adding or bool(x.take(r"\b(?:too|as\s+well|in\s+addition|also)\b"))
     if (adding or re.search(r"\bmore\b", x.s)) and _several(w, x, names):
         return
-    if re.fullmatch(rf"\s*(?:{_MANY})\s*", x.s) or adding and re.fullmatch(rf"\s*(?:some|a\s+few|any)?\s*{_NOUN}?\s*", x.s):
+    if re.fullmatch(rf"\s*(?:{_MANY})\s*", x.s) or adding and re.fullmatch(rf"\s*(?:some|a\s+few|any)?\s*(?:(?!one\b){_NOUN})?\s*", x.s):
         raise _Refused("How many more? Say a number, for example '2 more'.", {"kind": "number", "fill": "{} more"})
     n = _relative(x)
     if n is None and adding and (m := re.match(_ONE_OF, x.s)):       # "add 2", "add an NBA pick", "add something from Spain"
@@ -810,8 +862,7 @@ def _plain(w: _Working, x: P._Text, names, shown: list[dict], raw: str, adding: 
     kinds = _kinds_said(v)
     if n is not None:
         if whole or said.whole_day or said.any_odds:
-            raise _Refused("Days, times, odds and chances are the same for the whole list. Please change them on their own, for example "
-                           "'tomorrow', and then say '2 more'.")
+            raise _Refused(f"{WHOLE} Please change them on their own, for example 'tomorrow', and then say '2 more'.")
         if len(kinds) > 1:
             raise _Refused("Please ask for one kind at a time, for example '2 more NBA', or give each a number: 'add 2 NBA and 1 football'.")
         if kinds and n < 0:
@@ -840,11 +891,56 @@ def _refills(m: re.Match) -> bool:
     return m["is"] is not None or m["how"] not in ("out", "off")
 
 
-def _swapped(t: P._Text) -> P._Text | None:
-    """"Arsenal instead of number 3", "another one for number 3" -> "number 3 with Arsenal", as after "replace"."""
-    m = re.fullmatch(rf"\s*(?:(?:{_WANT}|{_ADD}|use|take|pick|choose)\s+)*(?P<new>\S.*?)\s+(?:{_INSTEAD}|for(?=\s+(?:the\s+)?(?:{_MARK}|{_ORD}\b)))\s+"
-                     r"(?P<old>\S.*?)\s*", t.s)
-    return m and P._Text(f"{t.cased[slice(*m.span('old'))]} with {t.cased[slice(*m.span('new'))]}")
+WHOLE = "Days, times, odds and chances are the same for the whole list."
+
+
+def _whole(said: P._Said) -> bool:
+    """Whether a text names something that counts for the whole list: days, times, odds, chances."""
+    return any(k not in (*_KINDS, "open_sports", *_OUT_KINDS) for k in said.v) or said.any_odds or said.whole_day
+
+
+def _swapped(t: P._Text) -> tuple[P._Text, P._Text | None] | None:
+    """The old and the new of "Arsenal instead of number 3", "another one for number 3", "instead of Real Madrid give me Arsenal". The
+    new is None when a text only says what should not be there ("instead of Belgium")."""
+    take = rf"(?:{_WANT}|{_ADD}|use|take|pick|choose)"
+    m = re.fullmatch(rf"\s*(?:{take}\s+)*(?P<new>\S.*?)\s+(?:{_INSTEAD}|for(?=\s+(?:the\s+)?(?:{_MARK}|{_ORD}\b)))\s+(?P<old>\S.*?)\s*", t.s) or \
+        re.fullmatch(rf"\s*(?:{_INSTEAD})\s+(?P<old>\S.*?)(?:\s+(?:{take}\s+)+(?P<new>\S.*?))?\s*", t.s)
+    if m is None:
+        return None
+    a, b = m.span("old")
+    if m["new"] is None and "," in t.cased[a:b]:                      # "instead of Real Madrid, Arsenal"
+        comma = a + t.cased[a:b].index(",")
+        return _slice(t, a, comma), _slice(t, comma + 1, b)
+    return _slice(t, a, b), _slice(t, *m.span("new")) if m["new"] is not None else None
+
+
+def _instead(w: _Working, old: P._Text, new: P._Text | None, names, shown: list[dict], raw: str) -> None:
+    """"Arsenal instead of number 3" replaces that pick. "Tomorrow instead of today" and "3 legs instead of 5" set the new one, whatever
+    the list had before."""
+    if new is None:
+        return _plain(w, P._Text(f"without {old.cased.strip()}"), names, shown, raw)
+    sizes = [re.fullmatch(_SIZE, x.s) for x in (new, old)]
+    if all(sizes):
+        n, had = (_number(m["n"]) for m in sizes)
+        if had != len(shown) and all(re.fullmatch(rf"\s*{_CARD}\s*", x.s) for x in (new, old)):
+            raise _Refused(f"Do you want {n} picks, or another one for number {had}? Say 'make it {n}' or 'replace number {had}'.")
+        return w.set_size(n)
+    if re.fullmatch(rf"\s*{_OTHER_ONE}\s*", new.s) is None and _whole(said := _read(_slice(new, 0, len(new.s)), names)):
+        limits = {"days", "min_prob", "min_odds", "max_odds", "reach_odds", "min_combined_odds", "max_combined_odds"} & set(said.v)
+        if not _names_picks(old, names) or limits and re.fullmatch(rf"\s*{_CARD}\s*", old.s):       # "10 odds instead of 5"
+            return _plain(w, new, names, shown, raw)
+    _object(w, "replace", P._Text(f"{old.cased.strip()} with {new.cased.strip()}"), names, shown)
+
+
+def _names_picks(x: P._Text, names) -> bool:
+    """Whether a text means picks of the list: numbers, teams, leagues, sports or markets."""
+    if re.fullmatch(rf"\s*{_PLACES}\s*", x.s):
+        return True
+    try:
+        said = _read(_slice(x, 0, len(x.s)), names)
+    except _Refused as exc:
+        return exc.pending is not None
+    return any(said.v.get(k) for k in _KINDS)
 
 
 def _out_by_words(w: _Working, rows: list[dict], shown: list[dict]) -> None:
@@ -884,6 +980,9 @@ def _here(market: str, sports: tuple[str, ...]) -> tuple[str, ...]:
     return (P._POINTS_OF[market],) if "Soccer" not in sports else (market, P._POINTS_OF[market])
 
 
+_YES = r"(?:yes|yeah|yep|yh|y|sure|ok(?:ay)?|correct|right|exactly)(?:\s+please)?"
+
+
 def _answered(raw: str, pending: dict) -> str | None:
     """A short answer to the last question, put into the text it was asked about: "2" after "How many more?" is "2 more". Empty when
     the answer is no; None when the text is something else."""
@@ -895,7 +994,11 @@ def _answered(raw: str, pending: dict) -> str | None:
         return pending["fill"].format(2 if m[1].startswith("a ") else _number(m[1]))
     if kind == "places" and re.fullmatch(_PLACES, s):
         return pending["fill"].format(s)
-    if kind == "yes" and re.fullmatch(r"(?:yes|yeah|yep|yh|y|sure|ok(?:ay)?|correct|right|exactly)(?:\s+please)?", s):
+    if kind == "choice" and (m := re.fullmatch(r"(?:(?:just|only|maybe|about|ok(?:ay)?|yes)\s+)*(\d{1,3}(?:\.\d+)?)", s)):
+        return pending["fill"].format(m[1])
+    if kind == "choice" and re.fullmatch(_YES, s):
+        return pending["choices"][0]
+    if kind == "yes" and re.fullmatch(_YES, s):
         return re.sub(re.escape(pending["of"]), lambda _m: pending["with"], asked, count=1, flags=re.I)
     if kind == "name" and not re.search(rf"\d|\b(?:{_WITHOUT}|no|not|more|{_REPLACE}|{_REMOVE}|{_ADD}|{_KEEP}|only)\b", s) and len(s.split()) <= 5 \
             and not any(_is(p, raw) for p in (_UNDO, _RESET, _OTHERS, _SAFER, _BOLDER)) and s not in ("today", "tonight", "tomorrow"):
@@ -932,9 +1035,9 @@ def read(text: str, c: C.Constraints, shown: list[dict], names: NM.Catalog | Non
             w.stay, w.new, w.swap = False, len(w.rows), True
             w.v["not_matches"] = w._pairs(w.rows)
         elif _is(_SAFER, raw):
-            w.step(up=False)
+            w.safer()
         elif _is(_BOLDER, raw):
-            w.step(up=True)
+            w.higher()
         elif _is(_MANY, raw):
             raise _Refused("How many more? Say a number, for example '2 more'.", {"kind": "number", "fill": "{} more"})
         elif _is(_FEW, raw):
@@ -953,7 +1056,7 @@ def read(text: str, c: C.Constraints, shown: list[dict], names: NM.Catalog | Non
     said = list(dict.fromkeys([*w.said, *w.notes]))
     if replace(got.constraints, keep=()) == replace(c, keep=()) and not w.new:
         return Change(ask=" ".join([*said, "The list is like that already, so nothing was changed."]))
-    return Change(got.constraints, said, new=w.new, of=w.of, swap=w.swap, only_out=w.only_out, none=w.none, text=raw)
+    return Change(got.constraints, said, new=w.new, of=w.of, swap=w.swap, only_out=w.only_out, none=w.none, beats=w.beats, text=raw)
 
 
 def _parts_of(w: _Working, raw: str, names, shown: list[dict]) -> None:
@@ -965,7 +1068,7 @@ def _parts_of(w: _Working, raw: str, names, shown: list[dict]) -> None:
     t.take(rf"\bmake\s+{_LIST_WORD}(?=\s+\S)|\b(?:{_REPLACE}|make|set)\s+(?:{_LIST_WORD}\s+)?(?:to|into)\b|\b(?:cut|reduce|shorten|trim|bring|extend|"
            rf"increase|raise|lower|expand|move|go)\s+(?:{_LIST_WORD}\s+)?(?:back\s+)?(?:down\s+|up\s+)?to\b")
     if swapped := _swapped(t):
-        return _object(w, "replace", swapped, names, shown)
+        return _instead(w, *swapped, names, shown, raw)
     rest = r"\b(?:and\s+)?(?:replace|change|swap|switch)\s+(?:the\s+|all\s+)*(?:rest|others|remaining(?:\s+ones?)?|other\s+(?:ones|picks|legs))\b"
     change_rest = bool(t.take(rest))
     cuts = [m for m in re.finditer(_STARTS, t.s) if not re.search(r"\b(?:don'?t|not|no)\s+$", t.s[:m.start()])

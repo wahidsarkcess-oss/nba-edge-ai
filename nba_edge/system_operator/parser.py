@@ -74,6 +74,8 @@ class _Text:
     def __init__(self, s: str):
         self.notes: list[str] = []
         s = re.sub(r"\s*,[\s,]*|\s+", lambda m: "," if "," in m[0] else " ", unicodedata.normalize("NFC", s).replace("×", "x"))
+        s = re.sub(r"\bgg\b(?:\s*/\s*ng\b)?", "BTTS", s, flags=re.IGNORECASE)      # SportyBet's "GG/NG": both teams to score
+        s = re.sub(r"\bng\b", "BTTS no", s, flags=re.IGNORECASE)
         # "with odd above 1.25" means odds; the odd/even market keeps its name
         self.cased = " " + re.sub(r"\bodd\b(?!\s*(?:/|-|or|and)?\s*even\b|\s+goals?\b)", "odds", s, flags=re.I) + " "
         # ``cased``: as written, commas too, for names that are also words ("Nice") and lists of names
@@ -502,7 +504,7 @@ _GROUP_PHRASES = (
     (r"(?:double\s+chances?|dc)\s*[-:]?\s*(?P<dc>1x|x2|12)|(?P<dc2>1x|x2)", "dc"),
     (r"(?:double\s+chances?)", "double_chance"),
     (r"(?:1x2|match\s+results?|full[-\s]?time\s+results?)", "result"),
-    (r"(?:match\s+winners?|moneylines?|(?:home\s+|away\s+)?wins?|winners?)", "win"),
+    (r"(?:match\s+winners?|moneylines?|(?:home\s+|away\s+|straight\s+)?wins?|winners?)", "win"),
     (r"(?:draws?)", "draw"),
 )
 _PER_MARKET = (r"\b(?:at\s+most|max(?:imum)?|no\s+more\s+than|up\s+to|only)?\s*(?P<n>\d{1,2})\s+"
@@ -1078,7 +1080,7 @@ def _read(t: _Text, names: NM.Catalog | None, new_acca: bool = True) -> _Said:
 
     # ---- markets
     markets = list(market_picks)
-    if t.take(r"\b(?:match winners?|winners?|to win|moneylines?|home wins?|away wins?)\b"):
+    if t.take(r"\b(?:match winners?|winners?|to win|moneylines?|(?:home|away|straight) wins?|wins)\b"):
         markets.append("win")
     if t.take(r"\bdouble chances?\b"):
         markets.append("double_chance")

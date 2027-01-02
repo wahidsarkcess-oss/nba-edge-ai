@@ -306,7 +306,7 @@ def _change_box(kept: dict) -> None:
         st.chat_input("Your answer" if kept["pending"] else "without Belgium, replace number 3 ...", key="op_change",
                       on_submit=_typed)
         with st.container(horizontal=True, key="op_changes"):
-            _buttons(E.CH.suggestions(wanted, n, kept["pending"]), "op_say", _change)
+            _buttons(E.CH.suggestions(wanted, n, kept["pending"], kept["rows"]), "op_say", _change)
             if kept["history"]:
                 st.button("Undo", key="op_undo", on_click=_change, args=("undo",), icon=":material/undo:")
         if not kept["history"] and not kept["ask"] and n:

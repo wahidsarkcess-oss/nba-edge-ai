@@ -13,7 +13,8 @@ from nba_edge.system_operator import engine as E
 from nba_edge.system_operator import parser as P
 from tests.test_system_operator import _pool_fn, _run, db  # noqa: F401 - the games
 
-FIRST_FIVE = ["epl:502:dc1x", "nba:0022600101:pick", "nba:0022600102:pick", "epl:504:home", "epl:501:home"]
+# the strong favourites Everton and Arsenal, then Leeds or draw, Boston and Miami by their chance
+FIRST_FIVE = ["epl:504:home", "epl:501:home", "epl:502:dc1x", "nba:0022600101:pick", "nba:0022600102:pick"]
 
 
 # ---------------------------------------------------------------- reading the request
@@ -84,9 +85,9 @@ def _keys(p) -> list[str]:
     return p.selected["key"].tolist()
 
 
-@pytest.mark.parametrize("odds, legs", [(2, 3), (2.2, 4), (3, 4), (3.17, 4), (3.18, 5), (4, 5)])
+@pytest.mark.parametrize("odds, legs", [(2, 3), (2.35, 3), (2.36, 4), (2.94, 4), (3, 5), (4, 5)])
 def test_the_first_picks_in_order_until_the_odds_are_reached(db, odds, legs):
-    """1.25 (80%, no price), 1.25, 1.40, 1.45, 1.30: together 1.25, 1.56, 2.19, 3.17, 4.12."""
+    """1.45, 1.30, 1.25 (80%, no price), 1.25, 1.40: together 1.45, 1.89, 2.36, 2.95, 4.12."""
     p = _run(db, f"{odds} odds").proposal
     assert _keys(p) == FIRST_FIVE[:legs] and p.selected["rank"].is_monotonic_increasing
     worth = math.prod(A.worth(p.selected))
@@ -101,13 +102,13 @@ def test_the_first_picks_in_order_until_the_odds_are_reached(db, odds, legs):
 def test_picks_after_the_odds_are_reached_say_so(db):
     p = _run(db, "2 odds").proposal
     out = p.excluded.set_index("key")
-    assert out.loc["epl:504:home", "reason_code"] == "odds_reached"
-    assert out.loc["epl:504:home", "reason"] == "Qualifies, but the selections before it are worth odds of 2 already."
+    assert out.loc["nba:0022600101:pick", "reason_code"] == "odds_reached"
+    assert out.loc["nba:0022600101:pick", "reason"] == "Qualifies, but the selections before it are worth odds of 2 already."
 
 
 def test_the_same_list_as_a_number_of_selections(db):
-    """No search: it is the list of "4 legs", and the odds only tell where it ends."""
-    assert _keys(_run(db, "3 odds").proposal) == _keys(_run(db, "Give me 4 legs").proposal)
+    """No search: it is the list of "5 legs", and the odds only tell where it ends."""
+    assert _keys(_run(db, "3 odds").proposal) == _keys(_run(db, "Give me 5 legs").proposal)
 
 
 def test_odds_out_of_reach_say_so_and_what_gives_more(db):
@@ -129,6 +130,15 @@ def test_an_accumulator_never_has_more_than_twenty(db, monkeypatch):
     assert _keys(p) == FIRST_FIVE[:3]
     assert any("is the most an accumulator can have" in u for u in p.unmet)
     assert set(p.excluded.loc[p.excluded["key"].isin(FIRST_FIVE), "reason_code"]) == {"beyond_count"}
+
+
+def test_own_smallest_odds_count_what_a_pick_without_a_price_is_worth(db):
+    """As with a number of selections: Leeds or Wolves (no price, 75%) is worth 1.33, Leeds or draw (80%) only 1.25."""
+    want = ["epl:504:home", "epl:501:home", "epl:502:dc12", "nba:0022600102:pick"]
+    p = _run(db, "3 odds, minimum individual odds 1.30").proposal
+    assert (p.constraints.reach_odds, p.constraints.min_odds, _keys(p)) == (3.0, 1.3, want)
+    assert _keys(_run(db, "Give me 4 legs, minimum individual odds 1.30").proposal) == want
+    assert p.excluded.set_index("key").loc["epl:502:dc1x", "reason_code"] == "below_min_worth"
 
 
 def test_an_nba_pick_without_a_price_is_left_out(db):

@@ -33,8 +33,9 @@ FOOTBALL = [  # prediction_id, league, game_id, start, home, away, home chance, 
 SHORT = {"501": "Arsenal", "502": "Leeds", "503": "Chelsea", "504": "Everton", "701": "Barcelona", "702": "Madrid", "703": "Valencia",
          "704": "Brugge", "705": "Anderlecht", "706": "Inter", "707": "Napoli", "0022600101": "Boston", "0022600102": "Miami",
          "0022600103": "Denver", "0022600104": "Milwaukee", "c1": "Auburn", "c2": "Duke", "c3": "Gonzaga"}
-FIVE = "Give me 5 football legs"          # Leeds Barcelona Madrid Brugge Inter, and next Everton Anderlecht Arsenal Napoli Valencia
-FOUR = "Give me 4 legs"                   # Leeds Boston Barcelona Madrid, and next Brugge Miami Inter Everton ...
+# strong favourites to win come first, by their chance, then the other picks by theirs
+FIVE = "Give me 5 football legs"          # Barcelona Madrid Brugge Inter Everton, and next Anderlecht Arsenal Napoli Valencia Leeds
+FOUR = "Give me 4 legs"                   # without strong favourites: Leeds Boston Barcelona Madrid, and next Brugge Miami Inter Everton
 
 
 def _at(day, h, m=0):
@@ -50,6 +51,13 @@ def games(db):
                                            ("c3", "Gonzaga Bulldogs", "Baylor Bears", _at(19, 18), (80., 79.), 150.5)):
         _put(db, gid, home, away, made="2026-12-18T06:00:00Z", t=t, pred=pred, line=line)
     return db
+
+
+@pytest.fixture
+def even(games, monkeypatch):
+    """The same games on a day without strong favourites: here every pick stands in the order of its chance."""
+    monkeypatch.setattr(A, "STRONG", (99.0, 99.0))
+    return games
 
 
 class _Talk:
@@ -91,38 +99,43 @@ class _Talk:
 
 # ---------------------------------------------------------------- the picks of the list
 def test_the_lists_that_the_tests_start_from(games):
-    assert _Talk(games, FIVE).list == "Leeds Barcelona Madrid Brugge Inter"
+    assert _Talk(games, FIVE).list == "Barcelona Madrid Brugge Inter Everton"
     assert _Talk(games, "Give me 10 football legs").list == \
-        "Leeds Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal Napoli Valencia"
-    assert _Talk(games, FOUR).list == "Leeds Boston Barcelona Madrid"
+        "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal Napoli Valencia Leeds"
+
+
+def test_the_lists_without_strong_favourites(even):
+    assert _Talk(even, FIVE).list == "Leeds Barcelona Madrid Brugge Inter"
+    assert _Talk(even, FOUR).list == "Leeds Boston Barcelona Madrid"
 
 
 @pytest.mark.parametrize(("text", "want", "said"), [
-    ("without Belgium", "Leeds Barcelona Madrid Inter Everton", "Out: Club Brugge vs Genk."),
-    ("without Real Madrid", "Leeds Barcelona Brugge Inter Everton", "Out: Real Madrid vs Sevilla."),
-    ("without Barcelona and Belgium", "Leeds Madrid Inter Everton Arsenal", ""),
-    ("replace number 3", "Leeds Barcelona Brugge Inter Everton", "Number 3 is out: Real Madrid vs Sevilla."),
-    ("replace 2 and 4", "Leeds Madrid Inter Everton Anderlecht", "Numbers 2 and 4 are out"),
-    ("replace the last two", "Leeds Barcelona Madrid Everton Anderlecht", "Numbers 4 and 5 are out"),
-    ("remove number 3", "Leeds Barcelona Brugge Inter", "Say '1 more' to fill the place."),
-    ("remove 2 to 4", "Leeds Inter", "Numbers 2, 3 and 4 are out"),
-    ("remove the last two", "Leeds Barcelona Madrid", "Say '2 more' to fill the places."),
-    ("remove 2 picks", "Leeds Barcelona Madrid", ""),
-    ("2 more", "Leeds Barcelona Madrid Brugge Inter Everton Anderlecht", "New: Everton vs Burnley, Everton to win; RSC Anderlecht vs"),
-    ("another one", "Leeds Barcelona Madrid Brugge Inter Everton", "New: Everton vs Burnley, Everton to win."),
-    ("1 fewer", "Leeds Barcelona Madrid Brugge", "Out: "),
-    ("make it 3", "Leeds Barcelona Madrid", ""),
-    ("make it 7", "Leeds Barcelona Madrid Brugge Inter Everton Anderlecht", ""),
-    ("keep 1 and 3", "Leeds Madrid", "Kept: "),
-    ("keep 1 and 3 and change the rest", "Leeds Madrid Everton Anderlecht Arsenal", "Kept: "),
-    ("add Arsenal", "Leeds Barcelona Madrid Brugge Inter Arsenal", "New: Arsenal vs Fulham"),
-    ("add Arsenal and Napoli", "Leeds Barcelona Madrid Brugge Inter Arsenal Napoli", ""),
-    ("replace number 3 with Arsenal", "Leeds Barcelona Brugge Inter Arsenal", "Number 3 is out"),
-    ("replace Real Madrid with an NBA pick", "Leeds Boston Barcelona Brugge Inter", "Number 3 is out"),
-    ("2 more NBA", "Leeds Boston Barcelona Madrid Brugge Miami Inter", ""),
-    ("add 1 NBA and 1 from Italy", "Leeds Boston Barcelona Madrid Brugge Inter Napoli", ""),
-    ("remove number 3 and add Arsenal", "Leeds Barcelona Brugge Inter Arsenal", ""),
-    ("other picks", "Everton Anderlecht Arsenal Napoli Valencia", "All picks are new."),
+    ("without Belgium", "Barcelona Madrid Inter Everton Arsenal", "Out: Club Brugge vs Genk."),
+    ("without Real Madrid", "Barcelona Brugge Inter Everton Anderlecht", "Out: Real Madrid vs Sevilla."),
+    ("without Barcelona and Belgium", "Madrid Inter Everton Arsenal Napoli", ""),
+    ("replace number 3", "Barcelona Madrid Inter Everton Anderlecht", "Number 3 is out: Club Brugge vs Genk."),
+    ("replace 2 and 4", "Barcelona Brugge Everton Anderlecht Arsenal", "Numbers 2 and 4 are out"),
+    ("replace the last two", "Barcelona Madrid Brugge Anderlecht Arsenal", "Numbers 4 and 5 are out"),
+    ("remove number 3", "Barcelona Madrid Inter Everton", "Say '1 more' to fill the place."),
+    ("remove 2 to 4", "Barcelona Everton", "Numbers 2, 3 and 4 are out"),
+    ("remove the last two", "Barcelona Madrid Brugge", "Say '2 more' to fill the places."),
+    ("remove 2 picks", "Barcelona Madrid Brugge", ""),
+    ("2 more", "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal",
+     "New: RSC Anderlecht vs KAA Gent, RSC Anderlecht to win; Arsenal vs Fulham, Arsenal to win."),
+    ("another one", "Barcelona Madrid Brugge Inter Everton Anderlecht", "New: RSC Anderlecht vs KAA Gent, RSC Anderlecht to win."),
+    ("1 fewer", "Barcelona Madrid Brugge Inter", "Out: Everton vs Burnley."),
+    ("make it 3", "Barcelona Madrid Brugge", "Out: Inter vs Torino; Everton vs Burnley."),
+    ("make it 7", "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal", ""),
+    ("keep 1 and 3", "Barcelona Brugge", "Kept: Barcelona vs Getafe; Club Brugge vs Genk."),
+    ("keep 1 and 3 and change the rest", "Barcelona Brugge Anderlecht Arsenal Napoli", "Kept: "),
+    ("add Arsenal", "Barcelona Madrid Brugge Inter Everton Arsenal", "New: Arsenal vs Fulham, Arsenal to win."),
+    ("add Arsenal and Napoli", "Barcelona Madrid Brugge Inter Everton Arsenal Napoli", ""),
+    ("replace number 3 with Arsenal", "Barcelona Madrid Inter Everton Arsenal", "Number 3 is out"),
+    ("replace Real Madrid with an NBA pick", "Barcelona Brugge Inter Everton Boston", "Number 2 is out"),
+    ("2 more NBA", "Barcelona Madrid Brugge Inter Everton Boston Miami", ""),
+    ("add 1 NBA and 1 from Italy", "Barcelona Madrid Brugge Inter Everton Napoli Boston", ""),
+    ("remove number 3 and add Arsenal", "Barcelona Madrid Inter Everton Arsenal", ""),
+    ("other picks", "Anderlecht Arsenal Napoli Valencia Leeds", "All picks are new."),
 ])
 def test_a_change_to_the_picks(games, text, want, said):
     """What the change does not mention stays, in its order; new picks are the next in the system's own order."""
@@ -132,12 +145,13 @@ def test_a_change_to_the_picks(games, text, want, said):
 
 
 @pytest.mark.parametrize(("text", "want"), [
-    ("tomorrow", "Barcelona Brugge Inter"), ("today", "Leeds Everton Anderlecht Arsenal Valencia"), ("after 6pm", "Barcelona Madrid Inter Everton Anderlecht"),
-    ("only La Liga", "Barcelona Madrid Valencia"), ("only Spain and Belgium", "Barcelona Madrid Brugge Anderlecht Valencia"),
-    ("at least 76%", "Everton Leeds Barcelona Madrid Brugge"), ("any odds", "Chelsea Barcelona Madrid Everton Brugge"),
-    ("higher odds", "Barcelona Madrid Brugge Inter Everton"), ("safer", "Everton Brugge Inter Chelsea Arsenal"),
-    ("10 odds", "Leeds Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal"), ("only match winners", "Barcelona Madrid Brugge Inter Everton"),
-    ("no double chance", "Barcelona Madrid Brugge Inter Everton"), ("odds of at least 1.42", "Everton"),
+    ("tomorrow", "Barcelona Brugge Inter"), ("today", "Everton Anderlecht Arsenal Valencia Leeds"),
+    ("after 6pm", "Barcelona Madrid Inter Everton Anderlecht"), ("only La Liga", "Barcelona Madrid Valencia"),
+    ("only Spain and Belgium", "Barcelona Madrid Brugge Anderlecht Valencia"),
+    ("at least 76%", "Chelsea Barcelona Madrid Brugge Everton"), ("any odds", "Chelsea Barcelona Madrid Brugge Inter"),
+    ("10 odds", "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal"), ("only match winners", "Barcelona Madrid Brugge Inter Everton"),
+    ("only wins", "Barcelona Madrid Brugge Inter Everton"), ("odds of at least 1.42", "Everton"),
+    ("only double chance", "Leeds"), ("no wins", "Leeds"),
 ])
 def test_a_wish_for_the_whole_list(games, text, want):
     """Days, odds, chances, "only ...": the list is put together anew, by the same rules as a request."""
@@ -148,11 +162,21 @@ def test_a_wish_for_the_whole_list(games, text, want):
 @pytest.mark.parametrize(("text", "want"), [
     ("no NBA", "Leeds Barcelona Madrid Brugge"), ("only NBA", "Boston Miami"), ("NBA only", "Boston Miami"),
     ("no football", "Boston Miami"), ("remove the NBA game", "Leeds Barcelona Madrid"), ("replace football with NBA", "Boston Miami"),
-    ("2 more NBA", "Leeds Boston Barcelona Madrid Miami"), ("1 more football", "Leeds Boston Barcelona Madrid Brugge"),
-    ("make it 2 NBA and 1 football", "Leeds Boston Miami"),
+    ("NBA instead of football", "Boston Miami"), ("2 more NBA", "Leeds Boston Barcelona Madrid Miami"),
+    ("1 more football", "Leeds Boston Barcelona Madrid Brugge"), ("make it 2 NBA and 1 football", "Leeds Boston Miami"),
 ])
-def test_sports(games, text, want):
-    t = _Talk(games, FOUR).say(text)
+def test_sports(even, text, want):
+    t = _Talk(even, FOUR).say(text)
+    assert (t.list, t.ask) == (want, None)
+
+
+@pytest.mark.parametrize(("text", "want"), [
+    ("without Belgium", "Leeds Barcelona Madrid Inter Everton"), ("replace number 3", "Leeds Barcelona Brugge Inter Everton"),
+    ("2 more", "Leeds Barcelona Madrid Brugge Inter Everton Anderlecht"), ("2 more NBA", "Leeds Boston Barcelona Madrid Brugge Miami Inter"),
+    ("no double chance", "Barcelona Madrid Brugge Inter Everton"), ("other picks", "Everton Anderlecht Arsenal Napoli Valencia"),
+])
+def test_the_same_changes_without_strong_favourites(even, text, want):
+    t = _Talk(even, FIVE).say(text)
     assert (t.list, t.ask) == (want, None)
 
 
@@ -185,12 +209,14 @@ SAME = {
                          "can you replace number 3?", "Replace number 3 with another one", "replace no. 3 please", "give me another one for number 3",
                          "change the 3rd pick", "replace leg 3", "I don't like number 3", "something else for number 3", "a different pick for number 3",
                          "a new pick instead of number 3", "the Real Madrid game is off", "Real Madrid was called off"),
-    "remove number 3": ("take number 3 out", "delete the third one", "number 3 out", "remove 3", "drop number 3", "take out leg 3", "remove match 3", "Real Madrid out", "remove Real Madrid vs Sevilla"),
+    "remove number 3": ("take number 3 out", "delete the third one", "number 3 out", "remove 3", "drop number 3", "take out leg 3", "remove match 3",
+                        "remove Real Madrid vs Sevilla"),
+    "remove Real Madrid": ("Real Madrid out", "take Real Madrid out", "Real Madrid off", "delete the Real Madrid game"),
     "remove Belgium": ("Belgium out", "take Belgium out", "Belgium off", "remove the Belgian games", "remove Belgium for good"),
     "replace number 3 with Arsenal": ("Arsenal instead of number 3", "Arsenal for number 3", "swap number 3 for Arsenal", "replace Real Madrid with Arsenal",
                                       "Arsenal instead of Real Madrid", "I want Arsenal instead of the third one", "add Arsenal instead of number 3"),
     "2 more": ("two more", "add 2", "add 2 more", "another 2", "another two picks", "give me 2 more", "2 extra legs", "a couple more",
-               "add two more picks please", "2 more legs", "I want 2 more", "2 additional picks"),
+               "add two more picks please", "2 more legs", "I want 2 more", "2 additional picks", "put 2 more in"),
     "1 more": ("one more", "another one", "another", "add one", "add one more", "one more leg", "add another leg", "give me one more"),
     "1 fewer": ("one less", "1 less", "one fewer pick", "1 leg less"),
     "make it 3": ("only 3", "cut it down to 3", "keep the first 3", "top 3", "3 picks only", "reduce it to 3", "make it three", "just 3 picks",

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
 
+from nba_edge import accumulator as A
 from nba_edge import sportybet_names as N
 from nba_edge.system_operator import changes as CH
 from nba_edge.system_operator import constraints as C
@@ -142,7 +144,12 @@ def change(talk: dict, text: str, now=None, db_path: Path | None = None, pool_fn
     if rows and ch.new and not new:
         return stays(f"No other {ch.of + ' ' if ch.of else ''}pick qualifies{' to take the place' if ch.swap else ''}, so the list stays "
                      f"as it was.{' ' + ch.only_out if ch.only_out else ''}{hint}")
-    said = [*ch.said, *_left(ch, p, rows, got)]
+    if ch.beats is not None and (worth := math.prod(A.worth(p.selected))) <= ch.beats:
+        n = len(got)
+        return stays(f"Only {n} pick{'s' * (n != 1)} that fit{'s' * (n == 1)} {'is' if n == 1 else 'are'} worth odds of "
+                     f"{ch.constraints.min_odds:.2f} or more, about {worth:.2f}{' together' * (n > 1)}. This list is worth about {ch.beats:.2f}, "
+                     "so it stays as it was. More picks pay more too: say for example '2 more'.")
+    said = [*ch.said, *_left(ch, c, p, rows, got)]
     if ch.constraints.count is None and ch.constraints.reach_odds is None:
         said.append(f"The list has {len(got):,} pick{'s' * (len(got) != 1)} now" + (f", {talk['found']:,} before." if talk["found"] else "."))
         new = []
@@ -160,22 +167,31 @@ def change(talk: dict, text: str, now=None, db_path: Path | None = None, pool_fn
          "history": [*past, {"text": ch.text, "constraints": talk["constraints"]}][-TRAIL:]}
 
 
-def _left(ch: CH.Change, p: PR.Proposal, rows: list[dict], got: list[dict]) -> list[str]:
+LIMITS = {"below_min_prob": ("min_prob",), **dict.fromkeys(("no_price", "below_min_odds", "above_max_odds", "low_odds", "below_min_worth",
+                                                            "above_max_worth"), ("min_odds", "max_odds"))}
+
+
+def _left(ch: CH.Change, before: C.Constraints, p: PR.Proposal, rows: list[dict], got: list[dict]) -> list[str]:
     """What to say of the picks that are no longer in the list: with the reason when they should have stayed (their match has started,
     say), else by name. Those that the change itself named are left to it."""
     c = ch.constraints
     named, there = {key for key, _name in c.not_matches}, {r["match_key"] for r in got}
     gone = [r for r in rows if r["match_key"] not in there and r["match_key"] not in named]
+    limits = {code for code, names in LIMITS.items() if any(getattr(c, x) != getattr(before, x) for x in names)}
     reasons: dict[str, list[str]] = {}
+    wished = set()                            # out because of the limit that was asked for: no news
     for r in gone:
         if r["key"] in c.keep:
-            why = p.excluded.loc[p.excluded["key"] == r["key"], "reason"]
-            reasons.setdefault(why.iloc[0] if len(why) else "The app has no pick for it any more.", []).append(N.row(r)["match"])
+            why = p.excluded[p.excluded["key"] == r["key"]]
+            if len(why) and why["reason_code"].iloc[0] in limits:
+                wished.add(r["key"])
+                continue
+            reasons.setdefault(why["reason"].iloc[0] if len(why) else "The app has no pick for it any more.", []).append(N.row(r)["match"])
     out = [f"{_few(names)} {'is' if len(names) == 1 else 'are'} out: "
            + (why if len(names) == 1 else re.sub(r"\bit\b(?=\.| any more)", "them", why)) for why, names in list(reasons.items())[:3]]
     if more := sum(map(len, list(reasons.values())[3:])):
         out.append(f"{more} more {'is' if more == 1 else 'are'} out. The reasons are under 'Excluded' below.")
-    others = list(dict.fromkeys(N.row(r)["match"] for r in gone if r["key"] not in c.keep))
+    others = list(dict.fromkeys(N.row(r)["match"] for r in gone if r["key"] not in c.keep or r["key"] in wished))
     if others and (c.count is not None or c.reach_odds is not None) and {r["key"] for r in rows} & {r["key"] for r in got}:
         out.append(f"Out: {_few(others)}.")
     return out

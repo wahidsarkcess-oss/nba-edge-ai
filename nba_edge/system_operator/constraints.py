@@ -371,7 +371,8 @@ class Constraints:
         own_min = self.min_odds is not None and self.starts_at is None
         if not own_min and self.max_odds is None:
             return False
-        return sport == "NBA" or self.count is None or not own_min
+        open_search = self.count is None and self.reach_odds is None
+        return sport == "NBA" or open_search or not own_min
 
     def to_dict(self) -> dict:
         d = asdict(self)

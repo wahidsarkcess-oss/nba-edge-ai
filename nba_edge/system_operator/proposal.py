@@ -315,7 +315,7 @@ def _asked_for(c: C.Constraints, pool: pd.DataFrame, now_ts: pd.Timestamp, w: R.
             continue
         least = c.least_prob(sport, r.get("side"))
         if p < least:
-            drop(r, "below_min_prob", prob=p, lim=least)
+            drop(r, "below_min_prob", prob=math.floor(p * 1000 + 1e-6) / 1000, lim=least)      # 79.96% is not "80.0%"
             continue
         wants = c.wants(sport, r.get("side"))
         if c.leaves_out(sport, r.get("side")) or not (wants or extra):
@@ -349,7 +349,7 @@ def likely(c: C.Constraints, pool: pd.DataFrame, now=None, db_path: Path | None 
     c = C.validate(c)
     now_ts = pd.Timestamp(R._utc(now))
     w = R.window(c, now_ts.to_pydatetime())
-    near = pool[(pool["t"] >= w.start) & (pool["t"] < w.end)] if len(pool) else pool
+    near = A.favourites_first(pool[(pool["t"] >= w.start) & (pool["t"] < w.end)]) if len(pool) else pool
     rows, _locked = _asked_for(c, near, now_ts, w, db_path, lambda *_a, **_kw: None)
     out, used, together = [], set(), 1.0
     for r, worth in zip(rows, A.worth(pd.DataFrame(rows)) if rows else [], strict=True):
