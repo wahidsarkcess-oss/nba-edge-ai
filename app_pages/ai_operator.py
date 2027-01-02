@@ -33,7 +33,7 @@ if freshness.outdated():
     freshness = importlib.reload(freshness)
 E, P = freshness.current_modules()
 SR = fresh.reloaded(saved_requests)       # Streamlit Cloud keeps old modules after an update
-PAGE = P.C.MAX_LEGS                       # picks listed at once: all of them when a number was asked for
+PAGE = P.C.FIRST                          # picks of a search that are listed at first; a number of picks is listed whole
 
 access.require("internal_pages")
 
@@ -162,8 +162,9 @@ res, talk = _result(request)
 p, changed = res.proposal, bool(talk and talk["history"])
 if talk is not None:
     step = (request, len(talk["history"]))
-    seen, show = st.session_state.get("op_more", (None, PAGE))
-    show = show if seen == step else PAGE
+    first = P.C.listed(p.constraints)
+    seen, show = st.session_state.get("op_more", (None, first))
+    show = show if seen == step else first
     talk = {**talk, **E.drawn(p, show), "asked": None}
     st.session_state["op_talk"] = talk    # in one go: the changed list, and that the change is made
 
@@ -328,15 +329,15 @@ if len(p.selected) and p.constraints.intent == "proposal":   # a prediction sear
                   border=True)
         price, worth = p.combined.get("independent_price"), p.combined.get("worth")
         if worth:                          # "10 odds": what the list went by
-            st.metric("Worth together", f"about {worth:.2f}", border=True,
+            st.metric("Worth together", f"about {A.total(worth)}", border=True,
                       help="Each pick counts with its stored price, or with 1 / its chance when it has none. SportyBet usually pays "
                            "a little less: check the odds there.")
         if price or not worth:
-            st.metric("Combined reference odds", f"{price:.2f}" if price else "-", border=True,
+            st.metric("Combined reference odds", A.total(price) if price else "-", border=True,
                       help="Product of the selected stored decimal prices, checked against accumulator.combine. "
                            "Reference prices, not SportyBet odds.")
         prob = p.combined.get("prob")
-        st.metric("Combined system probability", f"{prob:.1%}" if prob is not None else "-", border=True,
+        st.metric("Combined system probability", A.chance(prob, 1), border=True,
                   help="Product of the selections' system probabilities (different matches, treated as independent, "
                        "as the Accumulator Builder does). Past accumulators won less often than this.")
         target = p.combined.get("target")
@@ -357,11 +358,11 @@ if len(p.selected):
                   if p.selected["price"].notna().any() else ""))
 _change_box(talk)
 if len(p.selected):
-    if len(p.selected) > slip.MAX_LEGS:
+    if len(p.selected) > min(show, slip.MAX_LEGS):                # only what is on the screen goes into the Builder
         st.caption(f"To put picks in the Accumulator Builder with one tap, ask for a number of them, up to {slip.MAX_LEGS}.")
     elif p.status != "failed":              # what failed a check is not for use
         slip.put_all(p.selected, lambda: _pool(V.POOL_DAYS), "op")
-    with st.expander("All details as a table", expanded=len(p.selected) > PAGE, icon=":material/table_rows:"):
+    with st.expander("All details as a table", expanded=len(p.selected) > first, icon=":material/table_rows:"):
         _picks_table(E.selected_table(p))
         st.caption("Pool rank is each selection's place in the Accumulator Builder's own order ("
                    + ("strong football favourites to win, then the highest system probability" if strong else

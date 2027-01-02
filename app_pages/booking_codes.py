@@ -19,8 +19,10 @@ places a bet.
 import hashlib
 import html
 import math
+import re
 from collections import Counter
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import pandas as pd
 import streamlit as st
@@ -626,13 +628,14 @@ def _choose(pool: pd.DataFrame) -> tuple[dict[str, str], int]:
 
 # ---------------------------------------------------------------- 2. the bookmaker and the check
 def _check(picks: dict[str, str], marked: int, pool: pd.DataFrame, now_print: str, bookmaker: str) -> None:
-    units, used = W.lookups(picks, pool, bookmaker, DESK.memory, NOW), _used()
-    last = L.latest(RECORDS, now_print)
+    units, used, n = W.lookups(picks, pool, bookmaker, DESK.memory, NOW), _used(), len(picks)
+    last, done = L.latest(RECORDS, now_print), st.session_state.get(PREPARED)
+    checked = bool(done and done["print"] == now_print and done.get("picks") == picks and done["done"] and done["done"].review)
     blocked = last is not None and last.status in L.BLOCKING
     if blocked:
         st.error("These picks are blocked: an earlier paid request for them has no known outcome. Look it up under \"Your "
                  "codes\" below. No new request is sent until that is settled.", icon=":material/block:")
-    _enough(units, used)
+    _enough(units, used, n if n > slip.LONG and not checked else 0)
     if st.button("Check selections", key="bc_check", type="primary", icon=":material/fact_check:",
                  disabled=not picks or bool(marked) or blocked):
         try:
@@ -647,13 +650,15 @@ def _check(picks: dict[str, str], marked: int, pool: pd.DataFrame, now_print: st
                f"First decide about the {f'{marked} marked picks' if marked > 1 else 'marked pick'} above." if marked else
                f"Checking makes no code. It uses about {units} of the provider's data lookups, and a few more if its lists are long: "
                "free up to your plan's limit. Only the Developer and Scale plans charge 1 credit per 50. "
+               + (f"With {n} picks a check can take a minute, and the code itself needs about {n} more lookups. " if n > slip.LONG else "")
                + (f"About {used:,} used today. " if used else "") +
                "[See what you have left](#credits-and-lookups)")
 
 
-def _enough(units: int, used: int) -> None:
-    """A warning if today's lookups are used up, or most likely will be with the next check, which needs so many ``units``. It stops
-    nothing: the app only counts what it has asked for itself. The limit is known if the owner has asked for what is left on this visit."""
+def _enough(units: int, used: int, then: int) -> None:
+    """A warning if today's lookups are used up, or most likely will be with the next check, which needs so many ``units``, or with the code
+    of a long slip, which needs ``then`` more (0: nothing is said about it). It stops nothing: the app only counts what it has asked for
+    itself. The limit is known if the owner has asked for what is left on this visit."""
     told = st.session_state.get(TOLD, {}).get("told")
     a_day = told.terms.a_day if told and told.terms else None
     if at := DESK.memory.refused(NOW):
@@ -662,12 +667,22 @@ def _enough(units: int, used: int) -> None:
     elif a_day and units > (left := max(a_day - used, 0)):
         st.warning(f"This check needs about {units} lookup{'s' if units > 1 else ''}, but only about {left:,} of today's {a_day:,} are "
                    "left. It will most likely be refused. Take fewer picks, or try again tomorrow.", icon=":material/data_usage:")
+    elif a_day and then and units + then > left:
+        st.warning(f"Today's lookups reach for this check, but most likely not for the code: that needs about {then} more, because the odds "
+                   f"are checked again first, and about {left:,} of today's {a_day:,} are left now. Take fewer picks, or try again tomorrow.",
+                   icon=":material/data_usage:")
 
 
 def _problems(problems, rows) -> None:
-    n = len(problems)
-    st.error(f"No code can be made yet: {n} pick{'s' if n > 1 else ''} did not pass. Remove {'them' if n > 1 else 'it'} above and "
-             "check again.", icon=":material/block:")
+    more = sum(getattr(p, "again", False) for p in problems)  # nothing is wrong with these: the next check goes on with them
+    n, them = len(problems) - more, "them" if more > 1 else "it"
+    if n:
+        st.error(f"No code can be made yet: {n} pick{'s' if n > 1 else ''} did not pass. Remove {'them' if n > 1 else 'it'} above and "
+                 "check again." + (f" {more} more {'are' if more > 1 else 'is'} not finished: the next check goes on with {them}." if more else ""),
+                 icon=":material/block:")
+    else:
+        st.info(f"The check is not finished: {more} pick{'s are' if more > 1 else ' is'} left. Wait a minute, then tap \"Check selections\" "
+                f"again: the app goes on with {them}.", icon=":material/hourglass_empty:")
     with glass.panel("bc_problems"):
         for p in problems:
             facts = getattr(p, "facts", "")                   # a result from before an update of the app has none
@@ -696,9 +711,9 @@ def _show_review(r: W.Review) -> None:
     st.subheader("3. Compare with your picks")
     st.html(f'<div class="edge-card"><div class="edge-card-head"><div><div class="edge-teams">{_e(W.BOOKMAKERS[r.bookmaker])}'
             f'</div><div class="edge-meta">{n} pick{"s" if n > 1 else ""}, as the bookmaker lists them</div></div>'
-            f'<span class="edge-chip gold">{_e(r.combined_odds)}</span></div>'
+            f'<span class="edge-chip gold">{_e(f"{r.combined_odds:,}")}</span></div>'
             f'<div class="edge-live">{"".join(_line_html(x) for x in r.lines)}</div></div>')
-    st.caption(f"Combined odds {r.combined_odds}: the prices above multiplied by the app. This check is good until "
+    st.caption(f"Combined odds {r.combined_odds:,}: the prices above multiplied by the app. This check is good until "
                f"{r.expires_at.tz_convert(A.GH):%H:%M:%S} (Ghana time).")
 
 
@@ -774,7 +789,7 @@ def _go_on(a: L.Record, ref: str, name: str, named: dict, newest: bool) -> None:
             st.session_state[slip.NEW_CODE] = {"code": a.code, "legs": legs, "odds": odds, "prices": prices}
             st.switch_page(slip.SPORTYBET)
         if sound:
-            slip.send(share.code(name, a.code, a.picks, odds, slip.address(a.code) if sporty else ""), width="stretch")
+            slip.send(share.code(name, a.code, a.picks, _figure(odds), slip.address(a.code) if sporty else ""), width="stretch")
     if sporty and newest:
         st.caption("If the betslip stays empty, paste the code there."
                    + (" A slip in My Slips can be followed live, and you get a phone message when it is settled." if legs else
@@ -784,19 +799,29 @@ def _go_on(a: L.Record, ref: str, name: str, named: dict, newest: bool) -> None:
         st.caption("Only a verified code without a warning can be sent or saved from here.")
 
 
+def _figure(odds: str) -> str:
+    """Combined odds of the record with commas, as a long slip has them. What is no plain number stays as it is written."""
+    return f"{Decimal(odds):,}" if re.fullmatch(r"[0-9]{4,20}(\.[0-9]{1,3})?", odds) else odds
+
+
 def _record(a: L.Record, named: dict, newest: bool) -> None:
     ref = hashlib.sha256(f"{a.booking}{a.attempt}".encode()).hexdigest()[:10]
     name, status = W.BOOKMAKERS.get(a.bookmaker, a.bookmaker), W.shown_status(a, NOW)
     color, label = VERIFIED[a.verified] if status == L.CREATED else STATE[status]
+    lines = [_e(x) for x in a.picks]
+    rest = len(lines) - slip.LONG
     with glass.panel(f"bc_attempt_{ref}"):
         st.html(f'<div class="edge-card-head"><div><div class="edge-teams">{_e(name)}</div><div class="edge-meta">'
                 f'{len(a.picks)} pick{"s" if len(a.picks) > 1 else ""} · {_e(kickoff_gh(pd.Timestamp(a.at)))} (Ghana time)</div></div>'
                 f'<span class="edge-chip {color}">{_e(label)}</span></div>'
-                f'<div class="edge-meta">{"<br>".join(_e(x) for x in a.picks)}</div>')
+                f'<div class="edge-meta">{"<br>".join(lines[:slip.LONG])}</div>')
+        if rest > 0:
+            with st.expander(f"The other {rest} picks" if rest > 1 else "The other pick"):
+                st.html(f'<div class="edge-meta">{"<br>".join(lines[slip.LONG:])}</div>')
         if status == L.CREATED:
             st.code(a.code, language=None)
             _go_on(a, ref, name, named, newest)
-            glass.stat_cards([("Combined odds", a.total_odds, "from the provider"), ("Odds you confirmed", a.odds),
+            glass.stat_cards([("Combined odds", _figure(a.total_odds), "from the provider"), ("Odds you confirmed", _figure(a.odds)),
                               ("Credits", a.credits)])
             if a.verified is False:
                 st.error("The provider could not load this code back. Do not use it before you have compared every pick.",
@@ -876,6 +901,10 @@ def page() -> None:
                    "you use one." if bookmaker in SEEN else
                    f"The provider lists {name}, but nobody has confirmed here yet that its codes load in the Ghana app. Test the first "
                    "code there before you rely on it.")
+        if len(picks) > slip.LONG:
+            tried = any(a.status == L.CREATED and a.bookmaker == bookmaker and len(a.picks) > slip.LONG for a in RECORDS)
+            st.caption(("" if tried else f"No code with more than {slip.LONG} picks has been tried here yet. ")
+                       + f"Count the picks in the {name} app before you bet.")
         side = dict(zip(pool["key"], pool["side"], strict=True))
         now_print = W.fingerprint(bookmaker, ((k, side.get(k, "")) for k in picks))
         _check(picks, marked, pool, now_print, bookmaker)

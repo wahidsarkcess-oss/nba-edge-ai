@@ -215,7 +215,7 @@ _MONTH_ALONE = (r"\b(?:january|february|march|april|june|july|august|september|o
                 r"mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b|\bmay\s+\d{4}\b")
 # "one" only next to a leg word: "the one I saved" is a pronoun
 _NUMBER_WORD = (r"\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
-                r"sixteen|seventeen|eighteen|nineteen|twenty)\b|\bone\s*-?\s*(?:legs?|folds?|selections?)\b")
+                r"sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)\b|\bone\s*-?\s*(?:legs?|folds?|selections?)\b")
 _ORDER_WORD = r"\b(?:oldest|first|earliest|previous|before|second|earlier)\b"
 _SLIP_NOUN = r"(?:accumulators?|accas?|(?:(?:mixed|sportybet)\s+)*slips?)"
 # a latest-slip phrase names a saved slip, never a new accumulator ("the last 3 days" has no slip noun)

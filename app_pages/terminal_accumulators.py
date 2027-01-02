@@ -10,10 +10,10 @@ import streamlit as st
 from nba_edge import accumulator as A
 from nba_edge import sportybet_names as N
 from nba_edge.mixed_slip import kickoff_gh
+from nba_edge.ui import slip
 from nba_edge.ui import terminal_view as V
 
 db = V.key()
-MAX_LEGS = 20
 SPORTS = {"NBA": ["NBA"], "Football": ["Soccer"], "NBA and Football": ["NBA", "Soccer"]}
 
 with st.container(horizontal=True, vertical_alignment="bottom"):
@@ -45,7 +45,7 @@ if tab_pick.open:   # lazy tab: only the open tab loads its data
         st.caption(" · ".join([*(f"{k}: {n:,} selections" for k, n in counts.items()), "start times are Ghana time"]))
         allp = v.set_index("key")
         names = {r["key"]: A.label(r) for r in N.rows(v).to_dict("records")}
-        picked = st.multiselect("Legs", list(names), max_selections=MAX_LEGS, key="term_acc_legs",
+        picked = st.multiselect("Legs", list(names), max_selections=slip.MAX_LEGS, key="term_acc_legs",
                                 format_func=lambda k: names.get(k, k), placeholder="Search a team or market and add legs")
         if not picked:
             top = N.rows(v.head(200))          # team and league names as on SportyBet
@@ -77,10 +77,10 @@ if tab_pick.open:   # lazy tab: only the open tab loads its data
 
         with st.container(horizontal=True):
             V.metric("Legs", f"{c['legs']}")
-            V.metric("Combined chance", V.pct(c.get("prob")),
+            V.metric("Combined chance", A.chance(c["prob"], 1),
                      help="Legs from different matches multiplied; legs from the same match linked by the score model.")
-            V.metric("Fair price", V.num(c.get("fair_price"), "{:.2f}"))
-            V.metric("Combined price", V.num(c.get("price"), "{:.2f}") if c.get("price") else "–",
+            V.metric("Fair price", A.total(c["fair_price"]))
+            V.metric("Combined price", A.total(c["price"]) if c.get("price") else "–",
                      help=f"{c.get('priced_legs', 0)} of {c['legs']} legs have a stored price." if not c.get("price")
                      else "Product of the legs' stored prices.")
             if s:
@@ -93,8 +93,8 @@ if tab_pick.open:   # lazy tab: only the open tab loads its data
             st.warning("**Related legs (correlation):**\n" + "\n".join(f"- {p['message']}" for p in pairs),
                        icon=":material/link:")
         if s and s.get("correlation_adjustment") is not None and abs(s["correlation_adjustment"] - 1) > 1e-9:
-            st.caption(f"If every leg were unrelated the combined chance would be {s['independent_prob']:.1%}; with "
-                       f"same-match legs linked it is {s['combined_prob']:.1%}.")
+            st.caption(f"If every leg were unrelated the combined chance would be {A.chance(s['independent_prob'], 1)}; with "
+                       f"same-match legs linked it is {A.chance(s['combined_prob'], 1)}.")
         if checked is not None:
             st.markdown("**Selection quality**")
             st.dataframe(Q.table_for_display(checked, legs), hide_index=True, width="stretch")

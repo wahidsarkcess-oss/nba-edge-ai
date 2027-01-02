@@ -158,7 +158,7 @@ match first. Nothing in it is new: they are the predictions the app has already 
 * **Sport and competitions:** only what the pool holds right now is offered. You can choose several competitions.
 * **Pages:** 40, 80 or 120 matches on a page, with a page switch under the list. A new search or filter starts at page 1.
 * **Add** opens a menu if a match has several picks. A code can hold one pick per match, so another pick of the same match takes the
-  place of the first, and 20 picks at most. If the app's data have a match twice, it still counts as one match: the same two teams
+  place of the first, and 50 picks at most. If the app's data have a match twice, it still counts as one match: the same two teams
   of a sport within 12 hours, or two matches of one team in a competition with the same kick-off.
 
 A match in this list is not a match the bookmaker has. The app looks that up only when you press **Check selections**. There are no
@@ -170,6 +170,23 @@ booking codes for the NFL, the NHL and tennis yet; their matches say so.
   them, and here each of them is marked. Remove them before you check: with one of them, the check makes no code.
 * **Under 50%:** the app's own line. That is why most Risky Picks have no Add button.
 * **Games in play, and NBA totals and handicaps:** the Accumulator Builder has no such picks, so a code can't have them either.
+
+### Codes with more than 20 picks
+
+A code can hold up to 50 picks, the most that the provider takes. None with more than 20 has been tried here yet, and the provider's
+documentation names no number for SportyBet Ghana. So count the picks in the bookmaker's app before you bet. The page says that too, until it
+has made such a code for that bookmaker.
+
+* **Lookups:** 50 new matches take about 100 for the check and 50 more for the code. That is more than half of the 250 that Starter has for
+  a day. If you have tapped **Show what is left** on this visit, a warning says before the check that the day's lookups will not reach for the
+  code as well.
+* **A moved price:** the app asks for a code only if every price is still the one you confirmed. With many picks it is likelier that one of
+  them moves in between. Then no code is made and no credit is spent, but all odds have to be checked again. So check shortly before you
+  want the code, and compare without a long break: a check is good for 10 minutes.
+* **"The check is not finished":** some matches are left because the check could not send any more requests. Nothing is wrong with these
+  picks. Wait a minute, because the provider counts the requests of each minute, then tap **Check selections** again: the app goes on with
+  them and remembers the others. It also remembers what it has found if a check breaks off because the provider is busy or doesn't answer,
+  and says how many matches that are.
 
 ### Your picks, and those of the Accumulator Builder
 
@@ -256,7 +273,7 @@ None of these can make a wrong code or spend anything by itself: before you pay,
   "over2.5", "over 2.5 goals" or "unders".
 * **A pick that changed before you opened this page** for the first time gets no mark: the page can't know what it was in the
   Builder.
-* **20 picks and one is not available:** no match can be added until you have removed that one.
+* **50 picks and one is not available:** no match can be added until you have removed that one.
 * **SportyBet Ghana, more than a week ahead:** the app has picks for a month, but the provider's list for SportyBet may reach only 7 days
   ahead. That is only known from the provider's documentation, so the page marks a later match and lets you decide. If you keep it and the
   list doesn't have it, it is refused, and the page says so. Check it again closer to the day, or use the filter **Next 7 days**.
@@ -269,8 +286,9 @@ None of these can make a wrong code or spend anything by itself: before you pay,
   the two teams and the kick-off, and refuses the pick if two matches fit. Among the 44 competitions it knows, no two clubs of one could pass
   for two of another with such a name. It can't rule that out for a league it doesn't know, so compare both names before you make a code.
 * **Many picks with long lists:** a check sends 10 requests at most, because the provider's smallest plan allows no more in a minute.
-  That is enough for 16 picks with 100 matches in each list. If it is not enough, the picks that are left over are refused: check them
-  in a slip of their own.
+  That is enough for 16 picks with 100 matches in each list. With more than 20 new matches it may send 18, for which Starter is the
+  smallest plan. If that is not enough, the next check goes on with the picks that are left. Only if it has found none at all, they are
+  refused: check fewer of them at once.
 * **A match that the app's data have twice** is listed once, with the picks of its first entry. If it has other names in the second
   one that the app can't connect, it counts as two matches; the check at the bookmaker then names the two picks, and makes no code.
   And if you get a code with a pick of the first entry and later with the same pick of the second, the app doesn't notice that you
@@ -352,7 +370,8 @@ SportyBet costs 4, 2 for each step, and a pick can get lost on the way.
 
 A check uses 2 lookups per pick: one for the provider's list of matches and one for the odds. It uses another one when a team has to be
 looked for under a second name, and one for every further 50 matches of a long list, three at most. Generating uses 1 more per pick,
-because the odds are checked again first. A slip of 5 picks therefore takes about 15 lookups from check to code.
+because the odds are checked again first. A slip of 5 picks therefore takes about 15 lookups from check to code, and one of 50 picks
+about 150.
 
 ### How the app saves and counts lookups
 
@@ -483,7 +502,7 @@ odds, the time, the outcome, the code, the credits, the provider's numbers and t
 password, its hash or anything about bets, and nothing in which the app recognises your API key or a part of it. Only an earlier
 version of the app could save a changed copy of the key: see "If the provider sends your API key back". You can read the file, and
 so can anyone you add to the repository and anyone who has the token. It is not encrypted. Every version stays in the repository's
-history. Once the file holds 300 requests, settled ones older than 30 days leave it; an open one never does.
+history. Once the file holds 300 requests, or 6,000 picks in them, settled ones older than 30 days leave it; an open one never does.
 
 The app refuses a repository that is public, or that is the one with the app's own data. Streamlit's documentation says that
 Community Cloud apps "do not guarantee the persistence of local file storage", so a file beside the app would not have worked.
@@ -501,7 +520,7 @@ the bookmaker is that of a pick), `workflow.py` (the rules), `memory.py` (the ma
 `scripts/booking_password_hash.py` (makes the hash). The buttons under a code are in `nba_edge/ui/slip.py`, the text for WhatsApp in
 `nba_edge/share.py`, and `app_pages/mixed_slip.py` saves the slip. The tests are `tests/test_booking_owner.py`, `test_booking_browser.py`,
 `test_booking_codes.py`, `test_booking_sportybet.py`, `test_booking_matching.py`, `test_booking_search_results.py`,
-`test_booking_long_lists.py`, `test_booking_plan_end.py`, `test_booking_paid_answers.py`, `test_booking_errors.py`,
+`test_booking_long_lists.py`, `test_booking_long_codes.py`, `test_booking_plan_end.py`, `test_booking_paid_answers.py`, `test_booking_errors.py`,
 `test_booking_key_in_answers.py`, `test_booking_key_warnings.py`, `test_booking_nested_answers.py`, `test_booking_usage.py`,
 `test_booking_fewer_lookups.py`, `test_booking_next_steps.py`, `test_booking_ledger.py` and `test_booking_page.py`. Every call to the
 provider and to GitHub is mocked there, and the password and the keys are made up.

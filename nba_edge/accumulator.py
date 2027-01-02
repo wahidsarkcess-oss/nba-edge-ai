@@ -432,6 +432,24 @@ def _linked_group(mk, grp: pd.DataFrame, grid_fn, db_path, linked: list) -> floa
     return p
 
 
+def chance(p: float | None, digits: int = 0) -> str:
+    """How the app says the chance of a whole slip: "11%", and under 1% as "1 in 808", because a long slip would be "0%" otherwise, which
+    it isn't. Three figures are enough for it: the chance is an estimate, and a small error of every leg goes into it."""
+    if p is None or pd.isna(p):
+        return "-"
+    if p >= .01:
+        return f"{p:.{digits}%}"
+    if p < 1e-6:
+        return "under 1 in a million"
+    n = 1 / p
+    return f"1 in {round(n) if n < 1000 else int(float(f'{n:.3g}')):,}"
+
+
+def total(odds: float) -> str:
+    """The odds of a whole slip: "4.07", "70,064.92", and from a million on without decimals, so that they stay on one line on a phone."""
+    return f"{odds:,.{0 if odds >= 1_000_000 else 2}f}"
+
+
 def history_check(goals_df: pd.DataFrame, legs: int, since=None) -> dict | None:
     """How often a ``legs``-leg soccer goals accumulator would have won: each past day, the ``legs`` strongest
     best selections (Top 10 rules) as they looked before kick-off. Returns days, wins, win rate and the average
@@ -601,7 +619,7 @@ def settled_messages(db_path: Path | None = None) -> list[tuple[str, str, str]]:
     for s, k in zip(done, keys):
         if k in sent:
             continue
-        price = f" @ {s['price']:.2f}" if s.get("price") else ""
+        price = f" @ {s['price']:,.2f}" if s.get("price") else ""
         lines = [f"{icon.get(x['status'], '·')} {x['match']} - {x['market']}" for x in map(N.row, s["legs"])]
         out.append((f"🧾 Accumulator '{s['name']}' {s['status'].upper()} ({s['legs_won']}/{len(s['legs'])} legs){price}",
                     "\n".join(lines) + "\n\n_Informational only._", k))

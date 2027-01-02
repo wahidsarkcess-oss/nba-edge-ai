@@ -403,16 +403,24 @@ shows the first 20 and 40 more with each tap. "All details as a table" below the
 pick and chance fit a phone without swiping, and what is only needed to trace a prediction (pool rank, prediction ID, source,
 model version) comes last.
 
-**From the operator to the Builder.** One tap under a list of up to 20 picks adds them to the Builder's legs (`put_all` in
-`nba_edge/ui/slip.py`), by the rules of "Fill my slip": one per match, 20 legs at most, 50% or more, and no game that has
+**From the operator to the Builder.** One tap under a list of up to 50 picks adds them to the Builder's legs (`put_all` in
+`nba_edge/ui/slip.py`), by the rules of "Fill my slip": one per match, 50 legs at most, 50% or more, and no game that has
 started. What stays out is listed with the reason. Legs from before stay, unless "Use only these" is tapped, and the last tap
 can be undone. Picks that failed a check have no button. Nothing is saved: that is still done in the Builder.
 
-**Fill my slip** (3, 5 or 10 legs) takes the strong football favourites to win of the Builder's list (stored odds 1.10 to 1.49,
+**Fill my slip** (3, 5, 10, 20, 30 or 50 legs) takes the strong football favourites to win of the Builder's list (stored odds 1.10 to 1.49,
 `STRONG` in `nba_edge/accumulator.py`) and then its most likely selections, one per match and from different leagues: the best of
 each league, then each league's second best. It leaves out the college winners that SportyBet probably
-locks, never removes a picked leg, and says so when the list has fewer. The percentage on each button multiplies the stated
+locks, never removes a picked leg, and says so when the list has fewer. The chance on each button multiplies the stated
 chances. Beside them the Builder says how often such football picks won on past matches.
+
+**Long accumulators.** An accumulator holds up to 50 legs (`MAX_LEGS` in `nba_edge/ui/slip.py`, `constraints.py` of the operator
+and `workflow.py` of Booking Codes). The booking service takes no more in one code, and SportyBet's help page for Nigeria names the
+same number for one slip; for Ghana no official number was found, so the Builder asks you to check it. Of more than 20 legs the
+Builder and My Slips show the first 20, and the others with a tap. A chance under 1% reads "1 in 808" (`chance()` in
+`nba_edge/accumulator.py`): 50 legs of 80% each all win about once in 70,000 times. No expected value is shown for more than 20 legs,
+because the small optimism of each leg would multiply up. If the browser has no room to keep all legs until the next visit, the
+Builder says how many it keeps; a saved accumulator always has all of them.
 
 **Live Slips** follows every saved slip that is still open, accumulators and booked SportyBet slips alike: the score of each
 leg now and whether it is won, winning, not there yet or lost, and what it still needs ("1 more goal needed"). While the page

@@ -649,18 +649,19 @@ def test_picks_of_the_builder_are_there_and_the_builder_keeps_its_own(monkeypatc
     assert _chosen(at) == ["nba:4:pick", "ligue1:2:o15"] and _session(at)["acc_legs"] == ["epl:1:o25", "nba:4:pick"]
 
 
-def test_a_code_has_twenty_picks_at_most(monkeypatch, fixtures):
-    at = _open(monkeypatch, rows=_football(25), legs=[f"epl:{i}:o25" for i in range(19)])
-    _pick(at, "epl:20").click("epl:20:u45").run()
-    assert len(_chosen(at)) == W.MAX_LEGS == 20 and "the most a code can have" in _text(at)
-    assert _pick(at, "epl:21").disabled and not _pick(at, "epl:20").disabled
-    _pick(at, "epl:20").click("epl:20:o25").run()                                              # another pick of a chosen match is no 21st
-    assert len(_chosen(at)) == 20 and _chosen(at)[-1] == "epl:20:o25"
+def test_a_code_has_fifty_picks_at_most(monkeypatch, fixtures):
+    at = _open(monkeypatch, rows=_football(55), legs=[f"epl:{i}:o25" for i in range(49)])
+    at.selectbox(key="bc_size").set_value(80).run()                                            # all matches on one page
+    _pick(at, "epl:50").click("epl:50:u45").run()
+    assert len(_chosen(at)) == W.MAX_LEGS == 50 and "the most a code can have" in _text(at)
+    assert _pick(at, "epl:51").disabled and not _pick(at, "epl:50").disabled
+    _pick(at, "epl:50").click("epl:50:o25").run()                                              # another pick of a chosen match is no 51st
+    assert len(_chosen(at)) == 50 and _chosen(at)[-1] == "epl:50:o25"
     _pick(at, "epl:0").click("epl:0:o25").run()
-    assert len(_chosen(at)) == 19 and not _pick(at, "epl:21").disabled
-    for i in (21, 22):                                                                         # two taps arrive at once, with room for one
+    assert len(_chosen(at)) == 49 and not _pick(at, "epl:51").disabled
+    for i in (51, 52):                                                                         # two taps arrive at once, with room for one
         _pick(at, f"epl:{i}").click(f"epl:{i}:o25")
-    assert not at.run().exception and len(_chosen(at)) == 20 and _chosen(at)[-1] == "epl:21:o25"
+    assert not at.run().exception and len(_chosen(at)) == 50 and _chosen(at)[-1] == "epl:51:o25"
 
 
 # ---------------------------------------------------------------- a chosen pick that has changed or is gone
@@ -931,13 +932,13 @@ def test_a_chosen_pick_under_the_lowest_chance_stays_and_waits_for_the_owner(mon
 
 
 def test_another_pick_of_the_match_takes_the_place_of_one_under_the_lowest_chance(monkeypatch, fixtures):
-    at = _open(monkeypatch, rows=_football(20), legs=[f"epl:{i}:o25" for i in range(20)])
-    _data(monkeypatch, *({**r, "prob": .4} if r["key"] == "epl:7:o25" else r for r in _football(20)))
+    at = _open(monkeypatch, rows=_football(50), legs=[f"epl:{i}:o25" for i in range(50)])
+    _data(monkeypatch, *({**r, "prob": .4} if r["key"] == "epl:7:o25" else r for r in _football(50)))
     assert _waits(at.run(), 1) and list(_marked(at)) == ["epl:7:o25"]
     menu = _pick(at, "epl:7")                                                                  # also if a code has no room for one more
     assert menu.label == "Added" and menu.options == ["Remove Over 2.5", "Under 4.5 · 80%"] and "Over 2.5 <b>40%</b>" in _text(at)
     menu.click("epl:7:u45").run()
-    assert len(_chosen(at)) == 20 and _chosen(at)[-1] == "epl:7:u45" and "epl:7:o25" not in _chosen(at) and _marked(at) == {} and not _waits(at, 0)
+    assert len(_chosen(at)) == 50 and _chosen(at)[-1] == "epl:7:u45" and "epl:7:o25" not in _chosen(at) and _marked(at) == {} and not _waits(at, 0)
 
 
 @pytest.mark.parametrize("tapped", ["bc_check", "bc_generate_"])
@@ -1179,22 +1180,23 @@ def test_a_pick_removed_here_comes_back_only_if_it_is_new_in_the_builder(monkeyp
 def test_legs_of_the_builder_wait_until_the_code_has_room(monkeypatch, db_path, fixtures):
     def key(i):
         return f"epl:{i}:o25"
-    at = _app(monkeypatch, [key(i) for i in range(18)], rows=_football(26))
-    _pick(at, "epl:18").click(key(18)).run()
-    _legs(at, *(key(i) for i in [*range(18), 20, 21, 22, 23]))
-    assert _chosen(at) == [key(i) for i in [*range(19), 20]] and "**20 picks chosen**, the most a code can have" in _text(at)
+    at = _app(monkeypatch, [key(i) for i in range(48)], rows=_football(56))
+    at.selectbox(key="bc_size").set_value(80).run()                                            # all matches on one page
+    _pick(at, "epl:48").click(key(48)).run()
+    _legs(at, *(key(i) for i in [*range(48), 50, 51, 52, 53]))
+    assert _chosen(at) == [key(i) for i in [*range(49), 50]] and "**50 picks chosen**, the most a code can have" in _text(at)
     assert "3 more from your Accumulator Builder come in when there is room." in _text(at) and not _waits(at, 0)
     at.button(key=f"bc_drop_{key(0)}").click().run()
-    assert _chosen(at) == [key(i) for i in [*range(1, 19), 20, 21]] and "2 more from your Accumulator Builder come in" in _text(at)
-    _legs(at, *(key(i) for i in [*range(18), 20, 21, 22]))                                     # one that waited has left it
-    assert len(_chosen(at)) == 20 and _marked(at) == {} and "1 more from your Accumulator Builder comes in when there is room." in _text(at)
+    assert _chosen(at) == [key(i) for i in [*range(1, 49), 50, 51]] and "2 more from your Accumulator Builder come in" in _text(at)
+    _legs(at, *(key(i) for i in [*range(48), 50, 51, 52]))                                     # one that waited has left it
+    assert len(_chosen(at)) == 50 and _marked(at) == {} and "1 more from your Accumulator Builder comes in when there is room." in _text(at)
     for i in (1, 2):
         at.button(key=f"bc_drop_{key(i)}").click().run()
-    assert _chosen(at) == [key(i) for i in [*range(3, 19), 20, 21, 22]] and "more from your Accumulator Builder" not in _text(at)
-    _legs(at, *(key(i) for i in range(20, 26)))                                                # another accumulator: 15 old ones, one own, 3 new ones
-    assert len(_marked(at)) == 15 and "2 more from your Accumulator Builder come in" in _text(at)
+    assert _chosen(at) == [key(i) for i in [*range(3, 49), 50, 51, 52]] and "more from your Accumulator Builder" not in _text(at)
+    _legs(at, *(key(i) for i in range(50, 56)))                                                # another accumulator: 45 old ones, one own, 3 new ones
+    assert len(_marked(at)) == 45 and "2 more from your Accumulator Builder come in" in _text(at)
     _button(at, "bc_left_Remove").click().run()
-    assert _chosen(at) == [key(i) for i in [18, *range(20, 26)]] and _marked(at) == {} and not _waits(at, 0)
+    assert _chosen(at) == [key(i) for i in [48, *range(50, 56)]] and _marked(at) == {} and not _waits(at, 0)
 
 
 def test_a_change_in_the_builder_closes_the_review(monkeypatch, db_path, fixtures):

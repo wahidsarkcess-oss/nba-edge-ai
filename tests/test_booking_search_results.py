@@ -120,12 +120,12 @@ def test_every_pick_gets_the_result_of_its_own_match(desk, provider, rows):  # n
     assert "/book" not in provider.paths()
 
 
-def test_twenty_picks_pass_and_one_more_is_refused_before_any_request(desk, provider):  # noqa: F811
-    many = [_football(100 + i, f"Home {i} vs Away {i}") for i in range(1, 22)]
+def test_fifty_picks_pass_and_one_more_is_refused_before_any_request(desk, provider):  # noqa: F811
+    many = [_football(100 + i, f"Home {i} vs Away {i}") for i in range(1, 52)]
     _results(provider, lambda results: results[::-1])
-    _each_has_its_own(_check(desk, *many[:20]), many[:20])
+    _each_has_its_own(_check(desk, *many[:50]), many[:50])
     provider.calls.clear()
-    assert "20 picks at most" in _refused(_check(desk, *many))[""] and provider.calls == []
+    assert "50 picks at most" in _refused(_check(desk, *many))[""] and provider.calls == []
 
 
 def test_the_order_of_the_results_means_nothing(desk, provider):  # noqa: F811
