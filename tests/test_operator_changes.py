@@ -509,6 +509,16 @@ def test_a_very_long_text_is_refused_at_once(games):
     assert CH.steps(long) == [long.strip()] and len(CH.steps(long[:290])) > 1
 
 
+def test_a_very_long_request_is_refused_at_once(games, monkeypatch):
+    """One request of 20,000 letters took nine seconds to read, and the app answers everyone in turn."""
+    monkeypatch.setattr(E.K, "answer", lambda *_a, **_kw: pytest.fail("it was read"))
+    monkeypatch.setattr(E.P, "parse", lambda *_a, **_kw: pytest.fail("it was read"))
+    res = E.run("no belgium or " * 1500, now=NOW, db_path=games)
+    assert (res.kind, res.proposal) == ("clarification", None) and res.clarification.startswith("That is too long for a request.")
+    monkeypatch.undo()
+    assert E.run("Give me 5 football legs" + " " * 5000, now=NOW, db_path=games).kind == "proposal"                # spaces don't count
+
+
 @pytest.mark.parametrize(("text", "want"), [
     ("i want to replace the second one", "Barcelona Brugge Inter Everton Anderlecht"), ("i want you to remove the second one", "Barcelona Brugge Inter Everton"),
     ("remove the first one and the last one", "Madrid Brugge Inter"), ("remove the first one and two", "Brugge Inter Everton"),
@@ -1000,6 +1010,15 @@ def test_when_all_but_some_are_locked_those_stay(games, text):
     assert (t.ask, t.list) == (None, "Barcelona Madrid Anderlecht Arsenal Napoli")
 
 
+@pytest.mark.parametrize(("text", "stays"), [("only 1 is open", "Barcelona"), ("only number 1 is open", "Barcelona"), ("all but 1 is locked", "Barcelona"),
+    ("everything except 2 is locked", "Madrid")])
+def test_when_all_but_one_are_locked_that_one_stays(games, text, stays):
+    """One number with "is" is that pick. "All but 2 are locked" says how many, as the next test has it."""
+    t = _Talk(games, FIVE).say(text)
+    assert t.ask is None and stays in t.list and len(set(t.list.split()) & set("Barcelona Madrid Brugge Inter Everton".split())) == 1, (t.list, t.ask)
+    assert len(t.list.split()) == 5
+
+
 @pytest.mark.parametrize("text", ["only 2 are open", "only two of them are open", "all but 2 are locked", "all but two are locked",
     "only two are on sportybet", "sportybet has only 2 of them", "all except two picks are locked"])
 def test_how_many_are_open_does_not_say_which(games, text):
@@ -1033,7 +1052,8 @@ def test_what_is_not_about_a_pick_replaces_nothing(games, text):
 
 def test_a_match_that_is_played_later_is_not_over(games):
     """"Start over" is not a pick called "start" that is over, and a match that is played tonight is not one that runs already."""
-    for text in ("Madrid is playing tonight", "Madrid playing tomorrow", "Madrid is live today", "Madrid live", "number 3 over", "Madrid is on today", "picks with no odds", "Madrid with no odds"):
+    for text in ("Madrid is playing tonight", "Madrid playing tomorrow", "Madrid is live today", "Madrid live", "number 3 over", "Madrid is on today",
+                 "Madrid is playing", "number 2 is playing", "picks with no odds", "Madrid with no odds"):
         t = _Talk(games, FIVE).say(text)
         assert "Madrid" in t.list and "Brugge" in t.list, (text, t.list, t.said)
 

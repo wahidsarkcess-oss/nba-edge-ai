@@ -135,10 +135,23 @@ def test_limits_with_no_are_the_right_way_round():
         r = P.parse(f"Give me 5 legs, {text}")
         assert r.ok, r.clarification
         return r.constraints
-    for no in ("nothing", "i don't want anything", "don't give me anything", "no picks", "none", "never", "not", "i don't want games"):
+    for no in ("nothing", "i don't want anything", "don't give me anything", "no picks", "none", "never", "not", "i don't want games",
+               "anything but", "everything except", "all but"):
         assert (read(f"{no} under 1.3 odds").min_odds, read(f"{no} under 1.3 odds").max_odds) == (1.3, None), no
         assert read(f"{no} over 1.5 odds").max_odds == 1.5, no
         assert read(f"{no} below 75%").min_prob == 0.75, no
+
+
+@pytest.mark.parametrize("no", ["don't give me", "don\u2019t show me", "i don't want", "never give me", "don't pick", "i wouldn't take"])
+def test_a_limit_with_dont(no):
+    """"Don't give me more than 1.5 odds" is the largest odds, not the smallest."""
+    def read(text):
+        r = P.parse(f"Give me 5 legs, {no} {text}")
+        assert r.ok, r.clarification
+        return r.constraints.min_odds, r.constraints.max_odds, r.constraints.min_prob
+    assert read("more than 1.5 odds")[1] == 1.5
+    assert read("less than 1.3 odds")[:2] == (1.3, None)
+    assert read("less than 75%")[2] == 0.75
 
 
 def test_other_words_with_dont():
@@ -194,6 +207,13 @@ def test_everything_but(said):
         assert _asks(f"5 legs, {text}") == _asks(f"5 legs without {x}"), text
 
 
+@pytest.mark.parametrize("no", ["never", "none", "nothing", "no any", "nothing more from", "never any"])
+def test_short_words_for_no(no):
+    """"5 legs, never Arsenal" and "5 legs, nothing NBA" gave a list of only those before."""
+    for x, _noun in THINGS:
+        assert _asks(f"5 legs, {no} {x}") == _asks(f"5 legs without {x}"), (no, x)
+
+
 @pytest.mark.parametrize("said", ["nothing but {x}", "nothing except {x}", "no {noun} but {x}", "no {noun} except {x}", "no {noun}s other than {x}", "no other {noun} than {x}", "without any {noun} but {x}", "none but {x}",
                                   "remove everything except {x}", "remove all but {x}", "drop everything but {x}", "get rid of all {noun}s except {x}", "without anything but {x}", "ignore everything but {x}", "skip all {noun}s except {x}",
                                   "leave out everything except {x}", "exclude everything apart from {x}", "i don't want anything but {x}", "don't show me anything except {x}", "don't give me any {noun} other than {x}"])
@@ -209,6 +229,8 @@ def test_but_starts_something_else_too():
     assert _asks("5 NBA legs but no more than 1.5 odds each") == _asks("5 NBA legs, no more than 1.5 odds each")
     assert _asks("5 legs, no draws but at least 75%") == _asks("5 legs without draws, at least 75%")
     assert _asks("5 legs, no more than 2 days") == _asks("5 legs, max 2 days")
+    assert _asks("5 legs from any league but at night") == _asks("5 legs at night")
+    assert _asks("5 legs, all but at least 1.4 odds") == _asks("5 legs, at least 1.4 odds")
 
 
 @pytest.mark.parametrize("text", ["5 legs, not too many draws", "5 legs without too much NBA", "5 legs, last time there were too many draws", "5 football legs, not so many draws"])
@@ -229,7 +251,8 @@ def test_what_is_said_to_be_closed_or_bad_is_asked_about(text):
 
 
 @pytest.mark.parametrize("text", [
-    "give me 5 legs that are not locked on sportybet", "5 legs not too risky", "5 legs, overs are good", "5 safe legs, nothing too risky",
+    "give me 5 legs that are not locked on sportybet", "give me 5 legs SportyBet has not locked", "5 legs that SportyBet hasn\u2019t closed yet",
+    "5 legs not too risky", "show me 5 picks that are risky", "5 legs that are locked", "5 legs, overs are good", "5 safe legs, nothing too risky",
     "5 legs that have not started", "5 legs that are available on SportyBet", "5 legs where the total is over 2.5", "5 legs, NBA is good",
     "5 legs without NBA", "5 legs from Spain"])
 def test_what_is_said_of_the_whole_list_is_not(text):

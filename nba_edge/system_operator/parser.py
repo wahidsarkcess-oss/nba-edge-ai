@@ -126,7 +126,7 @@ _REMARK = (r"\b(?!(?:it|this|that|these|those|they|which|who|there|nothing|none|
            rf"(?:(?:\s+(?:is|are|was|were|looks?|seems?)|'s|'re)\s+(?:(?:all|already|now|too|so|very|really|just|quite|still)\s+)*"
            rf"(?:{_CLOSED}|risky|dangerous|unsafe|bad|weak|not\s+(?:(?:all|too|so|very|really)\s+)*(?:on\s+sporty(?:\s*bet)?|available|open|there|safe|good))|"
            rf"\s+(?:has|have)\s+(?:already\s+)?(?:started|been\s+{_CLOSED}))\b|"
-           rf"\b{_SPORTY}\s+(?:(?:does|do|did)(?:n't|\s+not)\s+(?:have|show|offer|list)\b(?!\s+to\b)|(?:has|have)(?:n't|\s+not|\s+no)\b|"
+           rf"\b{_SPORTY}\s+(?:(?:does|do|did)(?:n't|\s+not)\s+(?:have|show|offer|list)\b(?!\s+to\b)|(?:has|have)(?:n't|\s+not|\s+no)\b(?!\s+{_CLOSED}\b)|"
            rf"(?:(?:has|have|already|just)\s+)*(?:locks?|{_CLOSED})\b)|"
            r"\b(?:can't|cant|cannot|can\s+not|couldn't|could\s+not)\s+(?:find|see|book|play|add|open|(?:bet|stake)\s+on)\s+(?=[^\W\d])|"
            r"\bno\s+(?:odds|prices?|markets?)\s+(?:for|on)\s+(?=[^\W\d])")

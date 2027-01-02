@@ -24,6 +24,8 @@ from nba_edge.system_operator import saved as SV
 API = 7   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
+LONGEST = 2000                             # letters of a request: far more than one needs, and still read at once
+
 READ_ONLY = ("Read-only: the operator retrieves and filters predictions the NBA Edge engines already made. It does not "
              "create predictions, save slips, change records or place bets.")
 STATUS_TEXT = {"verified": "Verified", "verified_with_disclosures": "Verified, with disclosures",
@@ -52,6 +54,8 @@ def run(text: str, now=None, db_path: Path | None = None, pool_fn=None, saved_lo
         ) -> Result:
     # questions about the app ("how accurate are NBA picks?", "why did my last acca lose?") are answered from stored
     # records; anything else goes to the request parser exactly as before
+    if len(said := str(text or "").strip()) > LONGEST:
+        return Result("clarification", said, clarification=f"That is too long for a request. Please say it in fewer words, for example '{P.EXAMPLES[0]}'.")
     names = NM.catalog(NM.stored_teams(db_path))
     kn = K.answer(text, now=now, db_path=db_path, saved_loaders=saved_loaders, pool_fn=pool_fn, names=names)
     if kn is not None:
