@@ -270,15 +270,16 @@ def lowest(r: dict | None) -> str:
     return f"lowest odds to take {odds:.2f}" if odds else ""
 
 
-def leg_row(r: dict, note: str = "", unpriced: str = "") -> str:
+def leg_row(r: dict, note: str = "", unpriced: str = "", chip: str = "") -> str:
     """One leg in the Accumulator Builder's lists: the pick and its chance first, with the stored price (or the words
     ``unpriced``) and the lowest odds to take. A leg without a stored price and those shows the odds that would be fair for it.
-    Then the match, its start and league."""
+    Then perhaps a ``chip``, the match, its start and league."""
     price, prob, least = _num(r.get("price")), float(r["prob"]), lowest(r)
     other = "" if price else unpriced or ("" if least or not prob else f"fair {1 / prob:.2f}")
     small = ("· " if price and least else "") + " · ".join(filter(None, (other, least)))
     return (f'<div class="edge-leg"><div class="edge-leg-pick">{_e(r.get("market"))} <b>{prob:.0%}</b>'
             + (f" @ {price:.2f}" if price else "") + (f' <span class="edge-leg-fair">{_e(small)}</span>' if small else "")
+            + (f' <span class="edge-chip green">{_e(chip)}</span>' if chip else "")
             + f'</div><div class="edge-leg-game">{_e(r.get("match"))}</div>'
             f'<div class="edge-meta">{_e(kickoff_gh(r.get("t")))} · {_e(r.get("competition"))}{_e(note)}</div></div>')
 
@@ -305,10 +306,11 @@ def match_row(picks: list[dict], chosen: list[dict], note: str = "") -> str:
             f'<div class="edge-leg-{"pick" if chosen else "game"}">{line}</div></div>')
 
 
-def operator_picks(rows: list[dict]) -> str:
-    """The AI System Operator's picks as the same rows, in the order given. The operator gives no odds of its own, so a
-    pick without a stored price says that."""
-    return '<div class="edge-legs">' + "".join(leg_row(r, unpriced="no stored price") for r in rows) + "</div>"
+def operator_picks(rows: list[dict], new=()) -> str:
+    """The AI System Operator's picks as the same rows, in the order given; the style sheet numbers them. The operator gives no odds
+    of its own, so a pick without a stored price says that. ``new`` holds the keys of the picks that the last change brought."""
+    return '<div class="edge-legs">' + "".join(leg_row(r, unpriced="no stored price", chip="New" if r.get("key") in new else "")
+                                               for r in rows) + "</div>"
 
 
 LIVE_COLOR = {"won": "green", "winning": "green", "behind": "orange", "lost": "red"}      # every other state is gray

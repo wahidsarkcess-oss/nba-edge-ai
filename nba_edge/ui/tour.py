@@ -26,16 +26,18 @@ PERSONAL_STEPS = (
      ("The day's picks as cards. Tap a sport at the top to see only that one, and Add under a card to put its pick in "
       "your slip."), "app_pages/today.py"),
     (":material/playlist_add_check:", "Builder: put a slip together",
-     ("Tap Add on the legs you like, or fill the slip with the most likely ones, and see the chance that all of them "
-      "win. Football reaches a month ahead, and you choose the smallest odds per pick. The number on the tab counts your "
-      "picked legs, and the gold button above the tabs leads from them to a booking code."), "app_pages/accumulator.py"),
+     ("Tap Add on the legs you like, or fill the slip with one tap: strong football favourites first, then the most likely. "
+      "You see the chance that all of them win. Football reaches a month ahead, and you choose the smallest odds per pick and "
+      "the time of day. The number on the tab counts your picked legs, and the gold button above the tabs leads from them to a "
+      "booking code."), "app_pages/accumulator.py"),
     (":material/receipt:", "My Slips: from the app to SportyBet",
      ("Your legs in SportyBet's own words, and every slip you have saved. Open its booking code on SportyBet, send it by "
       "WhatsApp, note your stake and follow it live."),
      "app_pages/mixed_slip.py"),
     (":material/apps:", "More: everything else",
-     ("Search for a page or a team, or choose from the list of every page: Check a Slip for a tip from WhatsApp, Risky Picks, "
-      "Best Markets, Price Check, Results and all the others."), "app_pages/search.py"),
+     ("Search for a page or a team, or choose from the list of every page: the AI System Operator for a list in your own words, "
+      "Check a Slip for a tip from WhatsApp, Risky Picks, Best Markets, Price Check, Results and all the others."),
+     "app_pages/search.py"),
     (":material/menu:", "Finding your way",
      ("On a phone, these five pages sit in the bar at the bottom. The menu at the top left has them too, with View more "
       "for every other page. Replay this tour any time from the menu."), None),

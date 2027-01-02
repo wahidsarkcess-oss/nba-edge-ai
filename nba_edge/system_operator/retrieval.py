@@ -21,6 +21,10 @@ A price that cannot be traced makes the leg a record mismatch: it is excluded, n
   * football goals markets (source "goals record"): the leg's probability, price and kick-off must be the saved goals
     prediction's (``goals_predictions``, the latest per fixture and market, as the pool reads it).
 
+  * college basketball: the winner must be the stored record's pick with its chance and price. An over/under is worked out
+    again from the stored record and the bookmaker's line (``leagues.playable``, as the pool does) and must come out as the
+    same side, line and chance; it never has a price.
+
 Goals-screener legs without a saved goals prediction (source "goals screener": fixtures beyond the ~36-hour saving
 horizon) are estimates computed from match data when the screener runs, so they are never traced and the operator
 excludes them. Read-only: SELECT statements only.
@@ -40,7 +44,9 @@ import pandas as pd
 
 from nba_edge import accumulator as A
 from nba_edge.db import read_sql
+from nba_edge.leagues import playable
 from nba_edge.system_operator import constraints as C
+from nba_edge.system_operator import hours as H
 from nba_edge.system_operator import names as NM
 
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
@@ -69,20 +75,36 @@ class Window:
 def window(c: C.Constraints, now=None, tz: str | None = None) -> Window:
     """The kick-off window for the request. "today" / "tomorrow" are calendar days in ``tz`` (Africa/Accra): from
     local midnight to the next local midnight, whatever the 5-day default. Otherwise now -> now + days, as in the
-    Accumulator Builder."""
+    Accumulator Builder. A time of day (``c.clock``) narrows a day to its hours; one that goes past midnight ("tonight")
+    belongs to the day it begins on and ends in the early hours of the next. With several days ``on_time`` tells the hours."""
     tz = tz or c.timezone
     z = ZoneInfo(tz)
     now = _utc(now)
+    hours = f", {H.text(c.clock)}" if c.clock is not None else ""
     if c.scope in ("today", "tomorrow"):
         day = now.astimezone(z).date() + timedelta(days=1 if c.scope == "tomorrow" else 0)
-        lo = datetime(day.year, day.month, day.day, tzinfo=z).astimezone(UTC)
-        hi = datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=z).astimezone(UTC)
+
+        def at(minute: int, later: int = 0) -> datetime:
+            midnight = datetime.combine(day + timedelta(days=later), datetime.min.time(), tzinfo=z)
+            return (midnight + timedelta(minutes=minute)).astimezone(UTC)
+        a, b = c.clock or (0, H.DAY)
+        past_midnight, name = b < a, c.scope
+        if c.scope == "today" and not past_midnight and b <= H.NIGHT_ENDS and at(b) <= now:
+            day, name = day + timedelta(days=1), "the coming night"      # "after midnight", said during the day
+        # early in the morning "tonight" is what is left of this night too
+        lo, hi = at(0 if past_midnight and c.scope == "today" else a), at(b, past_midnight)
         start = max(lo, now)
         days = max(1, min(C.MAX_DAYS, math.ceil((hi - now).total_seconds() / 86400)))
-        label = f"{c.scope} ({day:%a %d %b}, {tz} time)"
+        label = f"{name}{hours} ({day:%a %d %b}, {tz} time)"
         return Window(pd.Timestamp(start), pd.Timestamp(hi), days, label, tz)
     end = now + timedelta(days=c.days)
-    return Window(pd.Timestamp(now), pd.Timestamp(end), c.days, f"the next {c.days} day(s) from now", tz)
+    return Window(pd.Timestamp(now), pd.Timestamp(end), c.days, f"the next {c.days} day(s) from now{hours}", tz)
+
+
+def on_time(c: C.Constraints, t: pd.Timestamp, tz: str | None = None) -> bool:
+    """Whether a kick-off falls in the time of day asked for."""
+    local = t.tz_convert(ZoneInfo(tz or c.timezone))
+    return H.contains(c.clock, local.hour * 60 + local.minute)
 
 
 def load_pool(w: Window, now=None, db_path: Path | None = None, pool_fn=None) -> pd.DataFrame:
@@ -192,6 +214,7 @@ def trace(legs: pd.DataFrame, db_path: Path | None = None) -> list[dict]:
                      tuple(goal_ids), path=db_path)
         gp = {(r["league"], str(r["game_id"]), r["market"]): r
               for r in p.drop_duplicates(["league", "game_id", "market"], keep="last").to_dict("records")}
+    points = _points([r for (league, _g), r in lgp.items() if league in playable.LEAGUES], db_path)
     for leg in legs.to_dict("records"):
         lg, gid, code = split_key(leg["key"])
         if leg.get("source") == "goals record":
@@ -200,8 +223,20 @@ def trace(legs: pd.DataFrame, db_path: Path | None = None) -> list[dict]:
         if leg.get("source") != "model":
             out.append({"ok": False, "reason": "no_record_screener"})
             continue
+        if lg in playable.LEAGUES:
+            out.append(_trace_college(leg, lgp.get((lg, gid)), code, points.get((lg, gid))))
+            continue
         out.append(_trace_nba(leg, nba.get(gid), db_path, quotes) if lg == "nba" else
                    _trace_league(leg, lgp.get((lg, gid)), code))
+    return out
+
+
+def _points(records: list[dict], db_path) -> dict[tuple[str, str], dict]:
+    """{(league, game id): the over/under worked out from its record}, by the pool's own rule."""
+    out = {}
+    for league in {r["league"] for r in records}:
+        p = playable.add(pd.DataFrame([r for r in records if r["league"] == league]), db_path)
+        out |= {(league, str(r["game_id"])): r for r in p.to_dict("records")}
     return out
 
 
@@ -340,6 +375,49 @@ def _trace_league(leg: dict, rec: dict | None, code: str) -> dict:
                              "column": f"league_predictions.{price_col}", "prediction_id": int(rec["prediction_id"])}
         base["price_source"] = (f"{rec.get('odds_provider') or 'provider not stored'} price stored with prediction "
                                 f"#{int(rec['prediction_id'])} ({price_col}) at {str(rec.get('created_at'))[:16]} UTC")
+    return {**base, "ok": True}
+
+
+def _trace_college(leg: dict, rec: dict | None, code: str, points: dict | None) -> dict:
+    """A college leg against its stored prediction: the winner that the record picks, or the over/under that comes out of the
+    record and the bookmaker's line again."""
+    bad = _common(leg, rec, "league_predictions")
+    if bad:
+        return bad
+    pid, book = int(rec["prediction_id"]), rec.get("odds_provider") or "provider not stored"
+    base = {"prediction_id": pid, "table": "league_predictions", "model_version": rec.get("model_version"),
+            "created_at": rec.get("created_at"), "stored_prob": None, "raw_prob": None, "adjusted_prob": None,
+            "confidence": None, "confidence_basis": None, "price_source": f"price stored with the prediction ({book})",
+            "price_ref": None}
+
+    def differs(what: str) -> dict:
+        return {**base, "ok": False, "reason": "record_mismatch", "detail": what}
+    prob, price = _num(leg.get("prob")), _num(leg.get("price"))
+    if code == "points":
+        play = (points or {}).get("play")
+        base["price_source"] = "no price is stored for college over/unders"
+        if not isinstance(play, str) or play.lower().replace(" ", "") != leg.get("side"):
+            return differs("the over/under differs from the one the record gives")
+        base["stored_prob"] = expect = _num(points["play_prob"])
+        base["confidence_basis"] = (f"chance read from the bookmaker's total of {points['main_line']:g} ({points['book']}); the "
+                                    f"pick is {playable.STEP} points on its safe side")
+        if expect is None or prob is None or abs(prob - expect) > TOL:
+            return differs("probability differs from the record")
+        return {**base, "ok": True} if price is None else differs("price differs from the record")
+    home = _num(rec.get("home_win_prob"))
+    if home is None or leg.get("side") != ("home" if home >= 0.5 else "away"):
+        return differs("picked side differs from the record")
+    base["stored_prob"] = expect = home if home >= 0.5 else 1 - home
+    if prob is None or abs(prob - expect) > TOL:
+        return differs("probability differs from the record")
+    col = f"ml_{leg['side']}"
+    if price is not None:
+        stored = _num(rec.get(col))
+        if stored is None or abs(stored - price) > TOL:
+            return differs("price differs from the record")
+        base["price_ref"] = {"bookmaker": rec.get("odds_provider"), "captured_at": rec.get("created_at"),
+                             "column": f"league_predictions.{col}", "prediction_id": pid}
+        base["price_source"] = f"{book} price stored with prediction #{pid} ({col}) at {str(rec.get('created_at'))[:16]} UTC"
     return {**base, "ok": True}
 
 

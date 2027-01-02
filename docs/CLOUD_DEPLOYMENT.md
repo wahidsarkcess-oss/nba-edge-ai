@@ -172,8 +172,8 @@ under "College Over/Under". They are about 66% likely each, below the Builder's 
 the minimum to 65% and the next one puts it back. One leg per game stays the rule: a game's winner and its Over/Under are
 never combined. A saved leg keeps the line it was saved with and is settled at it, overtime included (exactly the line is
 void), even if the bookmaker's line moves later. My Slips takes college legs too and names SportyBet's headings, seen in its
-app on December 23 2026. The leg checks judge them by their own record. The AI System Operator and Mixed Accumulators still
-use NBA and football only.
+app on December 23 2026. The leg checks judge them by their own record. The AI System Operator lists them when college
+basketball is named in the request; Mixed Accumulators use NBA and football only.
 
 *What SportyBet showed for one college game* (New Mexico vs Boise State, December 23 2026). Its Over/Under list ran from
 156.5 to 170.5, exactly 7 points each side of the middle line of 163.5. So the app's line is the last one on its side, and
@@ -347,7 +347,40 @@ default, and lists what was left out. What the user says comes first:
 * A search without a number ("Show me football predictions today") still shows every qualifying prediction.
 
 "Over/under", "overs" and "unders" mean every full-time goals line; "over/under 3.5" the sides of that line that are stored.
-NBA points totals are not among the operator's predictions, and it says so.
+NBA points totals are not among the operator's predictions, and it says so. Every other market that the app does not have
+(handicap, correct score, player props and more: `_UNSUPPORTED_MARKETS` in `parser.py`) is refused by name as well, never filled
+with other picks. Markets can also be left out: "5 legs, no double chance".
+
+**Ready requests.** The page starts with buttons such as "5 football legs today", "2 NBA legs tonight" and "10 odds"
+(`system_operator/ready.py`). Each is an ordinary request and is offered only when the pool has enough picks for it at that
+moment: for today, else for tomorrow, else for the next five days. A button never leads to an empty list.
+
+**Talking about a list.** Under a list the operator takes changes in words or with a tap: "without Belgium", "replace number 3",
+"2 more", "add Arsenal", "only wins", "tomorrow", "safer", "higher odds", "undo" (`system_operator/changes.py`). Fixed rules
+read them, no AI service.
+
+* Picks that still qualify stay, and the next ones in the system's own order take the free places. New ones are marked and named.
+* Several wishes in one sentence are followed one after the other: all of them or none. What is not clear is asked about, with
+  the answers as buttons, and the list stays as it was until then. "Number 3" is the third pick on the page. A change of more
+  than 300 letters, or a request of more than 2,000, is not read: it asks for fewer words.
+* What is said about a pick counts too. "Number 3 is locked", "SportyBet doesn't have Madrid" or "Madrid is too risky" brings another
+  pick in its place, "NBA is too risky" leaves the NBA out, and "number 3 is good" changes nothing. "I'm not sure about Madrid" is asked
+  about. "Everything except Belgium" leaves Belgium out; "nothing but Belgium" shows only Belgium. In a new request a remark like
+  "5 legs, draws are locked" is asked about: say it as "without draws". The app can't see what SportyBet has closed.
+* "Safer" raises the smallest chance of a pick (75%, 80%, 85%). "Higher odds" raises the smallest odds per pick (1.10, 1.25, 1.40,
+  1.60), and never gives a list that is worth less than before. No chance is changed.
+* The changes last as long as the visit. Nothing is saved; a saved request keeps its first text only.
+
+**A list of some odds.** "10 odds" takes the first picks that qualify, in the system's own order, until together they are worth 10:
+each with its stored price, or with 1 divided by its chance when it has none. It never searches for a better fit. NBA picks
+without a stored price are left out.
+
+**The time of day.** "This evening", "tonight", "after 6pm" or "between 3pm and 6pm", in Ghana time (`system_operator/hours.py`).
+"Tonight" reaches to six in the morning, because American games start that late. The Builder has the four parts of the day as a
+filter, "Kick-off, Ghana time" (`DAY_PARTS` in `nba_edge/accumulator.py`).
+
+**College basketball in a request** is listed only when it is named: "5 college over/under picks". These picks start at a chance of
+65%, as with the Builder's tap. College winners are listed only when they are named too, because SportyBet locks most of them.
 
 **Teams and leagues in a request.** The operator reads them (`system_operator/names.py`): "5 Premier League legs", "Show me
 Everton predictions", "Lakers picks", "Arsenal vs Chelsea", "5 legs from Spain", "3 Premier League and 2 La Liga legs", "10
@@ -375,8 +408,9 @@ model version) comes last.
 started. What stays out is listed with the reason. Legs from before stay, unless "Use only these" is tapped, and the last tap
 can be undone. Picks that failed a check have no button. Nothing is saved: that is still done in the Builder.
 
-**Fill my slip** (3, 5 or 10 legs) takes the most likely selections of the Builder's list, one per match and from different
-leagues: the best of each league, then each league's second best. It leaves out the college winners that SportyBet probably
+**Fill my slip** (3, 5 or 10 legs) takes the strong football favourites to win of the Builder's list (stored odds 1.10 to 1.49,
+`STRONG` in `nba_edge/accumulator.py`) and then its most likely selections, one per match and from different leagues: the best of
+each league, then each league's second best. It leaves out the college winners that SportyBet probably
 locks, never removes a picked leg, and says so when the list has fewer. The percentage on each button multiplies the stated
 chances. Beside them the Builder says how often such football picks won on past matches.
 

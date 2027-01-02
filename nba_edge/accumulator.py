@@ -76,6 +76,16 @@ def kind(sport, side) -> str:
     return str(sport)
 
 
+# the parts of the day by the hour of the start in Ghana, in the order they are shown; NBA and college games start at night
+DAY_PARTS = {"Morning": (6, 12), "Afternoon": (12, 18), "Evening": (18, 24), "Night": (0, 6)}
+
+
+def day_part(times: pd.Series) -> pd.Series:
+    """The part of the day (``DAY_PARTS``) in which each start falls."""
+    names = {hour: name for name, (a, b) in DAY_PARTS.items() for hour in range(a, b)}
+    return pd.to_datetime(times, utc=True).dt.tz_convert(GH).dt.hour.map(names)
+
+
 def _saved_goals(db_path) -> dict:
     """{(league, game_id, market): the latest saved, unsettled goals prediction} (``goals_predictions``)."""
     from nba_edge.leagues.goals import saved_predictions

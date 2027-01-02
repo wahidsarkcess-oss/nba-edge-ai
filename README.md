@@ -354,6 +354,13 @@ One application and one database serve two experiences (`nba_edge/access.py`):
   Every statistic shows its sample size; missing data is shown as "–", never 0. Research notes are stored outside
   the database (`research_notes.json` on the private data store, or `data/` locally).
 
+### AI System Operator
+
+A page that lists the app's own stored picks on request, typed or with a button (`app_pages/ai_operator.py`,
+`nba_edge/system_operator/`): "5 football legs today", "10 odds", "5 legs without Belgium". The list can then be changed in
+words: "replace number 3", "2 more", "undo". Fixed rules read the text, no AI service. The operator makes no pick of its
+own, saves no slip and books nothing. Details: `docs/CLOUD_DEPLOYMENT.md`.
+
 | Area | File | What it does |
 |---|---|---|
 | Input gate | `daily.input_readiness` | Refuses to predict (manual and scheduled paths) when a finished game is not imported or either team still has an earlier unplayed game. |

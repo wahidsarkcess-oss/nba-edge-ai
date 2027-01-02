@@ -402,7 +402,9 @@ _VOCAB = frozenset(
     settled came come lost lose losing pending stated all_time page pages section sections tab show explain covers cover covered
     ways twice eight eleven thirteen fourteen sixteen seventeen eighteen nineteen eighty ninety seventy sixty forty thirty
     asap both_teams score_first teams team league leagues cup country countries division nba ncaa ncaab nfl nhl mlb hockey tennis baseball
-    cricket rugby volleyball corner corners card cards booking bookings handicap handicaps asian spread spreads halves quarter
+    cbb cricket rugby volleyball corner corners card cards booking bookings handicap handicaps asian european spread spreads halves quarter
+    exact scorer scorers goalscorer goalscorers anytime clean sheet sheets nil multigoal multigoals target shot shots offside offsides
+    prop props assists rebounds pointers
     quarters overtime extra penalties penalty yellow lineup lineups injury injuries news starters accrual unders ods
     repeated repeat clear cleared clearing delete deleted deleting removed removing erased phone rid trashed binned lost gone wiped missing
     old save saving somewhere abeg nor abi charlie boss chief pal mate dude folks dear quickly solid juicy fire random fresh fold
@@ -414,7 +416,7 @@ _JOIN = r"(?:and|or|plus|&|/|\+|with|nor)"
 _VERSUS = r"(?:vs?\.?|versus|against|@|x|-|\u2013)"
 _LEFT_OUT = (
     r"\b(?:excluding|exclude|except(?:\s+for)?|without|skip(?:ping)?|avoid|ignor(?:e|ing)|minus|not|no|don'?t\s+want|"
-    r"nothing|other\s+than|apart\s+from|leave\s+out|leaving\s+out|remove)\s+(?:(?:any(?:thing)?|the|from|in|with|"
+    r"nothing|other\s+than|apart\s+from|leave\s+out|leaving\s+out|remove)\s+(?:(?:any(?:thing)?|more|the|from|in|with|"
     r"involving|of|all|include|including|picks?|legs?|games?|matches|teams?|for)\s+){0,3}$"
 )
 
@@ -519,6 +521,7 @@ class Catalog:
     national: dict  # country words -> "nations:Spain"
     longest: int
     spellings: tuple[str, ...]  # for "Did you mean ...?"
+    near: tuple = ()  # rows of a list being changed: of several teams with one name, the one that is in it is meant
 
 
 def _short_forms(name: str) -> list[tuple[tuple[str, ...], int]]:
@@ -915,10 +918,14 @@ def read(text: str, cased: str | None = None, sports: Iterable[str] = (), cat: C
             m.kind, m.start, m.text = "other", a, " ".join((r.cased or text)[a : m.end].split())
             unknown.remove((a, b, _as_name))
     _nations(r, ms, cat)
+    for m in ms if cat.near else ():
+        if m.kind == "team" and len(m.options) > 1:
+            m.options = tuple(t for t in m.options if any(plays(t, row) for row in cat.near)) or m.options
     left = False
     for i, m in enumerate(ms):
         lead = re.search(_LEFT_OUT, text[: m.start])
-        joined = i > 0 and re.fullmatch(rf"[,\s]*{_JOIN}?(?:\s*the)?", r.gap(ms[i - 1].end, m.start)) is not None
+        # "without Arsenal, Everton and Leeds", "without Arsenal vs Everton"
+        joined = i > 0 and re.fullmatch(rf"[,\s]*(?:{_JOIN}|{_VERSUS})?(?:\s*the)?", r.gap(ms[i - 1].end, m.start)) is not None
         after = re.match(_LEFT_OUT_AFTER, text[m.end :])
         gone = after is not None and (
             after.group("off") or re.search(r"\b(?:take|leave|leaving|taking)\s+(?:the\s+)?$", text[: m.start])
