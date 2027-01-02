@@ -2,6 +2,8 @@
 only; the page's own conversation is played through the same functions (``engine.talk_about``, ``change`` and ``drawn``)."""
 
 import re
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
@@ -463,3 +465,61 @@ def test_a_question_about_one_of_two_wishes(games):
     assert t.kept["pending"]["choices"] == ["no draws and add 1 from Spain", "no draws and only 1 from Spain"]
     assert t.say(t.kept["pending"]["choices"][0]).list == "Barcelona Madrid Brugge Inter Everton Valencia"
     assert t.c.not_markets == ("draw",)
+
+
+READ_THEM = """
+import pandas as pd
+from nba_edge.system_operator import changes as CH, parser as P
+c = P.parse("Give me 2 legs today").constraints
+rows = [{"key": f"epl:{i}:home", "match_key": f"epl:{i}", "sport": "Soccer", "competition": "England - Premier League", "match": m,
+         "t": pd.Timestamp("2026-12-19T20:00Z"), "market": "Home win", "side": "home", "prob": .8, "price": 1.3}
+        for i, m in enumerate(("Arsenal vs Leeds", "Everton vs Fulham"), 1)]
+for words in ("and", "please and", "i want to", "one second", "one the last", "ones and", "list and", "the", "a", "no", "without", "more", "to",
+              "3 to 5", "instead of", "over", "1.5", "add", "2 more", "no draws and", "not the", "from 6 to 9pm"):
+    for end in ("", "xyzzy"):
+        text = (words + " ") * (CH.LONGEST // (len(words) + 1) - 3) + end
+        P.parse(text), CH.is_change(text)
+        for step in CH.steps(text):
+            CH.is_question(step), CH.read(step, c, rows)
+print("read")
+"""
+
+
+def test_no_text_keeps_the_app_busy():
+    """Sixty times "and" once took for ever, and the app would have stood still for everyone. It is read in a process of its own, so that
+    such a text cannot hold up the tests."""
+    got = subprocess.run([sys.executable, "-c", READ_THEM], cwd=ROOT, capture_output=True, text=True, timeout=90, check=False)
+    assert got.stdout.strip() == "read", got.stderr[-800:]
+
+
+def test_a_very_long_text_is_refused_at_once(games):
+    t = _Talk(games, FIVE).say("add Arsenal and " * 500)
+    assert t.ask.startswith("That is too long for a change.") and t.list == "Barcelona Madrid Brugge Inter Everton"
+    t = _Talk(games, FIVE).say("more")
+    assert "How many more?" in t.ask
+    assert t.say("2 and " * 500).ask.startswith("That is too long for a change.")
+
+
+@pytest.mark.parametrize(("text", "want"), [
+    ("i want to replace the second one", "Barcelona Brugge Inter Everton Anderlecht"), ("i want you to remove the second one", "Barcelona Brugge Inter Everton"),
+    ("remove the first one and the last one", "Madrid Brugge Inter"), ("remove the first one and two", "Brugge Inter Everton"),
+    ("please and now also add Arsenal", "Barcelona Madrid Brugge Inter Everton Arsenal"), ("the second one is postponed", "Barcelona Brugge Inter Everton Anderlecht")])
+def test_polite_words_and_ordinal_numbers(games, text, want):
+    t = _Talk(games, FIVE).say(text)
+    assert (t.list, t.ask) == (want, None)
+
+
+@pytest.mark.parametrize(("text", "want"), [
+    ("Belgium instead of Spain", "Brugge Inter Everton Anderlecht"),                      # a third one from Belgium does not qualify
+    ("La Liga instead of Belgium", "Barcelona Madrid Inter Everton Valencia"), ("evening games instead of afternoon", "Barcelona Madrid Inter Everton Anderlecht"),
+    ("i want two more", "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal"), ("i want to add one from Spain", "Barcelona Madrid Brugge Inter Everton Valencia")])
+def test_one_thing_for_another(games, text, want):
+    t = _Talk(games, FIVE).say(text)
+    assert (t.list, t.ask) == (want, None)
+
+
+def test_one_thing_for_another_that_changes_nothing(games):
+    t = _Talk(games, FIVE).say("5 legs instead of 7")
+    assert t.ask == "The list is like that already, so nothing was changed." and t.kept["history"] == []
+    assert _Talk(games, FIVE).say("1.4 odds instead of 1.25").ask == "Should odds of 1.4 be a minimum or a maximum, and per selection or combined?"
+    assert _Talk(games, FIVE).say("over 1.5 instead of wins").list == "Barcelona Madrid Brugge Inter Everton"                       # none is stored

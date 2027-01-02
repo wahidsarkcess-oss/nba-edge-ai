@@ -36,6 +36,7 @@ STEPS = ((1.10, 0.85), (A.MIN_ODDS, 0.75), (1.40, 0.60), (1.60, 0.50))
 SAFER = (0.75, 0.80, 0.85)
 # what a list of "10 odds" can go by instead, for "higher odds" and "safer"
 REACH = (2, 3, 5, 10, 20, 50, 100)
+LONGEST = 300                              # letters of a change
 
 
 @dataclass
@@ -79,7 +80,7 @@ _LIST_WORD = r"(?:it|this|that|them|these|those|the\s+(?:whole\s+)?list|the\s+sl
 _NOT_COUNT = r"(?!\s*(?:%|\.\d|:|odds?\b|goals?\b|days?\b|hours?\b|am\b|pm\b|o'?clock\b|points?\b|percent\b))"
 _MARK = r"(?:numbers?|nos?\b\.?|nr\.?|#)"
 _PLACE = (rf"(?:(?:{_MARK}|picks?|legs?|games?|match(?:es)?|selections?|tips?|bets?|the)\s*)*"
-          rf"(?:{_ORD}(?:\s+ones?\b(?!\s+and\b))?|{_CARD})\b{_NOT_COUNT}")
+          rf"(?:{_ORD}(?:\s+ones?\b(?!\s+and\b))?+|{_CARD})\b{_NOT_COUNT}")        # "second one" is one place, never also "second" and "one"
 _PLACES = rf"{_PLACE}(?:(?:\s*(?:&|\+|/|-|\band\b|\bor\b|\bto\b)\s*|\s+){_PLACE})*(?:\s+{_NOUN}\b)?"
 _OTHER_ONE = (r"(?:(?:an?|the|some|any)\s+)?(?:another|other|others|new|different|next|else|something|anything|fresh)\b(?:\s+(?:else|"
               rf"{_NOUN}))*")
@@ -105,8 +106,10 @@ _FEW = rf"(?:(?:make\s+it|a\s+few|some|with)\s+)*(?:fewer|less|shorter|smaller)(
 # a wish that is worded as a question
 _ASKS_FOR = r"(?:(?:how|what)\s+about|(?:is|are)\s+there|do\s+you\s+have|have\s+you\s+got|(?:can|could|may)\s+(?:i|we)\s+(?:get|have|see))"
 _FILLER = (rf"(?:{_ASKS_FOR}|please|pls|plz|ok(?:ay)?|now|then|so|and|but|hey|hi|thanks?|thank\s+you|instead|for\s+me|give\s+me|show\s+me|get\s+me|"
-           r"send\s+me|find\s+me|can\s+you|could\s+you|would\s+you|i(?:'d)?\s+(?:want|need|would\s+like|like)(?:\s+(?:you\s+)?to)?|let'?s|try|"
+           r"send\s+me|find\s+me|can\s+you|could\s+you|would\s+you|i(?:'d)?\s+(?:want|need|would\s+like|like)(?:\s+you\s+to)?|let'?s|try|"
            rf"make|just|only|it|this|that|them|these|those|same|the|a|an|to|with|in|of|all|list|slip|too|as\s+well|also|(?!one\b){_NOUN})")
+# a text of such words only. Every word can be read in one way and is not tried again: else a text of 60 times "and" would take for ever
+_ONLY_FILLER = rf"\s*+(?:(?:{_FILLER})\b\s*+)*+"
 # nothing to change
 _FINE = (r"(?:(?:that'?s|this\s+is|it'?s|looks?|sounds?|very|all|so|the|well|ok(?:ay)?|fine|good|great|nice|cool|perfect|super|excellent|alright|right|"
          r"thanks?|thank\s+you|thx|cheers|sure|yes|yeah|no|nope|done|same|never\s*mind|nothing|it|job|much|lot|now|again)\b\s*)+|"
@@ -212,13 +215,15 @@ def steps(text: str, pending: dict | None = None) -> list[str]:
     -> ["without Belgium", "2 more"], "tomorrow but safer" -> ["tomorrow", "safer"]. Parts that are one wish stay together: "only NBA and
     La Liga", "2 more, tomorrow", "without Belgium and add Arsenal"."""
     raw = " ".join(str(text or "").split())
+    if len(raw) > LONGEST:                                           # ``read`` says so
+        return [raw]
     raw = (pending and _answered(raw, pending)) or raw
     if re.search(_OWN_SLIP, _clean(raw)):
         return [raw]
     at, a = [], 0
     for m in [*re.finditer(r"[,;&+]|\b(?:and|but|then)\b", raw, flags=re.IGNORECASE), None]:
         b = m.start() if m else len(raw)
-        if re.fullmatch(rf"(?:(?:{_FILLER})\s*)*", _clean(raw[a:b])) is None:
+        if re.fullmatch(_ONLY_FILLER, _clean(raw[a:b])) is None:
             at.append((a, b))
         a = m.end() if m else b
     out: list[tuple[int, int, str]] = []
@@ -1243,6 +1248,8 @@ _YES = r"(?:yes|yeah|yep|yh|y|sure|ok(?:ay)?|correct|right|exactly)(?:\s+please)
 def _answered(raw: str, pending: dict) -> str | None:
     """A short answer to the last question, put into the text it was asked about: "2" after "How many more?" is "2 more". Empty when
     the answer is no; None when the text is something else."""
+    if len(raw) > LONGEST:
+        return None
     s, kind, asked = _clean(raw), pending.get("kind"), pending.get("text", "")
 
     def fill(answer) -> str:
@@ -1278,7 +1285,7 @@ def read(text: str, c: C.Constraints, shown: list[dict], names: NM.Catalog | Non
         raw = full
     if not raw:
         return Change(ask=f"Say what to change. {HINT}")
-    if len(raw) > 300:
+    if len(raw) > LONGEST:
         return Change(ask=f"That is too long for a change. {HINT}")
     if re.search(_OWN_SLIP, _clean(raw)) and not re.match(_NOT_HERE, _bare(raw)):
         return Change(ask="This changes the list above, not a slip you saved. Saved slips are on My Slips, and the operator only reads them.")
@@ -1369,7 +1376,7 @@ def _parts_of(w: _Working, raw: str, names, shown: list[dict]) -> None:
             and not (re.fullmatch(_ADD, m["verb"]) and m["verb"] != "add" and not t.s[m.end():].strip())]
     edges = [0, *(m.start() for m in cuts), len(t.s)]
     if head := t.s[edges[0]:edges[1]].strip():
-        if re.fullmatch(rf"(?:{_FILLER}|and|\s)+", head) is None:
+        if re.fullmatch(_ONLY_FILLER, head) is None:
             _plain(w, _slice(t, edges[0], edges[1]), names, shown, raw)
         elif not cuts:
             raise _nothing(_slice(t, edges[0], edges[1]), raw, w.rows)
