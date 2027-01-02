@@ -18,7 +18,7 @@ from nba_edge.system_operator import knowledge as K
 from nba_edge.system_operator import names as NM
 from nba_edge.system_operator import parser as P
 from nba_edge.system_operator import proposal as PR
-from nba_edge.system_operator import ready as RY
+from nba_edge.system_operator import ready as RY  # noqa: F401 - the page reads it from here
 from nba_edge.system_operator import saved as SV
 
 API = 7   # interface version; must equal freshness.EXPECTED_API (see freshness.py)
@@ -209,9 +209,11 @@ def _left(c: C.Constraints, before: C.Constraints, p: PR.Proposal, rows: list[di
             if len(why) and why["reason_code"].iloc[0] in limits:
                 wished.add(r["key"])
                 continue
-            reasons.setdefault(why["reason"].iloc[0] if len(why) else "The app has no pick for it any more.", []).append(N.row(r)["match"])
+            reasons.setdefault(why["reason"].iloc[0] if len(why) else "It has started." if pd.Timestamp(r["t"]) <= p.now else
+                               "The app has no pick for it any more.", []).append(N.row(r)["match"])
     out = [f"{_few(names)} {'is' if len(names) == 1 else 'are'} out: "
-           + (why if len(names) == 1 else re.sub(r"\bit\b(?=\.| any more)", "them", why)) for why, names in list(reasons.items())[:3]]
+           + (why if len(names) == 1 else re.sub(r"\bit\b(?=\.| any more)", "them", why).replace("It has started.", "They have started."))
+           for why, names in list(reasons.items())[:3]]
     if more := sum(map(len, list(reasons.values())[3:])):
         out.append(f"{more} more {'is' if more == 1 else 'are'} out. The reasons are under 'Excluded' below.")
     others = list(dict.fromkeys(N.row(r)["match"] for r in gone if r["key"] not in c.keep or r["key"] in wished))

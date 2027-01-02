@@ -1,0 +1,95 @@
+"""AI System Operator: markets that the app does not have are refused by name, never filled with other picks, and markets can be left
+out of a request ("no double chance"). The reading of texts only; nothing here needs a database."""
+
+import pytest
+
+from nba_edge.system_operator import parser as P
+
+
+@pytest.mark.parametrize(("name", "texts"), [
+    ("Handicap", ("Give me 5 football handicap legs", "Give me 5 NBA handicap picks", "Give me 5 NBA spreads", "Give me 5 Asian handicap legs",
+                  "Give me 5 picks against the spread", "Give me 5 college point spreads")),
+    ("Correct score", ("Give me 5 football correct score legs", "Give me 5 exact score picks")),
+    ("Odd or even", ("Give me 5 odd/even picks", "Give me 5 football legs odd or even")),
+    ("Win either half", ("Give me 5 football legs win either half",)),
+    ("Second half", ("Give me 5 football second half picks", "Give me 5 football legs highest scoring half")),
+    ("Clean sheet", ("Give me 5 football clean sheet picks", "Give me 5 football legs win to nil")),
+    ("Goalscorer", ("Give me 5 football goalscorer picks", "Give me 5 anytime scorer legs", "Give me 5 first goal scorer picks")),
+    ("Multigoal", ("Give me 5 football multigoals", "Give me 5 multi-goal legs")),
+    ("1UP or 2UP", ("Give me 5 football legs 2up", "Give me 5 1UP legs")),
+    ("Shots on target", ("Give me 5 football shots on target legs",)),
+    ("Offside", ("Give me 5 football offsides",)), ("Penalty", ("Give me 5 football penalty legs",)),
+    ("Player prop", ("Give me 5 NBA player props", "Give me 5 player points picks", "Give me 5 NBA double double legs")),
+    ("Quarter", ("Give me 5 NBA quarter winners", "Give me 5 NBA first quarter picks")),
+    ("Both Teams To Score: No", ("Give me 5 NG legs",)), ("Corners", ("Give me 5 legs corners",)),
+])
+def test_a_market_the_app_does_not_have_is_refused_by_name(name, texts):
+    """Until now most of these gave the ordinary picks, without a word that the market was not understood."""
+    for text in texts:
+        r = P.parse(text)
+        assert not r.ok, text
+        assert r.clarification.startswith(f"{name} is not a market in the stored predictions, so no selections can be given for it and no "
+                                          "other market was used instead."), (text, r.clarification)
+        assert "refers to" not in r.clarification, text                                      # the number beside it is understood
+
+
+@pytest.mark.parametrize("text", ["Give me 4 legs where the favourite cleared the spread", "Give me 5 picks from the quarter finals",
+                                  "Give me 5 football legs under 5.5 goals", "Give me 5 legs with the best odds"])
+def test_words_that_only_look_like_such_a_market(text):
+    assert "is not a market" not in (P.parse(text).clarification or "")
+
+
+def test_totals_are_another_word_for_over_under():
+    def markets(text):
+        r = P.parse(text)
+        assert r.ok, r.clarification
+        return r.constraints.markets
+    assert markets("Give me 5 football totals") == markets("Give me 5 football total goals picks") == ("over_under",)
+    assert markets("Give me 5 college totals") == markets("Give me 5 college total points picks") == ("points",)
+    for text in ("Give me 5 legs over 2.5 total goals", "Give me 5 picks with total goals over 2.5"):       # only the line that is named
+        assert markets(text) == ("goals_o25",)
+    for text in ("Give me 5 NBA totals", "Give me 5 NBA total points picks", "Show me NBA points totals"):
+        assert P.parse(text).clarification.startswith(P.NBA_TOTALS), text
+
+
+def test_the_first_half_has_one_line():
+    for text in ("Give me 5 football first half picks", "Give me 5 NBA first half winners", "Show me first half picks"):
+        assert P.parse(text).clarification.startswith("First-half picks are only over 0.5 goals."), text
+    for text in ("Give me 4 first half over 0.5 goals legs", "Give me 4 first half over under picks"):
+        assert P.parse(text).constraints.markets == ("goals_h1o05",), text
+
+
+@pytest.mark.parametrize(("text", "market"), [
+    ("Give me 5 GG legs", "btts"), ("Give me 5 legs GG", "btts"), ("Give me 5 legs wins", "win"), ("Give me 5 legs only wins", "win"),
+    ("Give me 5 match winners", "win"), ("Give me 5 over 1.5 legs", "goals_o15"),
+])
+def test_markets_by_their_usual_names(text, market):
+    c = P.parse(text).constraints
+    assert (c.markets, c.count) == ((market,), 5)
+
+
+@pytest.mark.parametrize(("text", "out"), [
+    ("Give me 5 legs no double chance", ("double_chance",)), ("Give me 5 legs without draws", ("draw",)), ("Give me 5 legs no overs", ("overs",)),
+    ("Give me 5 legs without over 1.5", ("goals_o15",)), ("Give me 5 legs no under 5.5 goals", ("goals_u55",)), ("Give me 5 legs without wins", ("win",)),
+    ("Give me 5 college legs no overs", ("points_over",)), ("Give me 5 legs excluding GG", ("btts",)),
+])
+def test_markets_to_leave_out(text, out):
+    r = P.parse(text)
+    assert r.ok, r.clarification
+    assert (r.constraints.not_markets, r.constraints.count) == (out, 5)
+
+
+def test_what_cannot_be_left_out_is_said():
+    for text, says in (("Give me 5 over 1.5 legs without over 1.5", "both asked for and left out"),
+                       ("Give me 5 legs no college winners", "Winners can only be left out all together."),
+                       ("Give me 5 legs not tomorrow", "I can't leave out a day or a time of day."),          # not read as "tomorrow"
+                       ("Give me 5 legs no evening games", "I can't leave out a day or a time of day.")):
+        assert says in P.parse(text).clarification, text
+    assert P.parse("Give me 5 legs no odds below 1.3").constraints.min_odds == 1.3
+    assert P.parse("Give me 5 legs not before 6pm").constraints.clock[0] == 18 * 60
+
+
+def test_numbers_for_each_country():
+    c = P.parse("Give me 2 from Italy and 2 from Spain").constraints
+    assert (c.count, c.name_counts) == (4, (("league:serie_a+serie_b", 2), ("league:laliga+laliga2", 2)))
+    assert P.parse("Give me 5 legs without Arsenal vs Everton").constraints.not_teams == ("epl:Arsenal", "epl:Everton")

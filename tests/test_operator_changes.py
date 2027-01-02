@@ -1,7 +1,6 @@
 """AI System Operator: changes to the list on the page ("without Belgium", "replace number 3", "2 more", "undo"). Made-up games
 only; the page's own conversation is played through the same functions (``engine.talk_about``, ``change`` and ``drawn``)."""
 
-import json
 import re
 from datetime import UTC, datetime, timedelta
 
@@ -12,7 +11,6 @@ from nba_edge import accumulator as A
 from nba_edge.system_operator import changes as CH
 from nba_edge.system_operator import constraints as C
 from nba_edge.system_operator import engine as E
-from nba_edge.system_operator import names as NM
 from nba_edge.system_operator import parser as P
 from tests.test_college_over_under import _put
 from tests.test_system_operator import NOW, ROOT, _seed_fixtures, db  # noqa: F401 - the fixture

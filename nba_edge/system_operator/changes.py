@@ -202,7 +202,7 @@ def is_change(text: str) -> bool:
     s = re.sub(r"^(?:(?:please|pls|ok(?:ay)?|now|and|then|but|so|can\s+you|could\s+you)\s+)+", "", s)
     more = rf"(?:give\s+me\s+|show\s+me\s+)?(?:another\b|{_CARD}\s+(?:more|less|fewer|extra)\b(?!\s+than))"
     own = r"\b\d{1,2}\s*-?\s*(?:legs?|folds?|picks?|selections?)\b"         # "remove NBA and give me 5 legs" is a request
-    return re.match(more, s) is not None or not re.search(own, s) and (re.match(
+    return (re.match(more, s) or re.match(_SOME_MORE, s)) is not None or not re.search(own, s) and (re.match(
         rf"(?:{_REPLACE}|{_REMOVE}|{_KEEP}|{_WITHOUT}|no|not|add|also|make\s+(?:it|this|that|them))\b", s) or
         re.search(rf"\b(?:{_INSTEAD})\b", s)) is not None
 
