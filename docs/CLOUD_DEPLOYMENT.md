@@ -362,6 +362,9 @@ read them, no AI service.
 * Picks that still qualify stay, and the next ones in the system's own order take the free places. New ones are marked and named.
 * Several wishes in one sentence are followed one after the other: all of them or none. What is not clear is asked about, with
   the answers as buttons, and the list stays as it was until then. "Number 3" is the third pick on the page.
+* What is said about a pick counts too. "Number 3 is locked", "SportyBet doesn't have Madrid" or "Madrid is too risky" brings another
+  pick in its place, "NBA is too risky" leaves the NBA out, and "number 3 is good" changes nothing. "I'm not sure about Madrid" is asked
+  about. "Everything except Belgium" leaves Belgium out; "nothing but Belgium" shows only Belgium.
 * "Safer" raises the smallest chance of a pick (75%, 80%, 85%). "Higher odds" raises the smallest odds per pick (1.10, 1.25, 1.40,
   1.60), and never gives a list that is worth less than before. No chance is changed.
 * The changes last as long as the visit. Nothing is saved; a saved request keeps its first text only.

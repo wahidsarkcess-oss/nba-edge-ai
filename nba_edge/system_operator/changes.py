@@ -29,6 +29,7 @@ from nba_edge.system_operator import parser as P
 SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # this file as imported (freshness.py)
 
 EXAMPLES = ("without Belgium", "replace number 3", "2 more", "add Arsenal", "tomorrow", "higher odds")
+SAID = ("number 3 is locked",)                   # shown with them on the page and in its help: for a match that SportyBet has closed
 HINT = "Try for example " + ", ".join(f"'{e}'" for e in EXAMPLES[:-1]) + f" or '{EXAMPLES[-1]}'."
 # "higher odds": the Accumulator Builder's smallest odds per pick, and the highest minimum chance that leaves room for them
 STEPS = ((1.10, 0.85), (A.MIN_ODDS, 0.75), (1.40, 0.60), (1.60, 0.50))
@@ -176,18 +177,25 @@ _NO_MORE = (rf"(?:(?:please|no|but|and|i)\s+)*{P.NEVER}\s+(?:(?:add|include|give
 _IS = r"(?:'s|'re|\s+(?:is|are|was|were|looks?|seems?|sounds?))"
 _VERY = r"(?:(?:all|too|very|so|really|quite|pretty|just|simply|much|way|far|still|that|a\s+(?:bit|little))\s+)*"
 _THERE = r"(?:on|in|at)\s+(?:sporty(?:\s*bet)?|it|there|(?:the|my)\s+app)"
+_SHUT = r"(?:locked|closed|suspended|blocked|unavailable|missing|removed)"
 _GOOD = (rf"{_IS}\s+(?:{_VERY}(?:fine|good|ok(?:ay)?|great|nice|perfect|cool|safe|sure|likely|solid|strong|"
-         rf"a\s+(?:good|great|safe|nice)\s+(?:one|{_NOUN}))|not\s+{_VERY}(?:risky|dangerous|bad))(?:\s+(?:too|as\s+well|for\s+me))?")
-_LOCKED = (rf"(?:{_IS}|\s+(?:has|have|got))?(?:\s+(?:already|now|been|just|being))*\s+(?:locked|suspended|unavailable|missing|started|"
-           rf"kicked\s+off|finished|not\s+(?:there|available|found|listed|offered|{_THERE})|can(?:'?t|\s*not)\s+be\s+(?:found|played|booked|seen))"
-           rf"(?:\s+(?:yet|any\s*more|already|now|{_THERE}))*")
-_BAD = (rf"(?:{_IS}\s+(?:{_VERY}(?:risky|dangerous|unsafe|bad|weak|hard|difficult|tricky|unlikely)|"
-        rf"not\s+{_VERY}(?:good|great|safe|sure|likely|convincing)|not(?=\s*(?:$|[,;.!?])))|{_LOCKED})")
+         rf"a\s+(?:good|great|safe|nice)\s+(?:one|{_NOUN}))|(?:still\s+)?(?:open|available|{_THERE})|not\s+{_VERY}(?:risky|dangerous|bad|{_SHUT}))"
+         r"(?:\s+(?:too|as\s+well|for\s+me))?")
+_ALREADY = r"(?:already|(?:right\s+)?now)"
+_LOCKED = (rf"(?:(?:{_IS}|\s+(?:has|have|got))?(?:\s+(?:already|now|been|just|being|all))*\s+(?:{_SHUT}|started|kicked\s+off|finished|gr[ae]yed\s+out|"
+           rf"no\s+(?:odds|prices?|markets?)|not\s+(?:there|available|found|listed|offered|open|showing|shown|visible|playable|{_THERE})|"
+           rf"can(?:'?t|\s*not)\s+be\s+(?:found|played|booked|seen|added|picked|selected|opened))"
+           rf"(?:\s+(?:yet|any\s*more|already|(?:for\s+|right\s+)?now|at\s+the\s+moment|today|again|{_THERE}))*|"
+           # "start over" and "playing tonight" say nothing of the kind
+           rf"{_IS}(?:\s+{_ALREADY})*\s+(?:(?:over|gone|live|in\s+play)(?:\s+{_ALREADY})*|(?:(?<=already\s)playing|playing(?=\s+{_ALREADY}))(?:\s+{_ALREADY})*))")
+_BAD = (rf"(?:(?:{_IS}\s+(?:{_VERY}(?:risky|dangerous|unsafe|bad|weak|hard|difficult|tricky|unlikely)|"
+        rf"not\s+{_VERY}(?:good|great|safe|sure|likely|convincing)|not(?=\s*(?:$|[,;.!?])))|{_LOCKED})(?:\s+(?:too|as\s+well))?)")
 _VERBS = rf"(?:{_REPLACE}|{_REMOVE}|{_ADD}|{_KEEP}|{_WITHOUT}|give|show|make|no|not|{_CARD}\s+(?:more|less|fewer))"
-_APPROVED = (rf"(?!{_CARD}\s)(?:(?!(?:{_VERBS}|more|less|fewer|only|just|another|other|safer|higher|lower)\b)\S+\s+){{0,7}}?"
+_APPROVED = (rf"(?!{_CARD}\s|(?:no|none|nothing)\b)(?:(?!(?:{_VERBS}|more|less|fewer|only|just|another|other|safer|higher|lower)\b)\S+\s+){{0,7}}?"
              rf"(?!(?:{_VERBS}|more|less|fewer)\b)\S+?{_GOOD}")
 # texts that change nothing
-_NOTHING = (_LEFT_ALONE, _NO_MORE, _APPROVED)
+_NONE_BAD = rf"(?:nothing|none(?:\s+of\s+(?:them|these|those))?|no\s+{_NOUN})(?:{_IS})\s+{_VERY}(?:{_SHUT}|risky|dangerous|bad)"
+_NOTHING = (_LEFT_ALONE, _NO_MORE, _APPROVED, _NONE_BAD)
 _NOT_SURE = r"i'm not sure about (?P<what>\S.*)"
 
 # ---------------------------------------------------------------- what stays is named, and not what goes
@@ -210,15 +218,44 @@ _ONLY_THE_REST = rf"(?P<verb>{_REPLACE}|{_REMOVE})\s+{_REST}"
 
 # ---------------------------------------------------------------- what is said about a pick, and about the list
 _ENDS = r"(?=\s*(?:$|[,;.!?]|\b(?:and|but|so|then)\b))"
+_DAY = r"(?:today|tonight|tomorrow|(?:this|the)\s+(?:morning|afternoon|evening|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
 _IT = r"(?:it|they|this|that|these|those|there|(?:the|this|my|your)\s+(?:list|slip|acca|accumulator|picks|legs|games))\b"
 # the words of one wish before what is said about them
 _ABOUT = (rf"(?:^|(?<=[,;])|(?<=\band)|(?<=\bbut)|(?<=\bthen))\s*(?P<what>(?!(?:{_IT}|(?:the\s+)?odds|and|but|then|so|if|because)\b)"
           rf"(?:(?!\b(?:{_VERBS}|more|less|fewer|only|just|safer|higher|lower|but|then|because|since|if)\b)[^,;.!?]){{1,60}}?)")
 # "I can't find number 3", "SportyBet doesn't have Madrid"
 _WHAT = r"(?P<what>[^,;.!?]{1,60}?)"
+_SPORTY = r"(?:sporty(?:\s*bet)?|they)"
 _HAS_NOT = r"(?:(?:does|do|has|have)\s*n'?t|(?:does|do|has|have)\s+not|(?:has|have)\s+no)\s+(?:(?:have|show|offer|list|got)\s+)?"
-_MISSING = (rf"\b(?:i\s+)?(?:can(?:'?t|\s*not)|could(?:n't|\s+not))\s+(?:find|see)\s+{_WHAT}(?:\s+{_THERE})?{_ENDS}",
-            rf"\b(?:sporty(?:\s*bet)?|they)\s+{_HAS_NOT}{_WHAT}(?:\s+{_THERE})?{_ENDS}")
+_MISSING = (rf"\b(?:(?:{_SPORTY}|there)\s+(?:is|are|has|have)\s+)?no\s+(?:odds|prices?|markets?)\s+(?:for|on|at)\s+{_WHAT}(?:\s+{_THERE})?{_ENDS}",
+            rf"\b(?:i\s+)?(?:can(?:'?t|\s*not)|could(?:n't|\s+not))\s+(?:find|see|book|play|add|pick|select|choose|open|(?:bet|stake)\s+on)\s+{_WHAT}"
+            rf"(?:\s+{_THERE})?{_ENDS}",
+            rf"\b{_SPORTY}\s+(?:{_HAS_NOT}|(?:(?:has|have|already|just|now)\s+)*(?:locks?|{_SHUT})\s+){_WHAT}(?:\s+{_THERE})?{_ENDS}",
+            rf"\bnone\s+of\s+(?P<what>them|these|those)\s+(?:is|are)\s+(?:{_THERE}|there|available|open){_ENDS}")
+# "3, 5 and 7 are locked", "Madrid, Brugge and Inter are locked": all of them
+_WORD = (rf"(?!(?:{_VERBS}|more|less|fewer|only|just|safer|higher|lower|and|but|then|are|were|looks?|seems?|ha(?:ve|s)|not|can)\b)"
+         r"[^\W\d][\w'.-]*+")
+_ONE_NAME = rf"(?!{_DAY}\b){_WORD}(?:\s++{_WORD}){{0,4}}+"            # never gives a letter back: long texts stay quick to read
+_LISTED_UP = (rf"(?:{_MARK}\s*)?{_CARD}\b(?:(?:\s*,\s*(?:(?:and|&)\s+)?|\s*&\s*|\s+and\s+)(?:{_MARK}\s*)?{_CARD}\b)+(?={_BAD}{_ENDS})|"
+              rf"\b{_ONE_NAME}(?:\s*+,\s*+{_ONE_NAME})++(?:\s*+,)?+\s*+and\s++{_ONE_NAME}(?=\s+(?:are|were|look|seem|have|not|can)\b)"
+              rf"(?={_BAD}{_ENDS})")
+# "2 are locked", "some of them are not on SportyBet", "the locked ones": the app can't see which, so it asks. All of them: other picks
+_THEM = r"(?:them|these|those|the\s+(?:picks|legs|games|matches|selections))"
+_SOME_OF = (rf"(?:(?:{_CARD}|some|most|many|several|half|a\s+(?:few|couple|lot))(?:\s+of\s+{_THEM}|\s+{_NOUN}\b)|some|most|many|several|a\s+(?:few|couple|lot)|"
+            rf"{_CARD}(?=\s+(?:are|were|have|look|seem)\b))")
+_ALL_OF_THEM = rf"(?:(?:all|any)(?:\s+of)?(?:\s+{_THEM})?|every(?:thing|one)|they|{_THEM})"
+_NONE_GOOD = rf"(?:nothing|none(?:\s+of\s+{_THEM})?|no\s+{_NOUN}){_GOOD}"
+_ALL_BUT = (rf"{_ALL_OF_THEM}{_BAD}\s+{P._BUT}\s+(?P<stays>\S.*)", rf"{_ALL_OF_THEM}\s+{P._BUT}\s+(?P<stays>\S.*?)(?<!\bnot){_BAD}",
+            rf"{_SPORTY}\s+(?:only\s+(?:has|have)|(?:has|have)\s+only)\s+(?P<stays>\S.*)",
+            rf"only\s+(?P<stays>\S.*?){_IS}\s+(?:(?:still|now)\s+)*(?:open|available|there|{_THERE}|not\s+{_SHUT})(?:\s+{_THERE})?")
+# "SportyBet says 3 is locked", "also 3 is locked", "locked: 3 and 4", "3. Brugge is locked"
+_IT_SAYS = (rf"^(?:i\s+(?:think|see|guess|believe)|(?:{_SPORTY}|it|(?:the|my)\s+app)\s+(?:says?|shows?|(?:tells?|told)\s+me))(?:\s+that)?\s+"
+            rf"(?=.*(?:{_BAD}|{_GOOD}))")
+_ONLY_THESE = rf"\b(?:also|only|just)\s+(?=[^,;.!?]{{1,60}}?{_BAD}{_ENDS})"
+_NO_NAME = rf"(?!(?:and|or|to|is|are|has|have|dey|still|just|already|now|markets?|{_NOUN})\b)"
+_SHUT_ARE = rf"^(?:{_SHUT}|not\s+{_THERE})\s*:?\s*(?=(?:{_MARK}\s*)?\d)"
+_AND_NAME = (rf"(^|[,;&]\s*|\band\s+)(?:{_MARK}\s*(\d{{1,2}})\s*(?:[.):\u2013-]\s*|\(\s*|\s+)|(\d{{1,2}})\s*[.):\u2013-]\s*)"
+             rf"(?=[^\W\d]){_NO_NAME}([^,;.!?()]{{1,60}}?)(?:\s+to\s+win)?\)?(?={_BAD}{_ENDS})")
 # "number 3 is locked, replace it with Arsenal", "Madrid is too risky, give me another"
 _NO_GOOD = (rf"(?:(?:i\s+)?(?:{P.NEVER}\s+(?:want|like|need|trust)|hate|dislike)\s+(?P<no>[^,;.!?]{{1,60}}?)|"
             rf"(?P<what>(?:(?!\b(?:{_VERBS})\b)[^,;.!?]){{1,60}}?)(?:{_BAD}|\s+{_GONE}))")
@@ -227,7 +264,7 @@ _CHANGE_IT = (rf"^(?:{_NO_GOOD}{_AND}|(?P<place>{_PLACES})\s*[,;]\s*)(?:(?P<verb
 _ANOTHER = rf"^{_NO_GOOD}{_AND}(?:(?:give|show|get|find)\s+me|i\s+want|add|with)\s+{_OTHER_ONE}(?:\s+instead)?\s*$"
 # a reason: "replace number 3, it's too risky"
 _BECAUSE = (rf"(?<=\S)(?:{_AND}|\s+(?:because|since|as|cause|cos)\s+)(?:it|they|this|that|these|those)"
-            rf"(?:{_BAD}|{_GOOD}|{_IS}\s+{_VERY}(?:long|short|big|small|many|few|low|high))\s*$")
+            rf"(?:{_BAD}|{_GOOD}|{_IS}\s+{_VERY}(?:long|short|big|small|many|few|low|high)){_ENDS}")
 _ANY = r"[^,;.!?\d]{1,50}?"
 _RATHER = (rf"^(?:i\s+prefer|i'd\s+prefer|(?:i'd\s+|i\s+would\s+)?rather(?:\s+have)?)\s+(?P<new>{_ANY})\s+(?:to|than|over|instead\s+of)\s+(?P<old>{_ANY})\s*$",
            rf"^(?P<new>{_ANY}){_IS}\s+{_VERY}better\s+than\s+(?P<old>{_ANY})\s*$")
@@ -251,7 +288,6 @@ _TOO = {
     "more": (rf"(?:{_THE_LIST}(?:{_TOO_MUCH}(?:few|short|small){_OF_THEM}|not\s+(?:long|big|many)\s+enough|not\s+enough(?:\s+{_THINGS})?)|"
              rf"(?:extend|lengthen|expand)(?:\s+{_LIST_WORD})?)")}
 _HAS = r"(?:\b(?:there\s+(?:are|is)|(?:i|we|you|it|they)\s+(?:have|has|got|see|gave\s+me)|(?:it|that|this)'?s)\s+)?"
-_DAY = r"(?:today|tonight|tomorrow|(?:this|the)\s+(?:morning|afternoon|evening|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
 
 
 def _staying(text: str) -> str:
@@ -280,6 +316,22 @@ def _told(text: str) -> str:
     s = sub(r"\b(is|are|was|were)\s*n't\b", r"\1 not", text)
     for pattern in _MISSING:
         s = sub(pattern, r"\g<what> is locked", s)
+    s = sub(_IT_SAYS, "", s)
+    if re.fullmatch(_NONE_GOOD, s, flags=re.IGNORECASE):
+        return "other picks"
+    for pattern in _ALL_BUT:
+        if m := re.fullmatch(pattern, s, flags=re.IGNORECASE):
+            stays, several = m["stays"], re.search(r"\b(?:are|were|have)\b|'re\b", s, flags=re.IGNORECASE)
+            how_many = re.fullmatch(_SOME_OF, stays, flags=re.IGNORECASE) or (re.fullmatch(_CARD, stays, flags=re.IGNORECASE) and (several or not stays.isdigit()))
+            return "replace the others" if how_many else f"replace everything except {stays}"                 # "only 2 are open": which ones?
+    s = sub(_SHUT_ARE, "without ", sub(_ONLY_THESE, "", s))
+    s = sub(rf"\bno\.?\s*(?=\d{{1,2}}\b[^;.!?]{{0,40}}?{_BAD}{_ENDS})", "number ", s)                       # "no. 3 is locked"
+    s = sub(_AND_NAME, lambda m: f"{m[1]}number {m[2] or m[3]} {m[4]}", s)
+    s = sub(_LISTED_UP, lambda m: re.sub(r"\s*,\s*(?:(?:and|&)\s+)?", " and ", m[0]), s)
+    if re.fullmatch(rf"{_ALL_OF_THEM}{_LOCKED}", s, flags=re.IGNORECASE):
+        return "other picks"
+    s = sub(rf"(?:^|(?<=[,;])|(?<=\bbut))\s*{_SOME_OF}{_LOCKED}{_ENDS}", " without those legs", s).strip()
+    s = sub(rf"\b(?:the\s+)?{_SHUT}\s+(?:ones|picks|legs|games|matches|selections)\b", "those legs", s)
     s = sub(rf"^(?:if\s+(?=.*{_BAD})|(?:what|how)\s+about\s+(?={_PLACES}\s*\??$))", "", s)
     s = sub(_BECAUSE, "", s)
     if m := re.match(_CHANGE_IT, s, flags=re.IGNORECASE):
@@ -304,14 +356,16 @@ def _told(text: str) -> str:
     s = sub(rf"(^|[,;]\s*|\b(?:and|but|so)\s+)({_CARD})(?:\s+{_NOUN})?{_IS}\s+(?:enough|plenty){_ENDS}", r"\1make it \2", s)
     s = sub(rf"^({_DAY}){_GOOD}$", r"\1", s)
     also = rf"(?:{_AND}(?P<also>(?:(?!\b(?:{_VERBS})\b)[^,;.!?]){{1,40}}?)(?:{_IS})?\s+(?:too|as\s+well|also){_ENDS})?"
-    s = sub(rf"{_ABOUT}{_BAD}{_ENDS}{also}", lambda m: f"{before(m)}without {m['what']}{' and ' + m['also'] if m['also'] else ''}", s)
+    named = rf"\s*{_MARK}\s*{_CARD}\s+{_NO_NAME}[^\W\d]"                                         # "number 3 Brugge": both have to fit
+    s = sub(rf"{_ABOUT}{_BAD}{_ENDS}{also}", lambda m: f"{before(m)}{'replace' if re.match(named, m['what'], flags=re.IGNORECASE) else 'without'} "
+            f"{m['what']}{' and ' + m['also'] if m['also'] else ''}", s)
     return sub(rf"(?<=\d){_AND}without\s+(?={_MARK}\s*{_CARD}\b)", " and ", s)                  # "without number 3, without number 4"
 
 
 def _plainer(text: str) -> str:
     """A text in fewer ways of saying it: what is not wanted as "no ..." or "without ..." (``parser.plainly``), "take ... out" as "remove
     ...", and "I want ...", "show me ..." or "take ..." as "give me ..."."""
-    if re.fullmatch(_NO_MORE, _clean(text)):
+    if re.fullmatch(rf"{_NO_MORE}|{_NONE_BAD}", _clean(text)):
         return text
     s = P.plainly(_staying(_told(" ".join(text.replace("\u2019", "'").split()))))
     s = re.sub(r"\bi\s+(?:only|just)\s+(?:want|need|like|love)\b|\bi\s+(?:want|need|like|love)\s+(?:only|just)\b", "only", s, flags=re.IGNORECASE)
@@ -1587,7 +1641,8 @@ def _only_a_place(w: _Working, words: str, shown: list[dict]) -> None:
 
 
 _ONE_PICK = r"(?:an?|one|some(?:thing|one))\b"
-_THIS_ONE = rf"(?:please\s+|ok(?:ay)?\s+)*(?P<verb>{_REPLACE}|{_REMOVE}|{_WITHOUT}|{_KEEP}|no|not)\s+(?:it|this|that)(?:\s+{_NOUN})?(?:\s+(?:please|out))?"
+_THIS_ONE = (rf"(?:please\s+|ok(?:ay)?\s+)*(?P<verb>{_REPLACE}|{_REMOVE}|{_WITHOUT}|{_KEEP}|no|not)\s+"
+             rf"(?:(?:it|this|that)(?:\s+{_NOUN})?|(?P<many>these|those)\s+{_NOUN})(?:\s+(?:please|out))?")
 
 
 def _ranked(w: _Working, raw: str) -> str:
@@ -1658,11 +1713,14 @@ def _parts_of(w: _Working, raw: str, names, shown: list[dict]) -> None:
     if (m := re.fullmatch(_ONLY_THE_REST, _clean(raw))) and w.rows:
         raise _Refused("Which ones should stay? Say their numbers, for example '1 and 2'.",
                        {"kind": "places", "fill": f"keep number {SLOT}{' and change the rest' * (re.fullmatch(_REPLACE, m['verb']) is not None)}"})
+    if re.search(rf"{_BAD}\s+{P._BUT}\s+\S", raw, flags=re.IGNORECASE):                                 # "NBA is locked except Boston"
+        raise _Refused("Please say only what should go, for example 'without NBA' or 'replace number 3'.")
     if m := re.fullmatch(_NOT_SURE, raw.strip(" .!?,"), flags=re.IGNORECASE):
         _only_a_place(w, m["what"].lower(), shown)
         raise _which("If you don't want that in the list, tap or say it.", f"without {m['what']}")
     if (m := re.fullmatch(_THIS_ONE, _clean(raw))) and w.rows:       # "remove this one"
-        raise _Refused(f"Which one? Say its number, for example '{len(w.rows)}'.", {"kind": "places", "fill": f"{m['verb']} number {SLOT}"})
+        raise _Refused("Which ones? Say their numbers, for example '2 and 4'." if m["many"] else f"Which one? Say its number, for example '{len(w.rows)}'.",
+                       {"kind": "places", "fill": f"{m['verb']} number {SLOT}"})
     t = P._Text(_reworded(_ranked(w, raw)))
     t.s = re.sub(r"[!?;]|\.(?!\d)", " ", t.s)
     t.take(rf"^\s*(?:(?:{_FILLER})\s+)+(?=(?:{_REPLACE}|{_REMOVE}|{_ADD}|{_KEEP}|{_WITHOUT}|no|not)\b)")

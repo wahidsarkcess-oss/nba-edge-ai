@@ -215,7 +215,8 @@ SAME = {
     "remove Real Madrid": ("Real Madrid out", "take Real Madrid out", "Real Madrid off", "delete the Real Madrid game"),
     "remove Belgium": ("Belgium out", "take Belgium out", "Belgium off", "remove the Belgian games", "remove Belgium for good"),
     "replace number 3 with Arsenal": ("Arsenal instead of number 3", "Arsenal for number 3", "swap number 3 for Arsenal", "replace Real Madrid with Arsenal",
-                                      "Arsenal instead of Real Madrid", "I want Arsenal instead of the third one", "add Arsenal instead of number 3", "instead of number 3 give me Arsenal",
+                                      "Arsenal instead of Real Madrid", "I want Arsenal instead of the third one", "add Arsenal instead of number 3",
+                                      "instead of number 3 give me Arsenal",
                                       "instead of Real Madrid, Arsenal", "make number 3 Arsenal", "number 3 to Arsenal"),
     "replace number 3 with an NBA pick": ("make number 3 an NBA pick", "NBA instead of number 3", "an NBA game for number 3"),
     "replace number 1 with wins": ("replace 1X with a win", "wins instead of double chance", "make number 1 a win"),
@@ -234,7 +235,8 @@ SAME = {
     "2 more NBA": ("add 2 NBA", "two more NBA picks", "2 NBA more", "add 2 NBA games", "another 2 NBA picks", "2 more from the NBA"),
     "only NBA": ("NBA only", "just NBA", "only NBA picks", "NBA", "only basketball", "how about NBA?", "NBA instead of football"),
     "only La Liga": ("La Liga only", "just La Liga", "only La Liga games"),
-    "tomorrow": ("only tomorrow", "make it tomorrow", "tomorrow's games", "change it to tomorrow", "for tomorrow", "tomorrow instead", "tomorrow instead of today", "same list but tomorrow"),
+    "tomorrow": ("only tomorrow", "make it tomorrow", "tomorrow's games", "change it to tomorrow", "for tomorrow", "tomorrow instead",
+    "tomorrow instead of today", "same list but tomorrow"),
     "at least 80%": ("80% or more", "minimum 80%", "only 80% and above", "not below 80%", "at least 80% chance", "likelier than 80%", "safer than 80%",
                      "at least 80% instead of 70%"),
     "odds of at least 1.4": ("higher odds than 1.4", "odds higher than 1.4", "at least 1.4 odds instead of 1.25"),
@@ -244,7 +246,8 @@ SAME = {
     "safer": ("make it safer", "less risky", "lower odds", "safer picks please", "a bit safer", "I want safer picks", "smaller odds", "can you make it safer?",
               "is there anything safer?", "any safer picks?", "something safer", "same but safer", "the same list, but safer"),
     "other picks": ("something else", "different picks", "change them all", "new ones", "another list", "shuffle", "refresh", "other matches",
-                    "give me different ones", "completely different", "replace all of them", "some other games", "are there other picks?", "do you have anything else?"),
+                    "give me different ones", "completely different", "replace all of them", "some other games", "are there other picks?",
+                    "do you have anything else?"),
     "10 odds": ("make it 10 odds", "I want 10 odds", "10 odds instead", "10 odds instead of 5"),
     "without number 2 and number 4": ("without 2 and 4", "replace 2 and 4", "replace numbers 2 and 4", "swap the 2nd and 4th", "change 2 & 4",
                                       "replace the second and the fourth"),
@@ -382,7 +385,7 @@ def test_polite_words_change_nothing(games, text):
 
 def test_every_hint_is_understood():
     """What a message tells the user to say can be said."""
-    for text in CH.EXAMPLES:
+    for text in (*CH.EXAMPLES, *CH.SAID):
         assert _read(text).ask is None, text
     asked = [_read(text).ask for text in ("remove Napoli", "no Arsenal vs Everton", "remove number 9", "hello", "remove all")]
     for text in {x for ask in asked for x in re.findall(r"(?<!\w)'([^']+)'(?!\w)", ask)} - {"hello", "without ..."}:
@@ -432,7 +435,8 @@ def test_one_wish_stays_whole(text):
     ("add Arsenal and remove number 2", "Barcelona Brugge Inter Everton Arsenal"),
     ("without Belgium and remove number 2", "Barcelona Inter Everton Arsenal"),
     # one that the list fulfils already is no reason to refuse the other
-    ("no NBA and 1 more", "Barcelona Madrid Brugge Inter Everton Anderlecht"), ("2 more and add Arsenal", "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal"),
+    ("no NBA and 1 more", "Barcelona Madrid Brugge Inter Everton Anderlecht"), ("2 more and add Arsenal",
+    "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal"),
     ("1 more and no NBA", "Barcelona Madrid Brugge Inter Everton Anderlecht"),
 ])
 def test_two_wishes_at_once(games, text, want):
@@ -444,7 +448,8 @@ def test_two_wishes_at_once(games, text, want):
 
 
 @pytest.mark.parametrize(("text", "ask"), [
-    ("2 more and make it 25", "1 to 20 selections"), ("safer and corners", "Corners is not a market"), ("2 more, 3 more and add Xyzzytown", "I don't know 'Xyzzytown' as a team, country or league, so nothing was changed."),
+    ("2 more and make it 25", "1 to 20 selections"), ("safer and corners", "Corners is not a market"), ("2 more, 3 more and add Xyzzytown",
+    "I don't know 'Xyzzytown' as a team, country or league, so nothing was changed."),
     ("without Belgium and replace number 3", "Number 3 is out already after the first part of that."),
     ("only La Liga and 4 more", "No other pick qualifies"), ("undo and 2 more", "nothing to take back"),
     ("make it 3 and the next 9 days", "The window can be 1 to 5 days"), ("2 more and how accurate are NBA picks?", "a question about the app"),
@@ -475,8 +480,9 @@ rows = [{"key": f"epl:{i}:home", "match_key": f"epl:{i}", "sport": "Soccer", "co
          "t": pd.Timestamp("2026-12-19T20:00Z"), "market": "Home win", "side": "home", "prob": .8, "price": 1.3}
         for i, m in enumerate(("Arsenal vs Leeds", "Everton vs Fulham"), 1)]
 for words in ("and", "please and", "i want to", "one second", "one the last", "ones and", "list and", "the", "a", "no", "without", "more", "to",
-              "3 to 5", "instead of", "over", "1.5", "add", "2 more", "no draws and", "not the", "from 6 to 9pm"):
-    for end in ("", "xyzzy"):
+              "3 to 5", "instead of", "over", "1.5", "add", "2 more", "no draws and", "not the", "from 6 to 9pm", "arsenal, leeds", "locked arsenal,",
+              "arsenal and leeds", "3, 4", "is locked", "they are all", "so"):
+    for end in ("", "xyzzy", "are locked"):
         text = (words + " ") * (CH.LONGEST // (len(words) + 1) - 3) + end
         P.parse(text), CH.is_change(text)
         for step in CH.steps(text):
@@ -506,8 +512,10 @@ def test_a_very_long_text_is_refused_at_once(games):
 @pytest.mark.parametrize(("text", "want"), [
     ("i want to replace the second one", "Barcelona Brugge Inter Everton Anderlecht"), ("i want you to remove the second one", "Barcelona Brugge Inter Everton"),
     ("remove the first one and the last one", "Madrid Brugge Inter"), ("remove the first one and two", "Brugge Inter Everton"),
-    ("please and now also add Arsenal", "Barcelona Madrid Brugge Inter Everton Arsenal"), ("the second one is postponed", "Barcelona Brugge Inter Everton Anderlecht"),
-    ("i'd like 2 more", "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal"), ("i would like you to add Arsenal", "Barcelona Madrid Brugge Inter Everton Arsenal")])
+    ("please and now also add Arsenal", "Barcelona Madrid Brugge Inter Everton Arsenal"), ("the second one is postponed",
+    "Barcelona Brugge Inter Everton Anderlecht"),
+    ("i'd like 2 more", "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal"), ("i would like you to add Arsenal",
+    "Barcelona Madrid Brugge Inter Everton Arsenal")])
 def test_polite_words_and_ordinal_numbers(games, text, want):
     t = _Talk(games, FIVE).say(text)
     assert (t.list, t.ask) == (want, None)
@@ -516,7 +524,8 @@ def test_polite_words_and_ordinal_numbers(games, text, want):
 @pytest.mark.parametrize(("text", "want"), [
     ("Belgium instead of Spain", "Brugge Inter Everton Anderlecht"),                      # a third one from Belgium does not qualify
     ("La Liga instead of Belgium", "Barcelona Madrid Inter Everton Valencia"), ("evening games instead of afternoon", "Barcelona Madrid Inter Everton Anderlecht"),
-    ("i want two more", "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal"), ("i want to add one from Spain", "Barcelona Madrid Brugge Inter Everton Valencia")])
+    ("i want two more", "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal"), ("i want to add one from Spain",
+    "Barcelona Madrid Brugge Inter Everton Valencia")])
 def test_one_thing_for_another(games, text, want):
     t = _Talk(games, FIVE).say(text)
     assert (t.list, t.ask) == (want, None)
@@ -662,7 +671,8 @@ def test_a_team_to_win_is_not_the_other_teams_win(games):
 
 
 @pytest.mark.parametrize("text", [
-    "remove NBA and give me 5 legs", "no draws, give me 4 legs", "without Belgium show me 5 football legs", "no NBA 5 legs", "without draws 5 legs", "no NBA, 5 legs today",
+    "remove NBA and give me 5 legs", "no draws, give me 4 legs", "without Belgium show me 5 football legs", "no NBA 5 legs", "without draws 5 legs",
+    "no NBA, 5 legs today",
     "without draws build a 5 leg acca", "take 5 football legs", "i'll take 5 legs", "5 legs, don't include Belgium", "the best 5 picks", "3 legs"])
 def test_a_whole_request_is_no_change(text):
     """In the box at the top: it starts a new list."""
@@ -670,29 +680,38 @@ def test_a_whole_request_is_no_change(text):
 
 
 @pytest.mark.parametrize("text", [
-    "remove 2 legs", "remove the last 2 picks", "delete 1 pick", "take out 2 legs", "take 2 legs off", "add 2 legs", "add 2 legs from Spain", "add 2 legs from Spain and 1 from Italy",
-    "include 2 NBA legs", "plus 2 legs", "put 2 more legs", "replace the first 2 legs", "swap 2 legs", "keep 3 legs", "keep only the first 2 legs", "keep the best 3 picks",
-    "make it 5 legs", "make it 3 picks", "change it to 3 legs", "reduce to 4 legs", "cut it down to 4 picks", "extend it to 7 legs", "reduce it to 3", "drop it to 3 legs",
-    "2 legs more", "3 legs less", "two picks fewer", "one leg less", "only 3 legs", "just 3 picks", "remove the riskiest", "replace the weakest pick", "don't show me Belgium",
-    "i don't want number 3", "i don't like the last one", "don't remove number 3", "remove Belgium and show me Spain", "no football, show me NBA picks", "i don't like these picks"])
+    "remove 2 legs", "remove the last 2 picks", "delete 1 pick", "take out 2 legs", "take 2 legs off", "add 2 legs", "add 2 legs from Spain",
+    "add 2 legs from Spain and 1 from Italy",
+    "include 2 NBA legs", "plus 2 legs", "put 2 more legs", "replace the first 2 legs", "swap 2 legs", "keep 3 legs", "keep only the first 2 legs",
+    "keep the best 3 picks",
+    "make it 5 legs", "make it 3 picks", "change it to 3 legs", "reduce to 4 legs", "cut it down to 4 picks", "extend it to 7 legs", "reduce it to 3",
+    "drop it to 3 legs",
+    "2 legs more", "3 legs less", "two picks fewer", "one leg less", "only 3 legs", "just 3 picks", "remove the riskiest", "replace the weakest pick",
+    "don't show me Belgium",
+    "i don't want number 3", "i don't like the last one", "don't remove number 3", "remove Belgium and show me Spain", "no football, show me NBA picks",
+    "i don't like these picks"])
 def test_numbers_of_legs_that_belong_to_a_change(text):
     """In the box at the top too: the list stays, and no new one is made of "2 legs"."""
     assert CH.is_change(text)
 
 
 @pytest.mark.parametrize(("text", "want"), [
-    ("take the first 3", "Barcelona Madrid Brugge"), ("take 3 legs", "Barcelona Madrid Brugge"), ("i'll take the first 3", "Barcelona Madrid Brugge"), ("pick the first 3", "Barcelona Madrid Brugge"),
+    ("take the first 3", "Barcelona Madrid Brugge"), ("take 3 legs", "Barcelona Madrid Brugge"), ("i'll take the first 3", "Barcelona Madrid Brugge"),
+    ("pick the first 3", "Barcelona Madrid Brugge"),
     ("take 2 more", "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal"), ("take Arsenal for number 2", "Barcelona Brugge Inter Everton Arsenal"),
     ("take Arsenal instead of Madrid", "Barcelona Brugge Inter Everton Arsenal"), ("take tomorrow", "Barcelona Brugge Inter"),
-    ("take Madrid out", "Barcelona Brugge Inter Everton"), ("take out Madrid", "Barcelona Brugge Inter Everton"), ("take number 3 off", "Barcelona Madrid Inter Everton"),
-    ("take Madrid and Brugge out", "Barcelona Inter Everton"), ("take 2 legs off", "Barcelona Madrid Brugge"), ("can you take 2 out", "Barcelona Brugge Inter Everton")])
+    ("take Madrid out", "Barcelona Brugge Inter Everton"), ("take out Madrid", "Barcelona Brugge Inter Everton"), ("take number 3 off",
+    "Barcelona Madrid Inter Everton"),
+    ("take Madrid and Brugge out", "Barcelona Inter Everton"), ("take 2 legs off", "Barcelona Madrid Brugge"), ("can you take 2 out",
+    "Barcelona Brugge Inter Everton")])
 def test_take_something_and_take_something_out(games, text, want):
     """"Take the first 3" keeps them: only "take ... out" removes something."""
     assert _Talk(games, FIVE).say(text).list == want
 
 
 @pytest.mark.parametrize(("text", "choices"), [
-    ("take Madrid", ["replace number 2", "remove number 2", "only Real Madrid"]), ("take Arsenal", ["add Arsenal", "only Arsenal"]), ("take 3", ["make it 3", "replace number 3"])])
+    ("take Madrid", ["replace number 2", "remove number 2", "only Real Madrid"]), ("take Arsenal", ["add Arsenal", "only Arsenal"]), ("take 3",
+    ["make it 3", "replace number 3"])])
 def test_take_is_asked_about_when_it_is_not_clear(games, text, choices):
     t = _Talk(games, FIVE).say(text)
     assert (t.kept["pending"]["choices"], t.kept["history"]) == (choices, [])
@@ -701,14 +720,18 @@ def test_take_is_asked_about_when_it_is_not_clear(games, text, choices):
 @pytest.mark.parametrize(("text", "want"), [
     ("remove Madrid and give me Arsenal", "Barcelona Brugge Inter Everton Arsenal"), ("remove Madrid, i want Arsenal", "Barcelona Brugge Inter Everton Arsenal"),
     ("remove number 3 and give me Arsenal", "Barcelona Madrid Inter Everton Arsenal"), ("remove Madrid and take Arsenal", "Barcelona Brugge Inter Everton Arsenal"),
-    ("remove Madrid and give me one from Italy", "Barcelona Brugge Inter Everton Napoli"), ("remove number 3 and give me an NBA pick", "Barcelona Madrid Inter Everton Boston"),
+    ("remove Madrid and give me one from Italy", "Barcelona Brugge Inter Everton Napoli"), ("remove number 3 and give me an NBA pick",
+    "Barcelona Madrid Inter Everton Boston"),
     ("replace Madrid, i want Arsenal", "Barcelona Brugge Inter Everton Arsenal"), ("change number 3, give me Arsenal", "Barcelona Madrid Inter Everton Arsenal"),
     ("swap number 2 and give me an NBA pick", "Barcelona Brugge Inter Everton Boston"), ("replace Belgium and give me NBA", "Barcelona Madrid Inter Everton Boston"),
     ("replace Belgium, give me Spain", "Barcelona Madrid Inter Everton Valencia"), ("remove Belgium, give me Spain", "Barcelona Madrid Valencia"),
-    ("remove Belgium and show me Spain", "Barcelona Madrid Valencia"), ("no Belgium, show me Spain", "Barcelona Madrid Valencia"), ("remove Madrid and show me tomorrow", "Barcelona Brugge Inter"),
+    ("remove Belgium and show me Spain", "Barcelona Madrid Valencia"), ("no Belgium, show me Spain", "Barcelona Madrid Valencia"),
+    ("remove Madrid and show me tomorrow", "Barcelona Brugge Inter"),
     ("remove football and show me NBA", "Boston Miami"), ("remove football and add NBA", "Boston Miami"), ("no football, show me NBA picks", "Boston Miami"),
-    ("no football but NBA", "Boston Miami"), ("no football only NBA", "Boston Miami"), ("without football, i want NBA", "Boston Miami"), ("football out, NBA in", "Boston Miami"),
-    ("keep number 1 and 2 and give me new ones", "Barcelona Madrid Anderlecht Arsenal Napoli"), ("keep 1 and 2, i want other picks", "Barcelona Madrid Anderlecht Arsenal Napoli"),
+    ("no football but NBA", "Boston Miami"), ("no football only NBA", "Boston Miami"), ("without football, i want NBA", "Boston Miami"),
+    ("football out, NBA in", "Boston Miami"),
+    ("keep number 1 and 2 and give me new ones", "Barcelona Madrid Anderlecht Arsenal Napoli"), ("keep 1 and 2, i want other picks",
+    "Barcelona Madrid Anderlecht Arsenal Napoli"),
     ("drop it to 3 legs", "Barcelona Madrid Brugge"), ("drop to 3", "Barcelona Madrid Brugge")])
 def test_one_thing_out_and_another_one_asked_for(games, text, want):
     """What is asked for after "remove ..." is never taken out with it, and never forgotten."""
@@ -716,7 +739,8 @@ def test_one_thing_out_and_another_one_asked_for(games, text, want):
     assert (t.list, t.ask) == (want, None)
 
 
-@pytest.mark.parametrize("words", ["don't show me {}", "don't give me {}", "don't include {}", "don't add {}", "i don't like {}", "i don\u2019t want {}", "do not pick {}", "i hate {}",
+@pytest.mark.parametrize("words", ["don't show me {}", "don't give me {}", "don't include {}", "don't add {}", "i don't like {}", "i don\u2019t want {}",
+    "do not pick {}", "i hate {}",
                                    "nothing from {}", "i don't want to see {}", "stay away from {}", "never pick {}"])
 def test_what_is_not_wanted_goes(games, words):
     """Never the other way round, a list of only those."""
@@ -724,7 +748,8 @@ def test_what_is_not_wanted_goes(games, words):
     assert _Talk(games, FIVE).say(words.format("Madrid")).list == "Barcelona Brugge Inter Everton Anderlecht"
 
 
-@pytest.mark.parametrize("text", ["don't remove Madrid", "don't replace number 3", "don't take Madrid out", "do not change anything", "don't change it", "please don\u2019t remove the last one", "never drop Madrid"])
+@pytest.mark.parametrize("text", ["don't remove Madrid", "don't replace number 3", "don't take Madrid out", "do not change anything", "don't change it",
+    "please don\u2019t remove the last one", "never drop Madrid"])
 def test_a_change_that_is_not_wanted_changes_nothing(games, text):
     t = _Talk(games, FIVE).say(text)
     assert (t.list, t.kept["history"], t.ask) == ("Barcelona Madrid Brugge Inter Everton", [], None) and "Nothing was changed" in t.said
@@ -755,7 +780,8 @@ TEN = "Give me 10 legs"                      # Leeds (80%) is number 10, Valenci
     ("replace the weakest with an NBA pick", "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal Napoli Leeds Boston"),
     ("remove the safest", "Barcelona Madrid Brugge Inter Everton Anderlecht Arsenal Napoli Valencia"),
     ("keep the safest 3", "Barcelona Madrid Leeds"), ("keep the 3 best picks", "Barcelona Madrid Leeds"), ("the best 3", "Barcelona Madrid Leeds"),
-    ("only the strongest 3", "Barcelona Madrid Leeds"), ("give me the likeliest 3", "Barcelona Madrid Leeds"), ("keep the best", "Leeds"), ("top 3", "Barcelona Madrid Brugge")])
+    ("only the strongest 3", "Barcelona Madrid Leeds"), ("give me the likeliest 3", "Barcelona Madrid Leeds"), ("keep the best", "Leeds"), ("top 3",
+    "Barcelona Madrid Brugge")])
 def test_the_weakest_and_the_safest_picks(games, text, want):
     """By the system's own chance, and not by their place in the list."""
     assert _Talk(games, TEN).say(text).list == want
@@ -797,7 +823,8 @@ def test_the_weakest_is_asked_about_or_refused(games):
 @pytest.mark.parametrize(("text", "want"), [
     ("keep Spain", "Barcelona Madrid"), ("keep Madrid", "Madrid"), ("keep Madrid and Brugge", "Madrid Brugge"), ("keep only the Spanish games", "Barcelona Madrid"),
     ("keep 3 legs", "Barcelona Madrid Brugge"), ("keep Madrid and change the rest", "Madrid Anderlecht Arsenal Napoli Valencia"),
-    ("keep Spain and replace the others", "Barcelona Madrid Anderlecht Arsenal Napoli"), ("keep number 1 and give me 4 others", "Barcelona Anderlecht Arsenal Napoli Valencia"),
+    ("keep Spain and replace the others", "Barcelona Madrid Anderlecht Arsenal Napoli"), ("keep number 1 and give me 4 others",
+    "Barcelona Anderlecht Arsenal Napoli Valencia"),
     ("keep number 1 and give me 2 others", "Barcelona Anderlecht Arsenal"), ("keep number 1, other picks", "Barcelona Anderlecht Arsenal Napoli Valencia")])
 def test_what_is_kept_by_name(games, text, want):
     t = _Talk(games, FIVE).say(text)
@@ -813,7 +840,8 @@ def test_what_cannot_be_kept(games):
         assert (t.said, t.ask, t.kept["history"]) == ("Nothing was changed.", None, []), text
 
 
-@pytest.mark.parametrize("text", ["give me one from Italy", "one from Italy", "take one from Italy", "i want a pick from Italy", "something from Italy", "an Italian pick", "i'd like an Italy pick"])
+@pytest.mark.parametrize("text", ["give me one from Italy", "one from Italy", "take one from Italy", "i want a pick from Italy", "something from Italy",
+    "an Italian pick", "i'd like an Italy pick"])
 def test_one_of_a_kind_is_one_more(games, text):
     """And not a list of only those. "2 from Italy" is asked about: it can be both."""
     assert _Talk(games, FIVE).say(text).list == "Barcelona Madrid Brugge Inter Everton Napoli"
@@ -821,10 +849,13 @@ def test_one_of_a_kind_is_one_more(games, text):
 
 
 @pytest.mark.parametrize(("text", "want"), [
-    ("change number 2 and 3, show me others", "Barcelona Inter Everton Anderlecht Arsenal"), ("replace number 3, show me another one", "Barcelona Madrid Inter Everton Anderlecht"),
-    ("replace number 3 and give me another", "Barcelona Madrid Inter Everton Anderlecht"), ("remove number 3 and give me another one", "Barcelona Madrid Inter Everton Anderlecht"),
+    ("change number 2 and 3, show me others", "Barcelona Inter Everton Anderlecht Arsenal"), ("replace number 3, show me another one",
+    "Barcelona Madrid Inter Everton Anderlecht"),
+    ("replace number 3 and give me another", "Barcelona Madrid Inter Everton Anderlecht"), ("remove number 3 and give me another one",
+    "Barcelona Madrid Inter Everton Anderlecht"),
     ("no football, give me 1 NBA pick", "Boston"), ("great, now without Belgium", "Barcelona Madrid Inter Everton Arsenal"),
-    ("don't remove Madrid, remove Barcelona", "Madrid Brugge Inter Everton"), ("don't change number 3, change number 4", "Barcelona Madrid Brugge Everton Anderlecht")])
+    ("don't remove Madrid, remove Barcelona", "Madrid Brugge Inter Everton"), ("don't change number 3, change number 4",
+    "Barcelona Madrid Brugge Everton Anderlecht")])
 def test_every_part_of_a_text_counts(games, text, want):
     assert _Talk(games, FIVE).say(text).list == want
 
@@ -854,21 +885,36 @@ def test_a_refusal_has_the_users_own_words(games):
 
 
 @pytest.mark.parametrize(("text", "want"), [
-    ("remove everything except Madrid", "Madrid"), ("remove all but number 3", "Brugge"), ("drop all but the first 2", "Barcelona Madrid"), ("delete all but Madrid and Brugge", "Madrid Brugge"),
-    ("remove everything but Spain", "Barcelona Madrid"), ("remove all except 1 and 2", "Barcelona Madrid"), ("get rid of all the picks except the last one", "Everton"), ("remove every game but Madrid", "Madrid"),
-    ("remove everything, keep Madrid", "Madrid"), ("remove everything but keep number 1", "Barcelona"), ("remove the rest, keep Madrid", "Madrid"), ("keep Madrid, remove the rest", "Madrid"),
-    ("keep Madrid and drop the others", "Madrid"), ("keep number 1 and 2, drop the rest", "Barcelona Madrid"), ("only number 1 and 2, drop the rest", "Barcelona Madrid"), ("Madrid is good, remove the others", "Madrid"),
-    ("i only want number 1 and 2", "Barcelona Madrid"), ("i only like number 1", "Barcelona"), ("only number 3", "Brugge"), ("only the last one", "Everton"), ("just number 1 and 4", "Barcelona Inter"),
-    ("change all but number 3", "Brugge Anderlecht Arsenal Napoli Valencia"), ("replace everything except Madrid", "Madrid Anderlecht Arsenal Napoli Valencia"), ("change everything but Spain", "Barcelona Madrid Anderlecht Arsenal Napoli"),
-    ("replace all except number 1 and 2", "Barcelona Madrid Anderlecht Arsenal Napoli"), ("change all the picks except number 1", "Barcelona Anderlecht Arsenal Napoli Valencia"),
-    ("number 3 is fine, change the others", "Brugge Anderlecht Arsenal Napoli Valencia"), ("number 1 and 2 are good, replace the rest", "Barcelona Madrid Anderlecht Arsenal Napoli"),
-    ("i like Madrid, change the others", "Madrid Anderlecht Arsenal Napoli Valencia"), ("i like number 1 and 2 but change the rest", "Barcelona Madrid Anderlecht Arsenal Napoli"),
-    ("change the others but keep number 1", "Barcelona Anderlecht Arsenal Napoli Valencia"), ("change the rest, not Madrid", "Madrid Anderlecht Arsenal Napoli Valencia"),
-    ("keep all but Madrid", "Barcelona Brugge Inter Everton"), ("keep everything except number 3", "Barcelona Madrid Inter Everton"), ("keep all except the last one", "Barcelona Madrid Brugge Inter"),
-    ("keep the others, remove Madrid", "Barcelona Brugge Inter Everton"), ("remove Madrid, keep the rest", "Barcelona Brugge Inter Everton"), ("replace number 3 and keep the others", "Barcelona Madrid Inter Everton Anderlecht"),
-    ("replace number 3, the rest is fine", "Barcelona Madrid Inter Everton Anderlecht"), ("the others are good, replace number 3", "Barcelona Madrid Inter Everton Anderlecht"),
-    ("everything except Belgium", "Barcelona Madrid Inter Everton Arsenal"), ("any but Madrid", "Barcelona Brugge Inter Everton Anderlecht"), ("no team but Madrid", "Madrid"),
-    ("remove everything except Madrid and add Arsenal", "Madrid Arsenal"), ("minus Madrid", "Barcelona Brugge Inter Everton Anderlecht"), ("minus number 3", "Barcelona Madrid Inter Everton Anderlecht"),
+    ("remove everything except Madrid", "Madrid"), ("remove all but number 3", "Brugge"), ("drop all but the first 2", "Barcelona Madrid"),
+    ("delete all but Madrid and Brugge", "Madrid Brugge"),
+    ("remove everything but Spain", "Barcelona Madrid"), ("remove all except 1 and 2", "Barcelona Madrid"), ("get rid of all the picks except the last one",
+    "Everton"), ("remove every game but Madrid", "Madrid"),
+    ("remove everything, keep Madrid", "Madrid"), ("remove everything but keep number 1", "Barcelona"), ("remove the rest, keep Madrid", "Madrid"),
+    ("keep Madrid, remove the rest", "Madrid"),
+    ("keep Madrid and drop the others", "Madrid"), ("keep number 1 and 2, drop the rest", "Barcelona Madrid"), ("only number 1 and 2, drop the rest",
+    "Barcelona Madrid"), ("Madrid is good, remove the others", "Madrid"),
+    ("i only want number 1 and 2", "Barcelona Madrid"), ("i only like number 1", "Barcelona"), ("only number 3", "Brugge"), ("only the last one", "Everton"),
+    ("just number 1 and 4", "Barcelona Inter"),
+    ("change all but number 3", "Brugge Anderlecht Arsenal Napoli Valencia"), ("replace everything except Madrid",
+    "Madrid Anderlecht Arsenal Napoli Valencia"), ("change everything but Spain", "Barcelona Madrid Anderlecht Arsenal Napoli"),
+    ("replace all except number 1 and 2", "Barcelona Madrid Anderlecht Arsenal Napoli"), ("change all the picks except number 1",
+    "Barcelona Anderlecht Arsenal Napoli Valencia"),
+    ("number 3 is fine, change the others", "Brugge Anderlecht Arsenal Napoli Valencia"), ("number 1 and 2 are good, replace the rest",
+    "Barcelona Madrid Anderlecht Arsenal Napoli"),
+    ("i like Madrid, change the others", "Madrid Anderlecht Arsenal Napoli Valencia"), ("i like number 1 and 2 but change the rest",
+    "Barcelona Madrid Anderlecht Arsenal Napoli"),
+    ("change the others but keep number 1", "Barcelona Anderlecht Arsenal Napoli Valencia"), ("change the rest, not Madrid",
+    "Madrid Anderlecht Arsenal Napoli Valencia"),
+    ("keep all but Madrid", "Barcelona Brugge Inter Everton"), ("keep everything except number 3", "Barcelona Madrid Inter Everton"),
+    ("keep all except the last one", "Barcelona Madrid Brugge Inter"),
+    ("keep the others, remove Madrid", "Barcelona Brugge Inter Everton"), ("remove Madrid, keep the rest", "Barcelona Brugge Inter Everton"),
+    ("replace number 3 and keep the others", "Barcelona Madrid Inter Everton Anderlecht"),
+    ("replace number 3, the rest is fine", "Barcelona Madrid Inter Everton Anderlecht"), ("the others are good, replace number 3",
+    "Barcelona Madrid Inter Everton Anderlecht"),
+    ("everything except Belgium", "Barcelona Madrid Inter Everton Arsenal"), ("any but Madrid", "Barcelona Brugge Inter Everton Anderlecht"),
+    ("no team but Madrid", "Madrid"),
+    ("remove everything except Madrid and add Arsenal", "Madrid Arsenal"), ("minus Madrid", "Barcelona Brugge Inter Everton Anderlecht"), ("minus number 3",
+    "Barcelona Madrid Inter Everton Anderlecht"),
     ("no number 2", "Barcelona Brugge Inter Everton Anderlecht"), ("enough of Spain", "Brugge Inter Everton Anderlecht Arsenal")])
 def test_what_stays_is_named(games, text, want):
     """"Remove everything except Madrid" keeps Madrid. Before, Madrid was the one pick that it took out."""
@@ -885,12 +931,18 @@ def test_the_rest_alone_is_asked_about(games):
 
 
 @pytest.mark.parametrize("text", [
-    "number 3 is locked", "number 3 is not on SportyBet", "number 3 isn't on sportybet", "i can't find number 3 on SportyBet", "can't find number 3", "SportyBet doesn't have number 3", "sporty bet does not have number 3", "number 3 is not available",
-    "number 3 has started", "number 3 already started", "the third one is suspended", "number 3 can't be found", "Brugge is locked", "SportyBet doesn't have the Brugge game", "Brugge is not on sportybet", "the Brugge match has already started",
-    "number 3 is too risky", "number 3 looks risky", "number 3 is not safe", "number 3 is bad", "number 3 isn't good", "Brugge is too risky", "the Brugge game looks dangerous", "if number 3 is locked replace it",
-    "number 3 is locked, replace it", "number 3 is too risky, give me another one", "Brugge is too risky, give me another", "number 3 is locked, give me a different one", "replace number 3, it is locked", "replace number 3, it's too risky",
-    "replace number 3 because it is locked", "change number 3, it's not on sportybet", "number 3, change it", "swap number 3 since it has started", "i don't like number 3, change it", "i don't like Brugge, replace it",
-    "i don't like number 3, give me another one", "Brugge is postponed, give me another one", "all good but number 3", "all fine but change number 3", "everything is good except Brugge"])
+    "number 3 is locked", "number 3 is not on SportyBet", "number 3 isn't on sportybet", "i can't find number 3 on SportyBet", "can't find number 3",
+    "SportyBet doesn't have number 3", "sporty bet does not have number 3", "number 3 is not available",
+    "number 3 has started", "number 3 already started", "the third one is suspended", "number 3 can't be found", "Brugge is locked",
+    "SportyBet doesn't have the Brugge game", "Brugge is not on sportybet", "the Brugge match has already started",
+    "number 3 is too risky", "number 3 looks risky", "number 3 is not safe", "number 3 is bad", "number 3 isn't good", "Brugge is too risky",
+    "the Brugge game looks dangerous", "if number 3 is locked replace it",
+    "number 3 is locked, replace it", "number 3 is too risky, give me another one", "Brugge is too risky, give me another",
+    "number 3 is locked, give me a different one", "replace number 3, it is locked", "replace number 3, it's too risky",
+    "replace number 3 because it is locked", "change number 3, it's not on sportybet", "number 3, change it", "swap number 3 since it has started",
+    "i don't like number 3, change it", "i don't like Brugge, replace it",
+    "i don't like number 3, give me another one", "Brugge is postponed, give me another one", "all good but number 3", "all fine but change number 3",
+    "everything is good except Brugge"])
 def test_a_pick_that_is_no_good_is_replaced(games, text):
     """Locked at the bookmaker, started already, or too risky in the user's eyes: another one takes its place."""
     t = _Talk(games, FIVE).say(text)
@@ -898,16 +950,113 @@ def test_a_pick_that_is_no_good_is_replaced(games, text):
     assert "%" not in t.said                                          # the rest of the list stays as it is: no "safer"
 
 
+@pytest.mark.parametrize("text", [
+    "number 3, 4 and 5 are locked", "3, 4 and 5 are locked", "3, 4, 5 locked", "number 3, number 4 and number 5 are not on sportybet",
+    "SportyBet doesn't have number 3, 4 and 5", "i can't find 3, 4 and 5", "sportybet locked 3, 4 and 5",
+    "3 and 4 and 5 are closed", "Brugge, Inter and Everton are locked", "the Brugge, Inter and Everton games are locked",
+    "SportyBet has locked Brugge, Inter and Everton", "the last 3 are locked", "3 to 5 are locked", "remove 3, 4 and 5, they are locked and give me 3 more",
+    "3, 4 and 5 are locked, replace them", "no. 3, 4 and 5 are locked"])
+def test_several_picks_that_are_locked(games, text):
+    """Each of them is replaced, not only those after the comma."""
+    t = _Talk(games, FIVE).say(text)
+    assert (t.ask, t.list) == (None, "Barcelona Madrid Anderlecht Arsenal Napoli")
+
+
+@pytest.mark.parametrize("text", [
+    "3 is locked", "3 locked", "#3 is locked", "no. 3 is locked", "no 3 is locked", "match 3 is closed", "the 3rd is locked", "number 3 is closed",
+    "number 3 is closed on sporty", "sporty locked number 3", "sportybet lock number 3", "sportybet has locked Brugge",
+    "sportybet locked the Brugge game", "number 3 is not showing", "number 3 is not showing on sportybet", "can't book number 3", "i can't bet on number 3",
+    "i cannot play number 3", "i can't add number 3", "number 3 can't be added", "number 3 is greyed out",
+    "number 3 has no odds", "no odds for number 3", "there are no odds for number 3", "number 3 is live already", "number 3 is playing now",
+    "number 3 is over", "number 3 has been removed", "number 3 is blocked", "Brugge vs Genk is locked", "sporty has no odds for Brugge",
+    "3 is locked too", "3 is locked as well", "also 3 is locked", "and 3 is locked", "3 is locked for now", "number 3 is locked at the moment",
+    "only 3 is locked", "only number 3 is locked", "just number 3 is locked", "only Brugge is locked", "sportybet says 3 is locked",
+    "it says number 3 is suspended", "i think 3 is locked", "locked: 3", "number 3 dey locked",
+    "number 3 Brugge is locked", "number 3 (Brugge) is locked", "number 3 - Brugge is locked", "3. Brugge is locked", "3.Brugge is locked",
+    "3) Brugge is locked", "3. Club Brugge to win is locked", "number 3 market is locked", "Brugge to win is locked"])
+def test_other_words_for_a_locked_pick(games, text):
+    t = _Talk(games, FIVE).say(text)
+    assert (t.ask, t.list) == (None, "Barcelona Madrid Inter Everton Anderlecht")
+
+
+@pytest.mark.parametrize("text", ["2 are locked", "two are locked", "2 legs are locked", "some are locked", "some of them are locked",
+    "most of them are locked", "a few are locked", "remove the locked ones", "without the locked games", "replace the closed matches",
+                                  "two of them are not on SportyBet", "SportyBet doesn't have some of them", "i can't find 2 of them"])
+def test_which_ones_are_locked_is_asked(games, text):
+    """The app can't see what SportyBet has closed. "2 are locked" is not number 2."""
+    t = _Talk(games, FIVE).say(text)
+    assert (t.ask, t.kept["history"]) == ("Which ones? Say their numbers, for example '2 and 4'.", []), t.ask
+    t.say("3 and 4")
+    assert (t.ask, len(t.list.split())) == (None, 3 if text.startswith("remove") else 5) and "Brugge" not in t.list and "Inter" not in t.list
+
+
+@pytest.mark.parametrize("text", ["everything is locked except number 1 and 2", "all are locked but Barcelona and Madrid",
+    "they are all locked except the first 2", "only 1 and 2 are open", "only number 1 and 2 are not locked", "only Barcelona and Madrid are on sportybet",
+                                  "all of them are too risky except 1 and 2", "everything but number 1 and 2 is locked", "all except 1 and 2 are locked",
+                                  "all but Barcelona and Madrid are locked",
+                                  "everything except the first 2 is not on sportybet", "all of them but number 1 and 2 are too risky"])
+def test_when_all_but_some_are_locked_those_stay(games, text):
+    t = _Talk(games, FIVE).say(text)
+    assert (t.ask, t.list) == (None, "Barcelona Madrid Anderlecht Arsenal Napoli")
+
+
+@pytest.mark.parametrize("text", ["only 2 are open", "only two of them are open", "all but 2 are locked", "all but two are locked",
+    "only two are on sportybet", "sportybet has only 2 of them", "all except two picks are locked"])
+def test_how_many_are_open_does_not_say_which(games, text):
+    t = _Talk(games, FIVE).say(text)
+    assert (t.ask, t.kept["history"]) == ("Which ones should stay? Say their numbers, for example '1 and 2'.", []), (t.ask, t.list)
+    assert t.say("1 and 2").list == "Barcelona Madrid Anderlecht Arsenal Napoli"
+
+
+@pytest.mark.parametrize("text", ["number 3 Madrid is locked", "3. Madrid is locked", "NBA is locked except Boston", "La Liga is too risky except Madrid",
+    "all the Spanish games are locked except Madrid"])
+def test_what_does_not_fit_together_is_asked_about(games, text):
+    t = _Talk(games, FIVE).say(text)
+    assert t.ask and (t.list, t.kept["history"]) == ("Barcelona Madrid Brugge Inter Everton", []), (t.list, t.said)
+
+
+@pytest.mark.parametrize("text", ["they are all locked", "all are locked", "all of them are locked", "everything is locked",
+    "these are all locked on SportyBet", "SportyBet doesn't have any of them", "nothing is open", "nothing is on sportybet", "none of them is open",
+    "no game is open", "none of them is good", "none of them is on SportyBet"])
+def test_when_all_are_locked_others_come(games, text):
+    a, b = _Talk(games, FIVE).say(text), _Talk(games, FIVE).say("other picks")
+    assert (a.ask, a.list, a.said) == (None, b.list, "All picks are new.")
+    assert not {*a.list.split()} & {*"Barcelona Madrid Brugge Inter Everton".split()}
+
+
+@pytest.mark.parametrize("text", ["can't see the list", "i can't find the list", "i can't find a booking code", "SportyBet doesn't have a code",
+    "i can't book it", "they don't have money", "number 3 is over 2.5", "i can't play football", "no odds"])
+def test_what_is_not_about_a_pick_replaces_nothing(games, text):
+    t = _Talk(games, FIVE).say(text)
+    assert (t.list, t.kept["history"]) == ("Barcelona Madrid Brugge Inter Everton", []) and t.ask, t.said
+
+
+def test_a_match_that_is_played_later_is_not_over(games):
+    """"Start over" is not a pick called "start" that is over, and a match that is played tonight is not one that runs already."""
+    for text in ("Madrid is playing tonight", "Madrid playing tomorrow", "Madrid is live today", "Madrid live", "number 3 over", "Madrid is on today"):
+        t = _Talk(games, FIVE).say(text)
+        assert "Madrid" in t.list and "Brugge" in t.list, (text, t.list, t.said)
+
+
 @pytest.mark.parametrize(("text", "same"), [
-    ("NBA is too risky", "without NBA"), ("football is too risky", "without football"), ("draws are too risky", "without draws"), ("double chance is bad", "without double chance"), ("Spain is too risky", "without Spain"),
-    ("Spanish games are too risky", "without Spain"), ("La Liga is bad", "without La Liga"), ("SportyBet doesn't have La Liga", "without La Liga"), ("NBA is locked on SportyBet", "without NBA"), ("wins are not safe", "without wins"),
-    ("number 3 and 4 are locked", "without number 3 and 4"), ("Madrid and Brugge are too risky", "without Madrid and Brugge"), ("number 3 is locked and number 4 too", "without number 3 and 4"), ("number 3 is locked, number 4 is locked", "without number 3 and 4"),
-    ("number 3 is too risky, give me Arsenal", "replace number 3 with Arsenal"), ("number 3 is too risky, replace it with Arsenal", "replace number 3 with Arsenal"), ("number 3 is locked, remove it", "remove number 3"),
-    ("number 3 is locked, take it out", "remove number 3"), ("remove number 3, it is locked", "remove number 3"), ("2 more and number 3 is locked", "2 more and without number 3"), ("number 1 is good but number 3 is too risky", "without number 3"),
-    ("2 more, it's too short", "2 more"), ("odds under 1.35 are too low", "odds at least 1.35"), ("odds over 1.40 are too high", "odds at most 1.40"), ("3 legs is enough", "make it 3"), ("3 is enough", "make it 3"), ("tomorrow is good", "tomorrow"),
-    ("tomorrow is fine", "tomorrow"), ("Spain is good but Italy is too risky", "without Italy"), ("Spain is good, Belgium is not", "without Belgium"), ("Madrid is cancelled, remove it", "remove Madrid"), ("too many, make it 3", "make it 3"),
-    ("too many, 3 is enough", "make it 3"), ("too few, 2 more", "2 more"), ("not enough, 2 more", "2 more"), ("too risky, give me safer ones", "safer"), ("nice but too risky", "safer"), ("good but the odds are too low", "higher odds"),
-    ("i prefer Arsenal to Madrid", "replace Madrid with Arsenal"), ("Arsenal is better than Madrid", "replace Madrid with Arsenal"), ("i'd rather have Arsenal than Madrid", "replace Madrid with Arsenal"), ("these are all bad", "other picks"),
+    ("NBA is too risky", "without NBA"), ("football is too risky", "without football"), ("draws are too risky", "without draws"), ("double chance is bad",
+    "without double chance"), ("Spain is too risky", "without Spain"),
+    ("Spanish games are too risky", "without Spain"), ("La Liga is bad", "without La Liga"), ("SportyBet doesn't have La Liga", "without La Liga"),
+    ("NBA is locked on SportyBet", "without NBA"), ("wins are not safe", "without wins"),
+    ("number 3 and 4 are locked", "without number 3 and 4"), ("Madrid and Brugge are too risky", "without Madrid and Brugge"),
+    ("number 3 is locked and number 4 too", "without number 3 and 4"), ("number 3 is locked, number 4 is locked", "without number 3 and 4"),
+    ("number 3 is too risky, give me Arsenal", "replace number 3 with Arsenal"), ("number 3 is too risky, replace it with Arsenal",
+    "replace number 3 with Arsenal"), ("number 3 is locked, remove it", "remove number 3"),
+    ("number 3 is locked, take it out", "remove number 3"), ("remove number 3, it is locked", "remove number 3"), ("2 more and number 3 is locked",
+    "2 more and without number 3"), ("number 1 is good but number 3 is too risky", "without number 3"),
+    ("2 more, it's too short", "2 more"), ("odds under 1.35 are too low", "odds at least 1.35"), ("odds over 1.40 are too high", "odds at most 1.40"),
+    ("3 legs is enough", "make it 3"), ("3 is enough", "make it 3"), ("tomorrow is good", "tomorrow"),
+    ("tomorrow is fine", "tomorrow"), ("Spain is good but Italy is too risky", "without Italy"), ("Spain is good, Belgium is not", "without Belgium"),
+    ("Madrid is cancelled, remove it", "remove Madrid"), ("too many, make it 3", "make it 3"),
+    ("too many, 3 is enough", "make it 3"), ("too few, 2 more", "2 more"), ("not enough, 2 more", "2 more"), ("too risky, give me safer ones", "safer"),
+    ("nice but too risky", "safer"), ("good but the odds are too low", "higher odds"),
+    ("i prefer Arsenal to Madrid", "replace Madrid with Arsenal"), ("Arsenal is better than Madrid", "replace Madrid with Arsenal"),
+    ("i'd rather have Arsenal than Madrid", "replace Madrid with Arsenal"), ("these are all bad", "other picks"),
     ("they are bad", "other picks"), ("looks good, 2 more", "2 more"), ("looks good but no Belgium", "without Belgium")])
 def test_what_is_said_about_a_kind_or_a_pick(games, text, same):
     """"NBA is too risky" leaves the NBA out. Before, it asked for nothing else."""
@@ -917,14 +1066,18 @@ def test_what_is_said_about_a_kind_or_a_pick(games, text, same):
     assert a.ask or a.c.to_dict() == b.c.to_dict()
 
 
-@pytest.mark.parametrize("text", ["number 3 is good", "number 3 is safe", "Madrid is safe", "number 3 is not bad", "number 3 is not too risky", "football is good", "Spain is fine", "the others are fine", "keep the rest", "Madrid looks great",
-                                  "number 1 and 2 are good", "number 3 is a good one", "all of them are good"])
+@pytest.mark.parametrize("text", ["number 3 is good", "number 3 is safe", "Madrid is safe", "number 3 is not bad", "number 3 is not too risky",
+    "football is good", "Spain is fine", "the others are fine", "keep the rest", "Madrid looks great",
+                                  "number 1 and 2 are good", "number 3 is a good one", "all of them are good", "number 1 is open", "number 1 is not locked",
+                                  "Madrid is on sportybet",
+                                  "nothing is locked", "none of them is locked", "number 1 is still available"])
 def test_what_is_good_stays(games, text):
     t = _Talk(games, FIVE).say(text)
     assert (t.said, t.ask, t.list, t.kept["history"]) == ("Nothing was changed.", None, "Barcelona Madrid Brugge Inter Everton", [])
 
 
-@pytest.mark.parametrize("text", ["i'm not sure about {}", "i am not so sure about {}", "i have doubts about {}", "i'm worried about {}", "the odds of {} are too low", "{} pays too little", "{} has very low odds"])
+@pytest.mark.parametrize("text", ["i'm not sure about {}", "i am not so sure about {}", "i have doubts about {}", "i'm worried about {}",
+    "the odds of {} are too low", "{} pays too little", "{} has very low odds"])
 def test_a_doubt_is_asked_about(games, text):
     t = _Talk(games, FIVE).say(text.format("number 3"))
     assert t.ask.startswith("Number 3 is Club Brugge vs Genk. What do you want to do with it?") and t.kept["history"] == []
@@ -935,7 +1088,8 @@ def test_a_doubt_is_asked_about(games, text):
     assert _Talk(games, FIVE).say("what about number 3?").kept["pending"]["choices"][0] == "replace number 3"
 
 
-@pytest.mark.parametrize("text", ["is number 3 locked?", "is Madrid too risky?", "is number 3 good?", "is number 3 on SportyBet?", "are the odds too low?", "why is number 3 locked?", "what if number 3 is locked?"])
+@pytest.mark.parametrize("text", ["is number 3 locked?", "is Madrid too risky?", "is number 3 good?", "is number 3 on SportyBet?", "are the odds too low?",
+    "why is number 3 locked?", "what if number 3 is locked?"])
 def test_a_question_about_a_pick_changes_nothing(games, text):
     t = _Talk(games, FIVE).say(text)
     assert t.ask.startswith("That reads like a question, so nothing was changed.") and t.kept["history"] == []
@@ -943,9 +1097,11 @@ def test_a_question_about_a_pick_changes_nothing(games, text):
 
 def test_what_is_too_much_or_not_enough(games):
     for text, same in (("too risky", "safer"), ("it's too risky", "safer"), ("this is too dangerous", "safer"), ("the odds are too high", "lower odds"), ("not safe enough", "safer"), ("too safe", "higher odds"),
-                       ("the odds are too low", "higher odds"), ("odds too small", "higher odds"), ("too many legs", "fewer"), ("there are too many picks", "fewer"), ("too long", "fewer"), ("it's too long", "fewer"),
+                       ("the odds are too low", "higher odds"), ("odds too small", "higher odds"), ("too many legs", "fewer"), ("there are too many picks",
+                       "fewer"), ("too long", "fewer"), ("it's too long", "fewer"),
                        ("shorten it", "fewer"), ("not enough legs", "more"), ("too short", "more"), ("the list is too short", "more"), ("extend it", "more"),
-                       ("too many Spanish games", "fewer Spanish games"), ("there are too many Spanish games", "fewer Spanish games"), ("too much Spain", "fewer Spain"), ("not enough NBA", "more NBA"), ("too few NBA picks", "more NBA picks")):
+                       ("too many Spanish games", "fewer Spanish games"), ("there are too many Spanish games", "fewer Spanish games"), ("too much Spain",
+                       "fewer Spain"), ("not enough NBA", "more NBA"), ("too few NBA picks", "more NBA picks")):
         a, b = _Talk(games, FIVE).say(text), _Talk(games, FIVE).say(same)
         assert (a.list, a.ask, a.said) == (b.list, b.ask, b.said), text
         assert b.ask or b.list != "Barcelona Madrid Brugge Inter Everton", same                 # it does something

@@ -310,7 +310,7 @@ def _change_box(kept: dict) -> None:
             if kept["history"]:
                 st.button("Undo", key="op_undo", on_click=_change, args=("undo",), icon=":material/undo:")
         if not kept["history"] and not kept["ask"] and n:
-            st.caption("Say it in your own words: " + " · ".join(f"*{x}*" for x in E.CH.EXAMPLES) + ".")
+            st.caption("Say it in your own words: " + " · ".join(f"*{x}*" for x in (*E.CH.EXAMPLES, *E.CH.SAID)) + ".")
 
 
 STATUS_ICON = {"verified": ":material/verified:", "verified_with_disclosures": ":material/info:",

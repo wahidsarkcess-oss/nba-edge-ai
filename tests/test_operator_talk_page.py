@@ -111,6 +111,18 @@ def test_a_list_is_changed_with_taps_and_taken_back(page):
     assert _picks(at) == START and not _labels(at, "op_undo")
 
 
+def test_a_match_that_sportybet_has_closed_is_replaced(page):
+    """The page says how: "number 3 is locked", under the list or in the box at the top."""
+    at = _page_run(ASK)
+    assert "*number 3 is locked*" in _page_text(at)
+    _say(at, "number 3 is locked")
+    assert (_picks(at), _marked(at)) == ("Barcelona Madrid Inter Everton Anderlecht", 1)
+    at.text_area(key="op_text").set_value("SportyBet doesn\u2019t have number 1")          # the apostrophe of a phone
+    at.button[0].click().run()
+    assert not at.exception and (_picks(at), _marked(at)) == ("Madrid Inter Everton Anderlecht Arsenal", 1)
+    assert at.text_area(key="op_text").value == ASK and len(at.session_state["op_talk"]["history"]) == 2
+
+
 def test_a_list_is_changed_by_words(page):
     at = _page_run(ASK)
     assert at.chat_input(key="op_change").placeholder == "without Belgium, 2 more ..."
