@@ -16,6 +16,10 @@ search brings and in which order means nothing: an answer can have fewer than we
 own is named and refused, and never gets the one of another pick. A long list comes in pages. No match is taken from a list
 that was not read to its end, because the right one could be missing or be there twice.
 
+With a ``Memory`` (``nba_edge.booking.memory``) a match that was found a short while ago is not searched for again. That spares the search
+and nothing else: the odds step and every check of its answer are the same, and stricter in one point (see ``check_pick``). A match that is
+refused there is forgotten, so that the next check looks it up anew.
+
 The provider's field names and values are those of its documentation (https://managebetcodes.app/docs, read
 2026-12-24). An answer that looks different is refused, never interpreted, and the error says what was missing.
 
@@ -40,6 +44,7 @@ from itertools import islice, product
 import pandas as pd
 
 from nba_edge import accumulator as A
+from nba_edge import code_markets as B
 from nba_edge import mixed_slip as M
 from nba_edge import sportybet_names as N
 from nba_edge.booking import client as C
@@ -48,6 +53,7 @@ from nba_edge.booking import matching as X
 from nba_edge.booking import usage as U
 from nba_edge.booking.answers import TOO_MUCH, Incomplete
 from nba_edge.booking.ledger import CREATED, FAILED, SENDING, UNKNOWN
+from nba_edge.booking.memory import Memory
 
 # The bookmakers offered, by the provider's own keys. That the provider lists one for search, resolve and book does not show that its
 # codes load in the Ghana app: the page says for which one that has been seen.
@@ -74,7 +80,7 @@ MARKETS = {
     ("Soccer", "h1o05"): ("football:h1:goals:total:any", "over", "0.5"),
     ("NBA", "home"): (_WINNER, "home", None), ("NBA", "away"): (_WINNER, "away", None),
     ("NCAAB", "home"): (_WINNER, "home", None), ("NCAAB", "away"): (_WINNER, "away", None),
-}
+} | {("Soccer", side): name for side, name in B.NAMES.items()}          # the other football markets that have an exact match there
 PROVIDER_SPORT = {"Soccer": "football", "NBA": "basketball", "NCAAB": "basketball"}
 
 MAX_LEGS = 20                                   # as in the Accumulator Builder, and the provider's limit of queries
@@ -106,6 +112,7 @@ REASONS = {      # statuses of mixed_slip.validate -> what to tell the owner
     "unsupported_sport": "Booking codes cover football, NBA and college basketball only.",
     "unsupported_soccer_pick": "This match has no draw estimate, so its pick can't be used.",
     "unsupported_market": "This market can't be booked from here. It is not replaced by another one.",
+    "sportybet_only": "The rules of this market were only compared with SportyBet's. Remove it, or choose SportyBet Ghana.",
     "duplicate_match": "Another pick is from the same match. Keep only one.",
     "kickoff_unknown": "The kick-off time is missing, so the fixture can't be checked.",
     "expired": "This match has started.",
@@ -173,6 +180,7 @@ class Found:
     away: str
     league: str
     kickoff: str
+    remembered: bool = False      # from an earlier check: this one did not search for it
 
 
 @dataclass(frozen=True)
@@ -197,10 +205,12 @@ class Result:
     goes_on: int = 0              # where its next page begins, if it says so
     mark: str = ""                # the provider's mark for this list, for asking for the next page
     changed: bool = False         # the provider has another list by now, so the next page is not to be had
+    withheld: bool = False        # a part of the API key was in an answer that brought it, so nothing of it is remembered
 
     def and_then(self, page: Result) -> Result:
         """The list with its next page."""
-        return replace(page, events=self.events + page.events, legs=self.legs | page.legs, incomplete=self.incomplete or page.incomplete)
+        return replace(page, events=self.events + page.events, legs=self.legs | page.legs, incomplete=self.incomplete or page.incomplete,
+                       withheld=self.withheld or page.withheld)
 
 
 @dataclass
@@ -332,12 +342,50 @@ def legs_from_pool(keys: Iterable[str], pool: pd.DataFrame, now: datetime | None
         pairs = [_pair(M.sportybet_match(r["sport"], r["match"])), _pair(r["sb_match"])]
         names = tuple(dict.fromkeys(p for p in pairs if p))
         if market is None or not names:
-            problems.append(Problem(r["key"], title, REASONS["unsupported_market"]))
+            problems.append(Problem(r["key"], title, B.why_not(r["side"]) or REASONS["unsupported_market"]))
             continue
         legs.append(Leg(r["key"], r["side"], title, str(shown.get("competition") or ""), str(shown.get("market") or ""),
                         pd.Timestamp(r["t"]), names, PROVIDER_SPORT[r["sport"]], *market, prob=r["model_prob"],
                         reference_price=M._reference(r["reference_price"])))
     return legs, problems
+
+
+def _legs(keys: Iterable[str], pool: pd.DataFrame, bookmaker: str, now: datetime) -> tuple[list[Leg], list[Problem]]:
+    """``legs_from_pool`` with the names in the order in which this bookmaker is asked for them."""
+    legs, problems = legs_from_pool(keys, pool, now)
+    if bookmaker != SPORTYBET and (rules := [x for x in legs if B.checked_at_sportybet_only(x.side)]):
+        problems = [*problems, *(Problem(x.key, x.match, REASONS["sportybet_only"]) for x in rules)]
+        legs = [x for x in legs if x not in rules]
+    if bookmaker == SPORTYBET:                                            # its own names first: the other spelling costs a lookup more
+        legs = [replace(x, names=x.names[::-1]) for x in legs]
+    return legs, problems
+
+
+def lookups(keys: Iterable[str], pool: pd.DataFrame, bookmaker: str, memory: Memory | None, now: datetime) -> int:
+    """About how many data lookups a check of these picks will use: one for the odds of each, and one for each match that is not remembered.
+    More if a list is long or a team has to be looked for under a second name."""
+    keys = list(keys)
+    legs, _ = _legs(keys, pool[pool["key"].isin(keys)], bookmaker, now)
+    return 2 * len(keys) - sum(_recall(memory, bookmaker, x, now) is not None for x in legs)
+
+
+# ---------------------------------------------------------------- matches that were found before
+FORGOTTEN = "This match was remembered from an earlier check. Check again: the app looks it up anew."
+FORGOTTEN_ALL = "Some matches were remembered from an earlier check. Check again: the app looks them up anew."
+NO_KICKOFF = "The provider's answer has no kick-off the app can read, so this match can't be checked. Refused."
+
+
+def _match(bookmaker: str, leg: Leg) -> tuple:
+    """What a match is in the app, for the memory: if any of this is another one, it is searched for."""
+    return bookmaker, leg.sport, _league(leg), leg.competition, leg.names, leg.t.isoformat()
+
+
+def _recall(memory: Memory | None, bookmaker: str, leg: Leg, now: datetime) -> Found | None:
+    """The leg with its fixture from an earlier check, if there is one that has not started."""
+    event = memory.find(_match(bookmaker, leg), now) if memory else None
+    if event is None or min(leg.t, _utc(event["kickoff"])) <= pd.Timestamp(now):
+        return None
+    return Found(leg, **event, remembered=True)
 
 
 # ---------------------------------------------------------------- the bookmaker's fixtures
@@ -608,7 +656,8 @@ def _pick(f: Found, odds: Decimal | None = None) -> dict:
 
 
 def check_pick(f: Found, item: dict) -> Line | Miss:
-    """The provider's answer for one pick as a line of the review, if it is exactly the pick that was asked for, else why it is none."""
+    """The provider's answer for one pick as a line of the review, if it is exactly the pick that was asked for, else why it is none. A
+    kick-off that the answer lacks may be that of the search, but not for a remembered match: its search was not a moment ago."""
     leg, status = f.leg, item.get("status")
     if isinstance(item, Incomplete):
         return Miss(LEFT_OUT)
@@ -617,7 +666,8 @@ def check_pick(f: Found, item: dict) -> Line | Miss:
                     _wrong([("status", status, "resolved", str(status) in PICK_STATUS)]))
     event, market, outcome = _dict(item.get("event")), _dict(item.get("market")), _dict(item.get("outcome"))
     line, wanted = _decimal(market.get("line")), _decimal(leg.line)
-    odds, kickoff = _decimal(outcome.get("odds")), _utc(event.get("kickoff")) or _utc(f.kickoff)
+    remembered = getattr(f, "remembered", False)                          # a review from before an update of the app doesn't say
+    odds, kickoff = _decimal(outcome.get("odds")), _utc(event.get("kickoff")) or (None if remembered else _utc(f.kickoff))
     same_teams = _order(leg, event) == 1
     wrong = _wrong((("confidence", item.get("confidence"), "exact", item.get("confidence") == "exact"),
                     ("event.id", event.get("id"), f.event_id, str(event.get("id")) == str(f.event_id)),
@@ -626,6 +676,8 @@ def check_pick(f: Found, item: dict) -> Line | Miss:
                     ("event.league", event.get("league"), f.league, not X.another_competition(_league(leg), event.get("league")))))
     if wrong:
         return Miss("Ambiguous: the provider matched this pick to another fixture, or not exactly. Refused.", wrong)
+    if kickoff is None and remembered:
+        return Miss(NO_KICKOFF, f"event.kickoff: {C.form(event.get('kickoff'))}")
     if kickoff is None or abs(kickoff - leg.t) > KICKOFF_TOLERANCE:
         return Miss(f"The provider has this match at another time now{f' ({_when(kickoff)})' if _when(kickoff) else ''}. Refused.")
     if wrong := _wrong((("market.key", market.get("key"), leg.market_key, market.get("key") == leg.market_key),
@@ -681,8 +733,27 @@ class BookingDesk:
     unless the owner is asking."""
 
     def __init__(self, client: C.ManageBetCodes, guard: Callable[[], None], ledger: L.Ledger,
-                 now: Callable[[], datetime] = lambda: datetime.now(UTC)):
-        self.client, self.guard, self.ledger, self.now = client, guard, ledger, now
+                 now: Callable[[], datetime] = lambda: datetime.now(UTC), memory: Memory | None = None):
+        self.client, self.guard, self.ledger, self.now, self.memory = client, guard, ledger, now, memory
+
+    def _asked(self, lookups: int, call: Callable[[], dict]) -> dict:
+        """``call``, a request to the provider that uses so many data lookups. They are counted if an answer came, and also if nobody knows
+        what became of the request, but not if the provider refused it."""
+        at, used = self.now(), True
+        try:
+            return call()
+        except C.ApiError as e:
+            used = not 400 <= (e.status or 0) < 500
+            if self.memory and "search_quota_exhausted" in e.details.code.split(" / "):
+                self.memory.refuse(at)
+            raise
+        finally:
+            if self.memory and used:
+                self.memory.count(lookups, at)
+
+    def _forget(self, bookmaker: str, found: Iterable[Found]) -> None:
+        for f in found if self.memory else ():
+            self.memory.forget(_match(bookmaker, f.leg))
 
     def usage(self) -> U.Left:
         """What is left on the owner's account with the provider, right now. Asking costs no credits, and no step does it by itself."""
@@ -719,7 +790,8 @@ class BookingDesk:
             asked += 0 if start else len(now)
             self.guard()
             try:
-                data = self.client.search(bookmaker, sport, [question for *_, question in now], start)
+                data = self._asked(len(now), lambda now=now, start=start: self.client.search(
+                    bookmaker, sport, [question for *_, question in now], start))
             except C.ApiError as e:
                 if not start or e.status not in PAGE_REFUSED:
                     raise
@@ -730,7 +802,7 @@ class BookingDesk:
                 continue
             pages += 1 if start else 0
             held += [C.about(data)] if C.about(data).withheld else []
-            page = read_results(data, [leg for _, leg, _ in now], ask)
+            page = [replace(r, withheld=C.about(data).withheld) for r in read_results(data, [leg for _, leg, _ in now], ask)]
             so_far.data, so_far.gaps = data, so_far.gaps or _gaps(data, page, start)
             for r in page:
                 here = [i for i, x in enumerate(results)                  # the list of this question whose next page begins here
@@ -748,15 +820,17 @@ class BookingDesk:
         return results
 
     def _fixtures(self, bookmaker: str, legs: list[Leg], held: list[C.Details]) -> tuple[list[Found], list[Problem], C.Details]:
-        """The bookmaker's fixture for every leg, and for every other leg why it has none. ``held`` gets what is known about each answer
-        with a part of the API key in it."""
-        found: dict[str, Found] = {}
+        """The bookmaker's fixture for every leg, and for every other leg why it has none. Those that are remembered are not searched for.
+        ``held`` gets what is known about each answer with a part of the API key in it."""
+        now = self.now()
+        found = {x.key: f for x in legs if (f := _recall(self.memory, bookmaker, x, now))}
+        new = [x for x in legs if x.key not in found]
         why: dict[str, Miss] = {}
-        first = sum(-(-n // SEARCH_AT_ONCE) for n in Counter(x.sport for x in legs).values())      # requests for the first pages
-        so_far, anything = _SoFar(SEARCH_CALLS - first), False
-        for spelling in range(max(len(x.names) for x in legs)):           # another spelling only where no match had both teams
-            for sport in dict.fromkeys(x.sport for x in legs):
-                ask = [x for x in legs if x.sport == sport and x.key not in found and spelling < len(x.names)
+        first = sum(-(-n // SEARCH_AT_ONCE) for n in Counter(x.sport for x in new).values())      # requests for the first pages
+        so_far, anything = _SoFar(SEARCH_CALLS - first, notes=[f"{len(found)} remembered"] if found else []), bool(found)
+        for spelling in range(max((len(x.names) for x in new), default=0)):      # another only where no match had both teams
+            for sport in dict.fromkeys(x.sport for x in new):
+                ask = [x for x in new if x.sport == sport and x.key not in found and spelling < len(x.names)
                        and (spelling == 0 or why[x.key].respell)]
                 if not ask or spelling and so_far.spare < 1:
                     continue
@@ -766,6 +840,8 @@ class BookingDesk:
                     match = match_fixture(leg, results)
                     if isinstance(match, Found):
                         found[leg.key] = match
+                        if self.memory and not any(r.withheld for r in _about(leg, results)):
+                            self.memory.remember(_match(bookmaker, leg), {k: getattr(match, k) for k in EVENT[:5]}, self.now())
                     elif spelling == 0 or match.reason not in (NO_MATCH, NO_RESULT):
                         why[leg.key] = replace(match, facts=match.facts or _size(leg, results))
         note = "; ".join(so_far.notes)
@@ -788,7 +864,18 @@ class BookingDesk:
         and counts only if it names that pick's own fixture."""
         self.guard()
         prices = odds or [None] * len(found)
-        data = self.client.resolve(bookmaker, [_pick(f, o) for f, o in zip(found, prices, strict=True)])
+        old = {f.leg.key for f in found if getattr(f, "remembered", False)}
+        try:
+            data = self._asked(len(found), lambda: self.client.resolve(bookmaker, [
+                _pick(f, o) for f, o in zip(found, prices, strict=True)]))
+        except C.ApiError as e:
+            if e.status not in PAGE_REFUSED:
+                raise
+            self._forget(bookmaker, found)                                # one of the picks may have a number that is no longer good
+            if not old:
+                raise
+            raise C.ApiError(f"{e} {FORGOTTEN_ALL}", e.code, e.status, e.request_id, e.operation_id, e.details,
+                             "Check the selections once more. If it says the same then, " + C._SCREENSHOT) from None
         items = _list(data, "picks")
         numbers = [_dict(x).get("index") for x in items]
         by_index = {n: x for n, x in zip(numbers, items, strict=True) if type(n) is int}
@@ -801,7 +888,9 @@ class BookingDesk:
             if isinstance(line, Line):
                 lines.append(line)
             else:
-                problems.append(Problem(f.leg.key, f.leg.match, line.reason, line.facts))
+                self._forget(bookmaker, [f])
+                reason = f"{line.reason} {FORGOTTEN}" if f.leg.key in old else line.reason
+                problems.append(Problem(f.leg.key, f.leg.match, reason, line.facts))
                 stage = C.VALIDATION if i in by_index and by_index[i].get("status") == "resolved" else stage
         if problems:
             done = [x for x in items if x.get("status") == "resolved"]
@@ -841,11 +930,9 @@ class BookingDesk:
     def prepare(self, keys: Iterable[str], pool: pd.DataFrame, bookmaker: str) -> Preparation:
         """Find and check every pick at the bookmaker. A review only if all of them pass. Makes no code."""
         self.guard()
-        legs, problems = legs_from_pool(keys, pool, self.now())
+        legs, problems = _legs(keys, pool, bookmaker, self.now())
         if problems or not legs:
             return Preparation(None, tuple(problems))
-        if bookmaker == SPORTYBET:                                        # its own names first: the other spelling costs a lookup more
-            legs = [replace(x, names=x.names[::-1]) for x in legs]
         held = [x for x in (self.check_bookmaker(bookmaker),) if x.withheld]
         try:
             done = self._prepared(bookmaker, legs, held)
@@ -885,8 +972,11 @@ class BookingDesk:
             first = done.problems[0]
             raise ReviewOutdated(f"No code was requested. {first.title}: {first.message}",
                                  replace(done.details, note=first.facts or done.details.note))
-        if [(x.event_id, x.odds, x.kickoff) for x in fresh.lines] != [(x.event_id, x.odds, x.kickoff) for x in review.lines]:
-            raise ReviewOutdated(C.MESSAGES["odds_changed"], done.details)
+        if moved := [f for f, x, y in zip(review.found, fresh.lines, review.lines, strict=True)
+                     if (x.event_id, x.odds, x.kickoff) != (y.event_id, y.odds, y.kickoff)]:
+            self._forget(review.bookmaker, moved)
+            old = ", ".join(f.leg.match for f in moved if getattr(f, "remembered", False))
+            raise ReviewOutdated(C.MESSAGES["odds_changed"] + (f" {old}: {FORGOTTEN}" if old else ""), done.details)
         self._still_valid(fresh, done.details)
         return done
 

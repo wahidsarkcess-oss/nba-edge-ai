@@ -1,9 +1,10 @@
-"""Proposal: the user's filters applied to the existing pool, in the pool's own order, and checked.
+"""Proposal: the user's filters applied to the existing pool, in the Accumulator Builder's order, and checked.
 
-Selection rule (approved in review, and the only one): walk the pool from its first row (highest existing
-probability) to its last. A row qualifies when it passes every filter, traces to its stored prediction record and
-passes the mandatory checks (``_mandatory``: the existing fixture, start-time and settlement checks and the mixed
-slip's blocking leg rules). A row that fails a mandatory check is excluded with the exact reason and the next
+Selection rule (approved in review, and the only one): walk the pool from its first row to its last, in the order
+``retrieval.load_pool`` gives (strong football favourites to win, then the highest existing probability). A row
+qualifies when it passes every filter, traces to its stored prediction record and passes the mandatory checks
+(``_mandatory``: the existing fixture, start-time and settlement checks and the mixed slip's blocking leg rules). A row
+that fails a mandatory check is excluded with the exact reason and the next
 qualifying row takes its place. For an accumulator ("proposal"), and for any request for a number of selections, only
 the first qualifying row of each fixture is kept (``fixture_ids``); a prediction search without a number ("list")
 keeps every qualifying row, several markets of one match included. The result is the first N qualifying rows after
@@ -554,7 +555,7 @@ def build(c: C.Constraints, now=None, db_path: Path | None = None, pool_fn=None)
 
 SEL_COLS = ["rank", "key", "prediction_id", "source_table", "sport", "competition", "match", "match_key", "t", "market",
             "side", "prob", "nba_raw_prob", "stored_prob", "price", "price_source", "price_bookmaker",
-            "price_captured_at", "price_quote_id", "confidence", "confidence_basis", "model_version", "created_at",
+            "price_captured_at", "price_quote_id", A.LOWEST, "confidence", "confidence_basis", "model_version", "created_at",
             "source", "why"]
 
 
@@ -610,13 +611,15 @@ def _selected_frame(rows: list[dict], c: C.Constraints, w: R.Window) -> pd.DataF
                     "price_bookmaker": (tr.get("price_ref") or {}).get("bookmaker"),
                     "price_captured_at": (tr.get("price_ref") or {}).get("captured_at"),
                     "price_quote_id": (tr.get("price_ref") or {}).get("quote_id"),
+                    A.LOWEST: r.get(A.LOWEST),                    # shown beside the pick; it never decides anything
                     "confidence_basis": tr.get("confidence_basis"),
                     "nba_raw_prob": tr.get("raw_prob") if r["sport"] == "NBA" else None,
                     "stored_prob": tr.get("stored_prob"), "price": r["price"], "price_source": tr.get("price_source"),
                     "confidence": tr.get("confidence"), "model_version": tr.get("model_version"),
                     "created_at": tr.get("created_at"), "source": r.get("source"), "why": "; ".join(why)})
     df = pd.DataFrame(out, columns=SEL_COLS)
-    df["price"] = pd.to_numeric(df["price"], errors="coerce")
+    for col in ("price", A.LOWEST):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
     return df
 
 

@@ -33,6 +33,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
+from nba_edge import more_football as F
 from nba_edge import sportybet_names as N
 from nba_edge.db import read_sql
 from nba_edge.leagues import LEAGUES, TENNIS
@@ -45,6 +46,9 @@ COLS = ["key", "match_key", "sport", "competition", "match", "t", "market", "sid
 NBA_EXTRA = ["value", "beats_market"]
 # whether a college game is on a neutral court (False for other legs): SportyBet can list its teams the other way round
 COLLEGE_EXTRA = ["neutral"]
+# the smallest odds at which a football result is worth taking, by another bookmaker's prices (``lowest_odds``). The pool has this
+# column whenever it has football, and it is empty (NaN) where the number is not known
+LOWEST = "lowest_odds"
 # statuses that make a leg void: 90-minute markets can't be graded after extra time, and in tennis most bookmakers void a match
 # that a player gives up
 NO_RESULT = ("postponed", "cancelled", "final_et", "retired", "defaulted", "walkover")
@@ -303,6 +307,8 @@ def pool(days: int = 5, now: datetime | None = None, db_path: Path | None = None
         out[c] = pd.to_numeric(out[c], errors="coerce")
     for c in ("beats_market", "neutral"):
         out[c] = out[c].eq(True)
+    if out["sport"].eq("Soccer").any():
+        out[LOWEST] = lowest_odds(out, db_path)
     return out.sort_values(["prob", "t"], ascending=[False, True]).reset_index(drop=True)
 
 
@@ -317,6 +323,48 @@ def worth(p: pd.DataFrame) -> pd.Series:
     sides = p["side"] if "side" in p else [None] * len(p)
     goals = np.array([kind(*x) == "Football goals" for x in zip(p["sport"], sides)], dtype=bool)
     return price.where(price.notna() & ~(goals & (price > fair)), fair).round(2)
+
+
+def lowest_odds(p: pd.DataFrame, db_path: Path | None = None) -> pd.Series:
+    """The lowest odds to take for each selection (``price_check.least_odds``), from the newest stored prices of its match in
+    ``league_games``, read once for all matches. NaN for other sports and markets, which were not tested, and where a price is missing."""
+    from nba_edge.price_check import RESULT_PARTS, least_odds
+    out = pd.Series(np.nan, index=p.index, dtype=float)
+    rows = p[p["sport"].eq("Soccer") & p["side"].isin(list(RESULT_PARTS))]
+    if rows.empty:
+        return out
+    ids = sorted({k.partition(":")[2] for k in rows["match_key"]})
+    try:
+        g = read_sql("SELECT league, game_id, ml_home, ml_draw, ml_away FROM league_games WHERE game_id IN "
+                     f"({','.join('?' * len(ids))})", tuple(ids), path=db_path)
+    except Exception:  # noqa: BLE001 - prices are optional
+        return out
+    least = {f"{r.league}:{r.game_id}": least_odds(r.ml_home, r.ml_draw, r.ml_away) for r in g.itertuples(index=False)}
+    out.loc[rows.index] = [least.get(m, {}).get(side, np.nan) for m, side in zip(rows["match_key"], rows["side"])]
+    return out
+
+
+STRONG = (1.10, 1.49)     # the stored odds of a strong football favourite to win
+
+
+def strong(p: pd.DataFrame) -> pd.Series:
+    """Which selections are a strong favourite: a football team to win whose stored bookmaker price is in ``STRONG``. Without a
+    stored price it is none: 1 / the chance never stands in for it. On past matches such picks lost about 1 per 100 staked, double
+    chance about 6."""
+    if p.empty or "side" not in p:
+        return pd.Series(False, index=p.index, dtype=bool)
+    price = pd.to_numeric(p["price"], errors="coerce").astype(float).round(2)
+    return p["sport"].eq("Soccer") & p["side"].isin(["home", "away"]) & price.between(*STRONG)
+
+
+def favourites_first(p: pd.DataFrame) -> pd.DataFrame:
+    """The same selections in another order: the strong favourites (``strong``), the most likely first, and then all others in the
+    order they had. No row is added, dropped or changed. ``pool`` itself keeps its order, because other pages use it."""
+    first = strong(p).to_numpy()
+    if not first.any():
+        return p
+    likely = np.argsort(-p["prob"].to_numpy(dtype=float)[first], kind="stable")
+    return p.iloc[np.concatenate([np.flatnonzero(first)[likely], np.flatnonzero(~first)])]
 
 
 def spread(p: pd.DataFrame, picked: pd.DataFrame | None = None) -> pd.DataFrame:
@@ -460,7 +508,9 @@ def delete_slip(slip_id: str) -> None:
 
 
 def _leg_status(leg: dict, games: dict, ht: dict, nba: dict) -> str:
-    """won / lost / void / pending for one leg, from stored final scores."""
+    """won / lost / void / pending for one leg, from stored final scores. ``ht``: the goals of the first half, both teams together. The
+    markets of ``football_markets`` need them by team, as ``home_ht`` and ``away_ht`` of the game, and those of ``stats_markets`` its
+    ``facts`` (``match_facts``)."""
     from nba_edge.leagues.goals import _extra_hits, _hits
     league, game_id, code = leg["key"].split(":", 2)
     if league == "nba":
@@ -494,6 +544,8 @@ def _leg_status(leg: dict, games: dict, ht: dict, nba: dict) -> str:
             return "pending"   # half-time score not collected yet
         return "won" if h >= 1 else "lost"
     results |= {k: bool(v) for k, v in (_hits(hs, as_) | _extra_hits(hs, as_)).items()}
+    if F.known(side):
+        return F.result(side, hs, as_, (g.get("home_ht"), g.get("away_ht")), g.get("facts"))
     if side not in results:
         return "void"
     return "won" if results[side] else "lost"
@@ -506,8 +558,17 @@ def grade(slips: list[dict], db_path: Path | None = None) -> list[dict]:
         return []
     g = read_sql("SELECT league, game_id, status, home_score, away_score FROM league_games", path=db_path)
     games = {(r.league, r.game_id): r._asdict() for r in g.itertuples(index=False)}
-    h = read_sql("SELECT league, game_id, home_ht + away_ht AS h1 FROM league_halftime", path=db_path)
+    h = read_sql("SELECT league, game_id, home_ht + away_ht AS h1, home_ht, away_ht FROM league_halftime", path=db_path)
     ht = {(r.league, r.game_id): r.h1 for r in h.itertuples(index=False)}
+    for r in h.itertuples(index=False):
+        if (r.league, r.game_id) in games:
+            games[r.league, r.game_id] |= {"home_ht": r.home_ht, "away_ht": r.away_ht}
+    asked = {(league, game_id) for s in slips for x in s["legs"] if F.STATS == F.source(x["side"]) for league, game_id, _ in [x["key"].split(":", 2)]}
+    if asked:                                       # only these need the match's own numbers: corners, cards, players and so on
+        from nba_edge.leagues import match_stats
+        for k, facts in match_stats.facts_of(asked, db_path).items():
+            if k in games:
+                games[k]["facts"] = facts
     f = read_sql("SELECT game_id, status, home_score, away_score FROM fixtures", path=db_path)
     nba = {r.game_id: r._asdict() for r in f.itertuples(index=False)}
     out = []

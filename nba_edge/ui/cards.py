@@ -264,16 +264,34 @@ def tennis_card(r: dict) -> str:
             f'<div class="edge-stats">{stats}</div>{find}</div>')
 
 
+def lowest(r: dict | None) -> str:
+    """"lowest odds to take 1.39" for a row of the pool that has them (``accumulator.lowest_odds``), else nothing."""
+    odds = _num((r or {}).get("lowest_odds"))
+    return f"lowest odds to take {odds:.2f}" if odds else ""
+
+
 def leg_row(r: dict, note: str = "", unpriced: str = "", chip: str = "") -> str:
-    """One leg in the Accumulator Builder's lists: the pick and its chance first, with the stored price or else the odds
-    that would be fair for it (or the words ``unpriced``) and perhaps a ``chip``, then the match, its start and league."""
-    price, prob = _num(r.get("price")), float(r["prob"])
-    other = unpriced or (f"fair {1 / prob:.2f}" if prob else "")
+    """One leg in the Accumulator Builder's lists: the pick and its chance first, with the stored price (or the words
+    ``unpriced``) and the lowest odds to take. A leg without a stored price and those shows the odds that would be fair for it.
+    Then perhaps a ``chip``, the match, its start and league."""
+    price, prob, least = _num(r.get("price")), float(r["prob"]), lowest(r)
+    other = "" if price else unpriced or ("" if least or not prob else f"fair {1 / prob:.2f}")
+    small = ("· " if price and least else "") + " · ".join(filter(None, (other, least)))
     return (f'<div class="edge-leg"><div class="edge-leg-pick">{_e(r.get("market"))} <b>{prob:.0%}</b>'
-            + (f" @ {price:.2f}" if price else f' <span class="edge-leg-fair">{_e(other)}</span>' if other else "")
+            + (f" @ {price:.2f}" if price else "") + (f' <span class="edge-leg-fair">{_e(small)}</span>' if small else "")
             + (f' <span class="edge-chip green">{_e(chip)}</span>' if chip else "")
             + f'</div><div class="edge-leg-game">{_e(r.get("match"))}</div>'
             f'<div class="edge-meta">{_e(kickoff_gh(r.get("t")))} · {_e(r.get("competition"))}{_e(note)}</div></div>')
+
+
+def market_row(r: dict, note: str = "") -> str:
+    """One market of a match that is chosen already: the pick, its chance and the fair odds. Nothing else, because the match, its
+    start and its league are above the list."""
+    prob = float(r["prob"])
+    said = f"{prob:.0%}" if prob >= .01 else "under 1%"
+    return (f'<div class="edge-leg"><div class="edge-leg-pick">{_e(r.get("market"))} <b>{said}</b> '
+            f'<span class="edge-leg-fair">fair {1 / prob:.2f}</span></div>' + (f'<div class="edge-meta">{_e(note.strip(" ·"))}</div>' if note else "")
+            + "</div>")
 
 
 def match_row(picks: list[dict], chosen: list[dict], note: str = "") -> str:
@@ -348,8 +366,10 @@ def checked_leg(n: int, x) -> str:
         where = (f'<div class="edge-leg-game">{_e(game.match)}</div><div class="edge-meta">{_e(game.competition)} · '
                  f'<span class="edge-when">{_e(start)}</span></div>')
     lines = [f"On your slip: {', '.join(filter(None, [names if leg.away or not leg.said else '', leg.said]))}"]
-    if leg.odds:
-        lines.append(f"Pays {leg.odds:.2f}" + (f", fair odds {1 / x.prob:.2f}" if x.prob else ""))
+    pays = f"Pays {leg.odds:.2f}" + (f", fair odds {1 / x.prob:.2f}" if x.prob else "") if leg.odds else ""
+    if pays or lowest(x.row):
+        said = ", ".join(filter(None, (pays, lowest(x.row))))
+        lines.append(said[0].upper() + said[1:])
     notes = [t for t in (x.why, *x.notes) if t]
     if x.market is not None:
         notes.append(f"Bookmakers' odds say {x.market:.0%}. They are often right when the two are far apart.")

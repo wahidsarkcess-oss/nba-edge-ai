@@ -130,7 +130,7 @@ class Provider:
             {"query": q["q"], "events": [self.event(q)], "has_more": False, "next_offset": None} for q in body["queries"]]}
 
     def item(self, i, p, **changes):
-        sport, period, stat, kind, subject = p["key"].split(":")
+        sport, period, stat, kind, *_, subject = p["key"].split(":")
         return {"index": i, "status": "resolved", "requested": f"{p['home_team']} vs {p['away_team']}",
                 "event": {"id": p["event_id"], "home": p["home_team"], "away": p["away_team"], "league": p["league"],
                           "kickoff": p["kickoff"]},
@@ -367,8 +367,9 @@ def test_half_time_and_college_markets():
 
 
 def test_every_side_the_mixed_slip_knows_is_covered():
+    from nba_edge import code_markets
     from nba_edge import mixed_slip as M
-    assert {s for sport, s in W.MARKETS if sport == "Soccer"} == set(M.SOCCER_MARKETS)
+    assert {s for sport, s in W.MARKETS if sport == "Soccer"} == set(M.SOCCER_MARKETS) | set(code_markets.NAMES)        # see test_code_markets
     assert {s for sport, s in W.MARKETS if sport == "NBA"} == set(M.NBA_MARKETS)
 
 

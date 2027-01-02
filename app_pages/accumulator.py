@@ -6,11 +6,12 @@ import pandas as pd
 import streamlit as st
 
 from nba_edge import accumulator as A
+from nba_edge import more_football as F
 from nba_edge import share
 from nba_edge import sportybet_names as N
 from nba_edge.leagues import playable
 from nba_edge.mixed_slip import kickoff_gh
-from nba_edge.ui import cards, slip
+from nba_edge.ui import cards, more_markets, slip
 from nba_edge.ui import terminal_view as V
 
 st.caption("Pick legs from any sport, see the chance that they all win, save them and get a phone message when they "
@@ -65,6 +66,8 @@ USUAL_CHANCE, COLLEGE_CHANCE = 0.70, 0.65     # the slider's start, and where it
 ODDS = {0: 1.0, 1.10: 1.0, A.MIN_ODDS: 1.0, 1.40: 0.60, 1.60: 0.50}
 # the football picks "Fill my slip" would have taken on past days: % won and % stated (docs/audit/10_MONTH_AHEAD.md)
 PAST = {0: (96, 97), 1.10: (89, 90), A.MIN_ODDS: (78, 80), 1.40: (73, 71), 1.60: (61, 62)}
+# the same with strong favourites first: about 35,000 football picks, up to ten a day, 2013 to 2026. At 1.60 there are none
+PAST_STRONG = {**PAST, 0: (91, 92), 1.10: (86, 86), A.MIN_ODDS: (76, 78), 1.40: (69, 70)}
 
 
 def _more() -> None:
@@ -102,15 +105,21 @@ def _fill(new: list[tuple], size: int) -> None:
         st.session_state["acc_short"] = (len(now), size)
 
 
+def _next_days() -> None:
+    st.session_state["acc_days"] = slip.LISTED_DAYS
+
+
 def fill_row(v: pd.DataFrame, allp: pd.DataFrame, shut: set, past: tuple[int, int] | None) -> None:
-    """One tap fills the slip up to 3, 5 or 10 legs with the most likely selections of the list below, one per match and
-    from different leagues where there are enough. Nothing picked is taken out, and winners that SportyBet probably locks
-    are left alone. ``past``: how such picks did."""
+    """One tap fills the slip up to 3, 5 or 10 legs from the list below: its strong favourites and then its most likely
+    selections, one per match and from different leagues where there are enough. Nothing picked is taken out, and winners
+    that SportyBet probably locks are left alone. ``past``: how such picks did."""
     picked = allp.loc[slip.legs()]
     free = v[~v["key"].isin(shut) & ~v["match_key"].isin(picked["match_key"])].drop_duplicates("match_key")
-    free = A.spread(free, picked)
-    st.caption("**Fill my slip** with the most likely ones, one per match and from different leagues. The % is the stated "
-               "chance that all of them win."
+    first = A.strong(free)                     # the leagues take turns in both groups, and the first group counts for the second
+    favourites = A.spread(free[first], picked)
+    free = pd.concat([favourites, A.spread(free[~first], pd.concat([picked[["competition"]], favourites[["competition"]]]))])
+    st.caption(f"**Fill my slip** with {'strong football favourites first, then ' if A.strong(v).any() else ''}the most likely "
+               "ones, one per match and from different leagues. The % is the stated chance that all of them win."
                + (f" On past matches such football picks won {past[0]}% of the time (stated: {past[1]}%)." if past else ""))
     with st.container(horizontal=True, key="acc_fill"):
         for size in FILL:
@@ -122,6 +131,9 @@ def fill_row(v: pd.DataFrame, allp: pd.DataFrame, shut: set, past: tuple[int, in
             label = f"{size} legs{tail}".replace(" ", "\u00a0").replace("\u00a0fair", " fair")     # two lines on a phone
             st.button(label, key=f"acc_fill_{size}", on_click=_fill, args=(list(zip(new["key"], new["t"])), size),
                       disabled=new.empty)
+    if (v["t"] > pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=slip.LISTED_DAYS)).any():
+        st.caption(f"SportyBet's list reaches about {slip.LISTED_DAYS} days ahead.")
+        st.button(f"Only the next {slip.LISTED_DAYS} days", key="acc_week", icon=":material/date_range:", on_click=_next_days)
     if short := st.session_state.pop("acc_short", None):
         st.caption(f"Only {short[0]} instead of {short[1]}: the list has no more selections from other matches. Lower "
                    "the minimum chance or the smallest odds, or choose another kind"
@@ -165,7 +177,8 @@ def build():
                           format_func=lambda x: f"{x} {A.DAY_PARTS[x][0]}-{A.DAY_PARTS[x][1]}",
                           help="Nothing chosen shows every start. Most NBA and college games start at night.")
         more = st.container(horizontal=True, vertical_alignment="bottom")
-    p, whole = _pool(days), _pool(V.POOL_DAYS)     # the filters are for the list: picked legs can be from any day
+    p, base = _pool(days), _pool(V.POOL_DAYS)      # the filters are for the list: picked legs can be from any day
+    whole = V.with_picked(V.key(), base, slip.legs())
     if p.empty and not whole["key"].isin(slip.legs()).any():
         st.info("No upcoming selections in this window yet.", icon=":material/info:")
         return
@@ -215,12 +228,16 @@ def build():
     v = v[~small]
     shut = _shut(V.key())
     locked = v["key"].isin(shut)
-    v = pd.concat([v[~locked], v[locked]])
-    said = f"{len(v):,} selections, most likely first." if len(v) else "No selection matches these filters."
+    v = A.favourites_first(pd.concat([v[~locked], v[locked]]))
+    strong = A.strong(v).any()
+    low, high = A.STRONG
+    said = (f"{len(v):,} selections" + (f". Strong football favourites to win (odds {low:.2f} to {high:.2f}) come first, then the "
+                                        "most likely." if strong else ", most likely first.")
+            if len(v) else "No selection matches these filters.")
     if n := int(small.sum()):
         said += f" {n:,} more {'is' if n == 1 else 'are'} worth less than {least:.2f}: tap Any to see {'it' if n == 1 else 'them'}."
     if len(v):
-        said += " Take a pick only when SportyBet pays more than its fair odds."
+        said += " Where a pick shows its lowest odds to take, leave it if SportyBet pays less."
     if locked.any():
         said += f" College winners that SportyBet probably locks ({int(locked.sum())}) are at the end."
     if kind == A.COLLEGE_POINTS:
@@ -235,17 +252,24 @@ def build():
     allp, shown = whole.set_index("key"), (seen if len(p) == len(whole) else N.rows(whole)).set_index("key")
     # legs live in session state so they survive filter changes and can be added with a tap (phones)
     state["acc_legs"] = [k for k in state.get("acc_legs", []) if k in allp.index]
+    more_markets.panel(base, allp)
     if len(v):
-        fill_row(v, allp, shut, PAST[least] if kind in (ALL, "Football goals") and (v["sport"] == "Soccer").any() else None)
+        past = PAST_STRONG if strong else PAST
+        fill_row(v, allp, shut, past[least] if kind in (ALL, "Football goals") and (v["sport"] == "Soccer").any() else None)
         add_list(v, allp, shut)
     with st.expander("About these selections", icon=":material/info:"):
         st.markdown(
+            "- **More football markets** has team goals, halves, handicaps, combinations and correct scores for one match at a time. They are "
+            "never put on your slip by \"Fill my slip\". A market that can give the stake back shows the chance to win when it doesn't.\n"
             "- Football goals markets reach a month ahead. Winners, results and the other sports appear about 24-36 "
             "hours before the start, a tennis match once its start time is out. SportyBet may open a match that is weeks "
             "away later than the app shows it.\n- Fair "
             "odds are 1 divided by the chance: 80% is 1.25. The number after @ is a bookmaker's stored price. The app has "
             "no SportyBet odds. Bookmakers usually pay a little less than the fair odds. Where one pays much more for a "
-            "football goals pick, it usually knows better than the app.\n- Full-time football legs from the same match "
+            "football goals pick, it usually knows better than the app.\n- The lowest odds to take are for football wins and "
+            "double chance. They come from another bookmaker's stored prices for the match, without its cut, and not from the "
+            "app's own chance. Those prices can be some hours old. Most prices that you find will be lower: leave those picks. "
+            "Without stored prices for the match no number is shown.\n- Full-time football legs from the same match "
             "can be combined: the score model works out how they move together. Everything else is one leg per match.\n"
             "- NBA chances are adjusted for the model's live "
             "record (it was too sure of itself). An NBA leg whose price does not beat the market is a lean, not a "
@@ -357,6 +381,8 @@ def build():
                   ":material/confirmation_number:")
     if none := slip.no_codes(legs["sport"]):
         st.caption(f"{none} That leaves out {', '.join(named.loc[~named['sport'].isin(slip.CODES), 'market'])}.")
+    if (other := named["side"].map(lambda x: bool(slip.no_code(x)))).any():
+        st.caption(f"{slip.NO_CODE_MARKET} That leaves out {', '.join(named.loc[other, 'market'])}.")
     slip.link(slip.SPORTYBET, "Put these legs on SportyBet (My Slips)", ":material/receipt:")
     if len(legs) > 3:
         slip.link(slip.CHECK, "One long slip or several short ones?", ":material/call_split:", query_params={"part": "split"})

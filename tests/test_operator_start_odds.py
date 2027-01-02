@@ -163,7 +163,7 @@ def test_what_could_mean_two_things_is_asked(text, ask):
 
 # ---------------------------------------------------------------- which picks that gives
 def test_picks_worth_less_are_left_out_in_the_systems_own_order(db):  # noqa: F811 - the imported fixture
-    pool = _pool_fn(db)(5)
+    pool = A.favourites_first(_pool_fn(db)(5))
     pool["worth"] = A.worth(pool)
     expect, seen = [], set()
     for r in pool.to_dict("records"):
@@ -171,8 +171,8 @@ def test_picks_worth_less_are_left_out_in_the_systems_own_order(db):  # noqa: F8
             seen.add(r["match_key"])
             expect.append(r["key"])
     p = _run(db, "Give me 4 NBA and football selections").proposal
-    assert list(p.selected["key"]) == expect[:4] == ["epl:502:dc1x", "nba:0022600101:pick", "nba:0022600102:pick",
-                                                     "epl:504:home"]
+    assert list(p.selected["key"]) == expect[:4] == ["epl:504:home", "epl:501:home", "epl:502:dc1x",
+                                                     "nba:0022600101:pick"]
     codes = _codes(p)
     # 95% and 90% double chances without a price, the NBA favourite at 1.12 and the home win at 1.15
     assert {codes[k] for k in ("epl:503:dc1x", "epl:501:dc1x", "nba:0022600104:pick", "epl:503:home")} == {"low_odds"}
@@ -212,8 +212,9 @@ def test_an_open_search_still_shows_every_pick(db):  # noqa: F811
 def test_a_minimum_of_your_own_keeps_football_picks_without_a_price(db):  # noqa: F811
     p = _run(db, "Give me 5 football selections minimum odds 1.2").proposal
     sel = p.selected.set_index("key")
-    # 82% without a price is worth 1.22; a stored price counts as it is (Everton at 1.45), 1.15 is too low
-    assert {"epl:501:dc12", "epl:502:dc1x", "epl:504:home"} == set(sel.index) and pd.isna(sel.loc["epl:501:dc12", "price"])
+    # 80% without a price is worth 1.25; a stored price counts as it is (Everton at 1.45, Arsenal at 1.30), 1.15 is too low
+    assert {"epl:501:home", "epl:502:dc1x", "epl:504:home"} == set(sel.index) and pd.isna(sel.loc["epl:502:dc1x", "price"])
+    assert _codes(p)["epl:501:dc12"] == "same_match"      # 82% without a price is worth 1.22: it qualifies, after Arsenal's win
     why = p.excluded.set_index("key")["reason"]
     assert why["epl:503:dc1x"] == "No stored price, and its 95.0% chance is worth 1.05, below the 1.20 minimum."
     assert why["epl:503:home"] == "Odds 1.15 are below the 1.20 minimum."
