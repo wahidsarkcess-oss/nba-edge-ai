@@ -528,9 +528,9 @@ def _notice(marks: dict[str, tuple[str, str]]) -> None:
     st.warning(f"{' '.join(said)} {'It is' if len(marks) == 1 else 'They are'} marked below.", icon=":material/rule:")
 
 
-def _mine(r: dict, mark: str = "", matter: str = "", none: str = "") -> str:
-    """A chosen pick with its mark, and with ``none`` if its sport has no booking codes. One that is not available has no chance and no
-    price: they would be old ones."""
+def _mine(r: dict, mark: str = "", matter: str = "", none: str = "", why: str = "") -> str:
+    """A chosen pick with its mark, and with ``none`` if it can't have a booking code, and ``why``. One that is not available has no chance
+    and no price: they would be old ones. A label stays in one line, so only a few words fit in it on a phone."""
     if mark == GONE:
         pick, match, start = map(_e, _parts(r))
         row = (f'<div class="edge-leg"><div class="edge-leg-pick">{pick}</div><div class="edge-leg-game">{match}</div>'
@@ -539,7 +539,7 @@ def _mine(r: dict, mark: str = "", matter: str = "", none: str = "") -> str:
         row = cards.leg_row(r, unpriced="no stored price")
     chip = f'<span class="edge-chip {"red" if mark in (GONE, LOW) else "orange"}">{mark}</span>'
     row += f'<div class="edge-meta">{chip} {_e(matter)}</div>' if mark else ""
-    return row + (f'<div class="edge-meta"><span class="edge-chip orange">{_e(none)}</span></div>' if none else "")
+    return row + (f'<div class="edge-meta"><span class="edge-chip orange">{_e(none)}</span> {_e(why)}</div>' if none else "")
 
 
 def _together(marks: dict[str, tuple[str, str]], none: list[str]) -> None:
@@ -594,7 +594,7 @@ def _choose(pool: pd.DataFrame) -> tuple[dict[str, str], int]:
                    + (f"  \n{slip.NO_CODE_MARKET} Remove {'that pick' if len(other) == 1 else 'those picks'} below." if other else ""))
     else:
         st.caption("No picks chosen yet. Tap Add beside a match.")
-    none |= other
+    none |= dict.fromkeys(other, "No booking code")
     found = _browse(listed, same, [now[k] for k in chosen if k not in gone], full)
     offered = mine | {r["key"]: r for r in found if r["key"] not in mine}
     names = _apart({k: " · ".join(filter(None, _parts(r))) for k, r in offered.items()}, chosen)
@@ -611,7 +611,7 @@ def _choose(pool: pd.DataFrame) -> tuple[dict[str, str], int]:
     for k, r in mine.items():                                 # every one, whatever the filters above say
         mark, matter = marks.get(k, ("", ""))
         with st.container(horizontal=True, wrap=False, vertical_alignment="center", key=f"bc_mine_{k}"):
-            st.markdown(_mine(r, mark, matter, none.get(k, "")), unsafe_allow_html=True, width="stretch")
+            st.markdown(_mine(r, mark, matter, none.get(k, ""), other.get(k, "")), unsafe_allow_html=True, width="stretch")
             with st.container(width="content", gap="xsmall"):
                 if tap := {CHANGED: _accept, EARLY: _ask_anyway, LEFT: _keep}.get(mark):
                     # another change makes another button: a tap is only for what was shown

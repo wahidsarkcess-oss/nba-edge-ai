@@ -418,8 +418,11 @@ def now(side: str, home, away, first: tuple | None, half_over: bool) -> tuple[st
     at = result(side, home, away, first)
     if half_over:
         return at, any(result(side, home + x, away + y, first) != at for x, y in more)
-    few = [(x, y) for x in range(4) for y in range(4)]                    # the first half goes on, and then there is a second one
-    return at, any(result(side, home + x + v, away + y + w, (first[0] + x, first[1] + y)) != at for x, y in few for v, w in few)
+    x, y, v, w = np.indices((12,) * 4)                                    # the first half goes on, and then there is a second one
+    end = first[0] + x, first[1] + y, home - first[0] + v, away - first[1] + w
+    won, back = np.asarray(m.win(*end), bool), np.asarray(m.back(*end) if m.back is not None else np.zeros(x.shape), bool)
+    same = {"won": won & ~back, "lost": ~won & ~back, "void": back}
+    return at, at not in same or not same[at].all()
 
 
 # ---------------------------------------------------------------- in words
