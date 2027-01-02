@@ -150,6 +150,13 @@ def test_filling_takes_the_favourites_first_and_the_leagues_in_turn(pool):
     assert "Only 7 instead of 10" in _said(at) and "ncaab:9:home" not in at.session_state["acc_legs"]
 
 
+def test_one_tap_counts_the_leagues_of_its_favourites(pool):
+    """Into an empty slip: England has two favourites and Spain one, so Italy and the NBA come before their other picks."""
+    at = _open("accumulator")
+    at.button(key="acc_fill_5").click().run()
+    assert at.session_state["acc_legs"] == ["epl:2:home", "laliga:3:away", "epl:5:home", "serie_a:6:o15", "nba:8:home"]
+
+
 def test_filling_keeps_what_is_picked_and_adds_no_second_pick_of_a_match(pool):
     at = _open("accumulator", acc_legs=["epl:2:dc1x"])
     at.button(key="acc_fill_3").click().run()

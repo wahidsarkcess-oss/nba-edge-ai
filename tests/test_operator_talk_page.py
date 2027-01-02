@@ -110,7 +110,7 @@ def test_a_list_is_changed_with_taps_and_taken_back(page):
 
 def test_a_list_is_changed_by_words(page):
     at = _page_run(ASK)
-    assert at.chat_input(key="op_change").placeholder == "without Belgium, replace number 3 ..."
+    assert at.chat_input(key="op_change").placeholder == "without Belgium, 2 more ..."
     _say(at, "without Belgium")
     assert _picks(at) == "Barcelona Madrid Inter Everton Arsenal"
     _say(at, "replace number 2")                                                         # the number on the page now

@@ -137,7 +137,7 @@ if saved_error:
     st.warning(f"Saved requests could not be read ({saved_error}). The operator works as usual.")
 
 with st.form("op_form", border=True):
-    st.text_area("Your request", key="op_text", height=90, placeholder=P.EXAMPLES[0])
+    st.text_area("Your request", key="op_text", height=90, placeholder="Give me 5 football legs today")
     st.form_submit_button("Run request", type="primary", icon=":material/play_arrow:", on_click=_run)
 
 request = st.session_state.get("op_last")
@@ -303,7 +303,7 @@ def _change_box(kept: dict) -> None:
             st.success("  \n".join(map(_said, kept["said"])), icon=":material/check_circle:")
         if kept["ask"]:
             st.warning(_said(kept["ask"]), icon=":material/help:")
-        st.chat_input("Your answer" if kept["pending"] else "without Belgium, replace number 3 ...", key="op_change",
+        st.chat_input("Your answer" if kept["pending"] else "without Belgium, 2 more ...", key="op_change",
                       on_submit=_typed)
         with st.container(horizontal=True, key="op_changes"):
             _buttons(E.CH.suggestions(wanted, n, kept["pending"], kept["rows"]), "op_say", _change)

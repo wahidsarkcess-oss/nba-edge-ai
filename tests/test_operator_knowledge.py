@@ -2,6 +2,7 @@
 read-only, from stored records and the app's own page descriptions. Synthetic data only."""
 
 import hashlib
+import re
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
 
@@ -339,3 +340,26 @@ def test_one_unreadable_part_of_the_briefing_does_not_hide_the_others(db_path, m
                                                                           "load_mixed": list},
                      pool_fn=lambda days: _today_pool(days).iloc[0:0])
     assert empty.lines[0] == "Today (Fri 18 Dec, Africa/Accra time): no selections kick off."
+
+
+def test_what_the_help_says_can_be_said():
+    """Every example of the help is understood: as a request, as a question about the app or as a change to a list."""
+    from nba_edge.system_operator import changes as CH
+    from nba_edge.system_operator import parser as P
+    lines = E.run("help", now=NOW).answer.lines
+    changing = next(x for x in lines if x.startswith("Changing a list"))
+    c = P.parse("Give me 5 football legs").constraints
+    shown = [{"key": f"epl:{i}:home", "match_key": f"epl:{i}", "match": f"Home {i} vs Away {i}", "market": f"Home {i} to win", "side": "home",
+              "sport": "Soccer", "competition": "England - Premier League", "prob": .8, "price": 1.3, "worth": 1.3}
+             for i in range(5)]
+    for text in re.findall(r"'([^']+)'", changing):
+        got = CH.read(text, c, shown)
+        assert got.action or got.constraints is not None and got.constraints != c, (text, got)
+        assert not got.ask, (text, got.ask)
+    others = " ".join(x for x in lines if x != changing and not x.startswith(("Odds", "Time"))).replace("league's name", "name")
+    for text in re.findall(r"'(What's [^']+|[^']+)'", others):
+        if text != "Ghana Premier League":              # the country beside a league's name
+            assert K.detect(text) or P.parse(text).ok, text
+    for text in ("5 legs with odds of at least 1.50", "5 legs any odds", "10 odds", "5 legs this evening", "5 legs tonight", "5 legs after 6pm",
+                 "5 legs between 3pm and 6pm"):
+        assert P.parse(text).ok, text

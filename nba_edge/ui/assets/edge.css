@@ -584,6 +584,8 @@ section[data-testid="stSidebar"] > div:not([data-testid="stSidebarContent"]) { b
   h3 { font-size: 1.08rem !important; }
   [data-testid="stCaptionContainer"], .stCaption { font-size: 0.8rem !important; }
   [data-testid="stMarkdownContainer"] p { line-height: 1.5; }
+  /* an iPhone zooms the whole page into a field whose letters are smaller than this */
+  .st-key-op_text textarea, .st-key-op_change_box textarea { font-size: 16px !important; }
 
   /* phones: lighter glass (no per-card blur) keeps scrolling smooth */
   [data-testid="stVerticalBlock"][data-glass="card"], [data-testid="stMetric"], .edge-card, .glass-card,

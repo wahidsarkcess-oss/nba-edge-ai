@@ -618,13 +618,17 @@ def _briefing_answer(db_path=None, now=None, saved_loaders=None, pool_fn=None, i
 
 
 def _help_answer() -> Answer:
+    from nba_edge.system_operator import changes as CH
     from nba_edge.system_operator import constraints as C
     return Answer("help", "What you can ask", [
         "Today: 'What's today looking like?' or 'daily briefing'.",
         ("Predictions: 'Give me 6 NBA legs', 'Give me 5 over/under picks for today', 'Show me 10 football selections "
-         "over 1.5 goals with minimum probability 60%', 'Build a 4-leg acca with combined odds above 5'."),
+         "over 1.5 goals with minimum probability 60%', 'Build a 4-leg acca with combined odds above 5', '5 college over/under picks'."),
+        ("Changing a list: " + ", ".join(f"'{x}'" for x in (*CH.EXAMPLES, "only wins", "safer", "undo")) + ". The usual ones are buttons "
+         "under the list."),
         (f"Odds: a number of picks starts at {C.START_ODDS[0]:.2f}, as in the Accumulator Builder. Say 'odds of at least "
-         "1.50' for higher ones, or 'any odds' to see every pick."),
+         "1.50' for higher ones, or 'any odds' to see every pick. '10 odds' gives as many picks as it takes to reach 10."),
+        "Time of day: 'this evening', 'tonight', 'after 6pm', 'between 3pm and 6pm', in Ghana time.",
         ("Accumulator Builder: one tap under a list of up to 20 picks puts them there, one per match. You change and save "
          "them in the Builder."),
         ("Teams and leagues: 'Give me 5 Premier League legs', 'Show me Everton predictions', 'Lakers picks', '3 Premier League "
